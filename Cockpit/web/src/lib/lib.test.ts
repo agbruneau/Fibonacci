@@ -23,6 +23,7 @@ import {
   validateIndexRange,
   validateMemoryLimit,
   validateMerkleChunk,
+  validateSSHBudget,
 } from './validators';
 import { mockComputeJob } from '../test/fixtures';
 
@@ -130,7 +131,10 @@ describe('lib/validators', () => {
     expect(isColabTarget('colab:probe')).toBe(true);
     expect(isColabTarget('cpu:fibcalc')).toBe(false);
     expect(isStreamingProgressTarget('gpu:cuda')).toBe(true);
-    expect(isStreamingProgressTarget('gpu:inproc')).toBe(false);
+    expect(isStreamingProgressTarget('gpu:inproc')).toBe(true);
+    expect(isStreamingProgressTarget('cpu:fibcalc')).toBe(true);
+    expect(isStreamingProgressTarget('colab:gpu')).toBe(true);
+    expect(isStreamingProgressTarget('unknown:target')).toBe(false);
 
     expect(validateMemoryLimit('')).toBeNull();
     expect(validateMemoryLimit('8G')).toBeNull();
@@ -179,6 +183,43 @@ describe('lib/validators', () => {
     expect(
       validateColabBudget({ gpuTier: 'T4', maxCu: 10, burnRate: undefined, allowUnmeasured: true }).valid,
     ).toBe(true);
+
+    // SSH USD/h budget validation (EF-P2-06, SEC-P2-02)
+    const validSsh = validateSSHBudget({
+      sshHost: 'gpu-nvme-01.example.com',
+      sshPort: 2222,
+      sshUser: 'ubuntu',
+      sshKey: '/home/ubuntu/.ssh/id_ed25519',
+      sshKnownHosts: '/home/ubuntu/.ssh/known_hosts',
+      remoteWorkDir: '/var/tmp/fibcolab',
+      hourlyRateUsd: 2.0,
+      maxUsd: 25.0,
+      timeoutSec: 3600,
+    });
+    expect(validSsh.valid).toBe(true);
+    expect(validSsh.estimatedWorstCaseUsd).toBeGreaterThan(2.0);
+
+    const baseSsh = {
+      sshHost: '10.0.0.42',
+      sshPort: 22,
+      sshUser: 'ubuntu',
+      sshKey: '/id',
+      hourlyRateUsd: 1.5,
+      maxUsd: 10.0,
+      timeoutSec: 3600,
+    };
+    expect(validateSSHBudget({ ...baseSsh, sshHost: '-oProxyCommand=id' }).valid).toBe(false);
+    expect(validateSSHBudget({ ...baseSsh, sshHost: '10.0.0.1%eth0' }).valid).toBe(false);
+    expect(validateSSHBudget({ ...baseSsh, sshPort: 70000 }).valid).toBe(false);
+    expect(validateSSHBudget({ ...baseSsh, sshUser: 'Root' }).valid).toBe(false);
+    expect(validateSSHBudget({ ...baseSsh, sshKey: 'relative/key' }).valid).toBe(false);
+    expect(validateSSHBudget({ ...baseSsh, sshKnownHosts: '-bad' }).valid).toBe(false);
+    expect(validateSSHBudget({ ...baseSsh, remoteWorkDir: '/tmp' }).valid).toBe(false);
+    expect(validateSSHBudget({ ...baseSsh, remoteWorkDir: '/mnt/g/fib' }).valid).toBe(false);
+    expect(validateSSHBudget({ ...baseSsh, hourlyRateUsd: 0 }).valid).toBe(false);
+    expect(validateSSHBudget({ ...baseSsh, maxUsd: 100.01 }).valid).toBe(false);
+    expect(validateSSHBudget({ ...baseSsh, timeoutSec: 43201 }).valid).toBe(false);
+    expect(validateSSHBudget({ ...baseSsh, hourlyRateUsd: 20, maxUsd: 5, timeoutSec: 3600 }).valid).toBe(false);
   });
 });
 

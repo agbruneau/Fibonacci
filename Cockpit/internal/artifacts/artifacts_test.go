@@ -357,3 +357,126 @@ func TestDownloadTicketsSingleUseAndExpiry(t *testing.T) {
 		t.Errorf("nil Manager.Close() returned %v", clErr)
 	}
 }
+
+func TestCheckpointsInventoryPathAndConfinedDeletion(t *testing.T) {
+	t.Parallel()
+
+	mgr, _ := openTestManager(t, false)
+
+	// 1. Signed fibtitan-ckpt-v1 checkpoint with state_a.fibc & state_b.fibc.
+	cpSignedDir, err := mgr.CreateCheckpointDir("job_ckpt_signed")
+	if err != nil {
+		t.Fatalf("CreateCheckpointDir signed: %v", err)
+	}
+	signedJSON := `{"checkpoint_version":"fibtitan-ckpt-v1","target_n":1000000000000,"step_m":500000000000,"bit_index":38,"state_repr":"raw","state_a_sha256":"aa","state_b_sha256":"bb","parent_cassini_ok":true,"state_a_mod_m1":1,"state_a_mod_m2":2,"state_b_mod_m1":3,"state_b_mod_m2":4,"manifest_sha256":"cc","ed25519_pubkey":"pub","ed25519_sig":"sig"}`
+	if wErr := os.WriteFile(filepath.Join(cpSignedDir, "checkpoint.json"), []byte(signedJSON), 0o600); wErr != nil {
+		t.Fatal(wErr)
+	}
+	if wErr := os.WriteFile(filepath.Join(cpSignedDir, "state_a.fibc"), []byte("1234567890"), 0o600); wErr != nil {
+		t.Fatal(wErr)
+	}
+	if wErr := os.WriteFile(filepath.Join(cpSignedDir, "state_b.fibc"), []byte("1234567890"), 0o600); wErr != nil {
+		t.Fatal(wErr)
+	}
+
+	// 2. Two unsigned fibtitan-ckpt-v1 checkpoints (distinct and equal mtime to cover sort branches).
+	cpUnsignedDir, err := mgr.CreateCheckpointDir("job_ckpt_unsigned")
+	if err != nil {
+		t.Fatalf("CreateCheckpointDir unsigned: %v", err)
+	}
+	unsignedJSON := `{"checkpoint_version":"fibtitan-ckpt-v1","target_n":1000000,"step_m":500000,"bit_index":18,"state_repr":"raw","state_a_sha256":"aa","state_b_sha256":"bb","parent_cassini_ok":true,"state_a_mod_m1":1,"state_a_mod_m2":2,"state_b_mod_m1":3,"state_b_mod_m2":4,"manifest_sha256":"cc"}`
+	unsignedManifest := filepath.Join(cpUnsignedDir, "checkpoint.json")
+	if wErr := os.WriteFile(unsignedManifest, []byte(unsignedJSON), 0o600); wErr != nil {
+		t.Fatal(wErr)
+	}
+	older := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	_ = os.Chtimes(unsignedManifest, older, older)
+
+	cpTieDir, err := mgr.CreateCheckpointDir("job_ckpt_tie")
+	if err != nil {
+		t.Fatalf("CreateCheckpointDir tie: %v", err)
+	}
+	tieManifest := filepath.Join(cpTieDir, "checkpoint.json")
+	if wErr := os.WriteFile(tieManifest, []byte(unsignedJSON), 0o600); wErr != nil {
+		t.Fatal(wErr)
+	}
+	_ = os.Chtimes(tieManifest, older, older)
+
+	// 3. Corrupted / unknown-field / wrong-version / oversized / nested-dir / hidden entries must be skipped cleanly.
+	cpBadUnknown, _ := mgr.CreateCheckpointDir("job_ckpt_unknown_field")
+	_ = os.WriteFile(filepath.Join(cpBadUnknown, "checkpoint.json"), []byte(`{"checkpoint_version":"fibtitan-ckpt-v1","evil":1}`), 0o600)
+	cpBadVer, _ := mgr.CreateCheckpointDir("job_ckpt_bad_ver")
+	_ = os.WriteFile(filepath.Join(cpBadVer, "checkpoint.json"), []byte(`{"checkpoint_version":"v99"}`), 0o600)
+	cpOversized, _ := mgr.CreateCheckpointDir("job_ckpt_oversized")
+	_ = os.WriteFile(filepath.Join(cpOversized, "checkpoint.json"), []byte(strings.Repeat(" ", artifacts.MaxCheckpointManifestBytes+64)), 0o600)
+	cpDirAsManifest, _ := mgr.CreateCheckpointDir("job_ckpt_dirmanifest")
+	_ = os.MkdirAll(filepath.Join(cpDirAsManifest, "checkpoint.json"), 0o700)
+	_ = os.MkdirAll(filepath.Join(cpSignedDir, "nested_sub"), 0o700)
+	_ = os.MkdirAll(filepath.Join(mgr.DataDir(), "checkpoints", ".hidden_dir"), 0o700)
+	cpEmpty, _ := mgr.CreateCheckpointDir("job_ckpt_empty")
+	_ = cpEmpty
+	_ = os.WriteFile(filepath.Join(mgr.DataDir(), "checkpoints", "plain.txt"), []byte("not a dir"), 0o600)
+
+	items, err := mgr.ListCheckpoints()
+	if err != nil {
+		t.Fatalf("ListCheckpoints: %v", err)
+	}
+	if len(items) != 3 {
+		t.Fatalf("expected 3 valid checkpoints, got %d: %+v", len(items), items)
+	}
+	byID := map[string]domain.CheckpointItemDTO{}
+	for _, it := range items {
+		byID[it.ID] = it
+	}
+	sItem := byID["job_ckpt_signed"]
+	if sItem.N != 1_000_000_000_000 || sItem.M != 500_000_000_000 || sItem.Bitlen != domain.EstimateBitlenExact(1_000_000_000_000) || !sItem.SignedEd25519 || sItem.SizeBytes != uint64(len(signedJSON)+20) {
+		t.Errorf("unexpected signed checkpoint item: %+v", sItem)
+	}
+	uItem := byID["job_ckpt_unsigned"]
+	if uItem.N != 1_000_000 || uItem.SignedEd25519 {
+		t.Errorf("unexpected unsigned checkpoint item: %+v", uItem)
+	}
+
+	// CheckpointPath resolves valid dir and rejects traversal/missing/file.
+	p, err := mgr.CheckpointPath("job_ckpt_signed")
+	if err != nil || p != cpSignedDir {
+		t.Errorf("CheckpointPath(signed) = (%q, %v), want %q", p, err, cpSignedDir)
+	}
+	if _, pErr := mgr.CheckpointPath("../escape"); !errors.Is(pErr, artifacts.ErrInvalidID) {
+		t.Errorf("CheckpointPath traversal = %v, want ErrInvalidID", pErr)
+	}
+	if _, pErr := mgr.CheckpointPath("missing_ckpt"); !errors.Is(pErr, artifacts.ErrNotFound) {
+		t.Errorf("CheckpointPath missing = %v, want ErrNotFound", pErr)
+	}
+	if _, pErr := mgr.CheckpointPath("plain.txt"); !errors.Is(pErr, artifacts.ErrNotFound) {
+		t.Errorf("CheckpointPath plain file = %v, want ErrNotFound", pErr)
+	}
+
+	// DeleteCheckpoint removes valid dir and rejects traversal/missing/file.
+	if dErr := mgr.DeleteCheckpoint("../escape"); !errors.Is(dErr, artifacts.ErrInvalidID) {
+		t.Errorf("DeleteCheckpoint traversal = %v, want ErrInvalidID", dErr)
+	}
+	if dErr := mgr.DeleteCheckpoint("plain.txt"); !errors.Is(dErr, artifacts.ErrNotFound) {
+		t.Errorf("DeleteCheckpoint plain file = %v, want ErrNotFound", dErr)
+	}
+	if dErr := mgr.DeleteCheckpoint("job_ckpt_signed"); dErr != nil {
+		t.Fatalf("DeleteCheckpoint signed: %v", dErr)
+	}
+	if dErr := mgr.DeleteCheckpoint("job_ckpt_signed"); !errors.Is(dErr, artifacts.ErrNotFound) {
+		t.Errorf("second DeleteCheckpoint expected ErrNotFound, got %v", dErr)
+	}
+
+	// Closed manager guards on CheckpointPath, ListCheckpoints, DeleteCheckpoint.
+	if clErr := mgr.Close(); clErr != nil {
+		t.Fatal(clErr)
+	}
+	if _, pErr := mgr.CheckpointPath("job_ckpt_unsigned"); pErr == nil {
+		t.Error("expected CheckpointPath error on closed manager")
+	}
+	if dErr := mgr.DeleteCheckpoint("job_ckpt_unsigned"); dErr == nil {
+		t.Error("expected DeleteCheckpoint error on closed manager")
+	}
+	if listed, lErr := mgr.ListCheckpoints(); lErr != nil || len(listed) != 0 {
+		t.Errorf("ListCheckpoints on closed manager = (%+v, %v)", listed, lErr)
+	}
+}

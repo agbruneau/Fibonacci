@@ -37,6 +37,7 @@ type SessionLease struct {
 	RemoteTmpDir        string
 	RemoteShmDir        string
 	Stderr              io.Writer
+	OnTeardown          func()
 
 	Purged  bool
 	Stopped bool
@@ -212,9 +213,15 @@ func (l *SessionLease) Release() {
 		}
 	}
 	if l.KeepSession || l.Stopped {
+		if l.OnTeardown != nil {
+			l.OnTeardown()
+		}
 		return
 	}
 	l.stopOnRelease(cleanupCtx)
+	if l.OnTeardown != nil {
+		l.OnTeardown()
+	}
 }
 
 func (l *SessionLease) purgeOnRelease(ctx context.Context) {

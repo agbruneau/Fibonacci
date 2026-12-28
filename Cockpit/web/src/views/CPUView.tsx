@@ -4,7 +4,7 @@ import { LogViewer } from '../components/LogViewer';
 import { ProofBadge } from '../components/ProofBadge';
 import { StatusBadge } from '../components/StatusBadge';
 import { collectJobLogs, useCockpit } from '../context/CockpitContext';
-import { formatBytes, formatDurationMs, parseIndexBigInt } from '../lib/bigint';
+import { formatBytes, formatDurationMs, formatUint64Grouped, parseIndexBigInt } from '../lib/bigint';
 import {
   MERKLE_CHUNK_OPTIONS,
   validateIndexList,
@@ -16,7 +16,7 @@ import type { CPUAlgo, CPUGCControl, CreateJobRequest, JobTargetRequest } from '
 type CPUMode = 'single' | 'list' | 'range';
 
 export function CPUView(): ReactElement {
-  const { jobs, logsByJob, submitJob, announce } = useCockpit();
+  const { jobs, progressMap, logsByJob, submitJob, announce } = useCockpit();
 
   const [mode, setMode] = useState<CPUMode>('single');
   const [nValue, setNValue] = useState<string>('1000000');
@@ -397,7 +397,7 @@ export function CPUView(): ReactElement {
 
         <div className="flex-between flex-wrap gap-3">
           <span className="text-xs text-muted">
-            Note : <code>fibcalc -machine -q</code> n&apos;émet pas de progression granulaire ; le statut reste indéterminé jusqu&apos;à fin de calcul.
+            Progression temps réel <code>stderr</code> → SSE (<code>-progress-stderr</code> actif dès N ≥ 1 000 000, phases <code>doubling</code> et <code>cert</code>).
           </span>
           <button
             type="button"
@@ -422,30 +422,56 @@ export function CPUView(): ReactElement {
           </div>
           {latestCpuJob.targets
             .filter((t) => t.target_id === 'cpu:fibcalc')
-            .map((t) => (
-              <dl key={t.target_id} className="kv-list">
-                <div className="kv-item">
-                  <dt className="kv-key">Notation scientifique</dt>
-                  <dd className="kv-val mono">{t.sci ?? '—'}</dd>
+            .map((t) => {
+              const prog = progressMap[`${latestCpuJob.job_id}:${t.target_id}`];
+              return (
+                <div key={t.target_id} className="flex-col gap-3">
+                  {t.status === 'running' && (
+                    <div className="progress-wrap">
+                      <div className="progress-meta">
+                        <span className="mono">{t.target_id}</span>
+                        <span className="tabular-nums">
+                          {prog
+                            ? `${prog.phase} · étape ${formatUint64Grouped(prog.step)} / ${formatUint64Grouped(prog.total)} (${prog.percent.toFixed(1)} %)`
+                            : 'Calcul CPU en cours…'}
+                        </span>
+                      </div>
+                      {prog ? (
+                        <progress
+                          className="progress-bar"
+                          value={Math.max(0, Math.min(100, prog.percent))}
+                          max={100}
+                        />
+                      ) : (
+                        <progress className="progress-bar" aria-label="Avancement CPU en attente SSE" />
+                      )}
+                    </div>
+                  )}
+                  <dl className="kv-list">
+                    <div className="kv-item">
+                      <dt className="kv-key">Notation scientifique</dt>
+                      <dd className="kv-val mono">{t.sci ?? '—'}</dd>
+                    </div>
+                    <div className="kv-item">
+                      <dt className="kv-key">Durée / Pic RAM</dt>
+                      <dd className="kv-val mono">
+                        {formatDurationMs(t.elapsed_ms)} · {formatBytes(t.peak_ram_bytes)}
+                      </dd>
+                    </div>
+                    <div className="kv-item">
+                      <dt className="kv-key">SHA-256 FIBC</dt>
+                      <dd className="kv-val mono">{t.fibc_sha256 ?? '—'}</dd>
+                    </div>
+                    <div className="kv-item">
+                      <dt className="kv-key">Attestation</dt>
+                      <dd className="kv-val">
+                        <ProofBadge status={t.proof_status} showDetail />
+                      </dd>
+                    </div>
+                  </dl>
                 </div>
-                <div className="kv-item">
-                  <dt className="kv-key">Durée / Pic RAM</dt>
-                  <dd className="kv-val mono">
-                    {formatDurationMs(t.elapsed_ms)} · {formatBytes(t.peak_ram_bytes)}
-                  </dd>
-                </div>
-                <div className="kv-item">
-                  <dt className="kv-key">SHA-256 FIBC</dt>
-                  <dd className="kv-val mono">{t.fibc_sha256 ?? '—'}</dd>
-                </div>
-                <div className="kv-item">
-                  <dt className="kv-key">Attestation</dt>
-                  <dd className="kv-val">
-                    <ProofBadge status={t.proof_status} showDetail />
-                  </dd>
-                </div>
-              </dl>
-            ))}
+              );
+            })}
         </section>
       )}
 

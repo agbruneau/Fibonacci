@@ -183,10 +183,14 @@ func (a *Application) executeCalculations(ctx context.Context, out io.Writer) []
 
 	var progressReporter orchestration.ProgressReporter
 	progressOut := out
-	if silentUI || a.Config.MachineOutput {
+	switch {
+	case a.Config.ProgressStderr && a.Config.N >= cli.MinStderrProgressIndex:
+		progressOut = a.ErrWriter
+		progressReporter = cli.NewStderrProgressReporter(a.Config.N)
+	case silentUI || a.Config.MachineOutput:
 		progressOut = io.Discard
 		progressReporter = orchestration.NullProgressReporter{}
-	} else {
+	default:
 		progressReporter = orchestration.ProgressReporterFunc(cli.DisplayProgress)
 	}
 

@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -180,15 +181,10 @@ func serve(ctx context.Context, opts serveOptions) int {
 	var serveErr error
 	select {
 	case <-ctx.Done():
-		graceCtx, cancelGrace := context.WithTimeout(context.Background(), adapters.ColabGracePeriod+10*time.Second)
-		_ = sched.Shutdown(graceCtx)
-		cancelGrace()
-
-		httpCtx, cancelHTTP := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = httpSrv.Shutdown(httpCtx)
-		cancelHTTP()
+		shutdownServerParallel(sseHub, httpSrv, sched)
 		serveErr = <-errCh
 	case serveErr = <-errCh:
+		sseHub.Close()
 		_ = sched.Shutdown(context.Background())
 	}
 
@@ -197,6 +193,31 @@ func serve(ctx context.Context, opts serveOptions) int {
 		return 1
 	}
 	return domain.ExitOK
+}
+
+func shutdownServerParallel(sseHub *api.SSEHub, httpSrv *http.Server, sched *scheduler.Scheduler) {
+	// ISS-04b / CTRL_CLOSE_EVENT (< 3 s): immediately release open SSE streams (< 50 ms),
+	// then shut down HTTP and cancel/flush active jobs in parallel.
+	sseHub.Close()
+
+	httpCtx, cancelHTTP := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelHTTP()
+	graceCtx, cancelGrace := context.WithTimeout(context.Background(), 2200*time.Millisecond)
+	defer cancelGrace()
+
+	var shutdownWG sync.WaitGroup
+	shutdownWG.Add(2)
+	go func(c context.Context) {
+		defer shutdownWG.Done()
+		if sErr := httpSrv.Shutdown(c); sErr != nil {
+			_ = httpSrv.Close()
+		}
+	}(httpCtx)
+	go func(c context.Context) {
+		defer shutdownWG.Done()
+		_ = sched.Shutdown(c)
+	}(graceCtx)
+	shutdownWG.Wait()
 }
 
 func resolveRepoRoot(explicit string) string {

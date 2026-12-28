@@ -36,7 +36,11 @@ export function isColabTarget(targetId: TargetID): boolean {
 }
 
 export function isStreamingProgressTarget(targetId: string): boolean {
-  return targetId === 'gpu:cpu' || targetId === 'gpu:cuda';
+  return (
+    targetId.startsWith('cpu:') ||
+    targetId.startsWith('gpu:') ||
+    targetId.startsWith('colab:')
+  );
 }
 
 export function validateMemoryLimit(raw: string): string | null {
@@ -142,4 +146,135 @@ export function validateColabBudget(params: {
     };
   }
   return { valid: true, error: null, needsBurnRate: isUnmeasured };
+}
+
+export const MAX_SSH_USD = 100.0;
+export const MAX_SSH_TIMEOUT_SEC = 43_200;
+
+export interface SSHBudgetValidation {
+  valid: boolean;
+  error: string | null;
+  estimatedWorstCaseUsd: number | null;
+}
+
+const SSH_HOST_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}$/;
+const SSH_IPV6_RE = /^[0-9a-fA-F:]+$/;
+const SSH_USER_RE = /^[a-z_][a-z0-9_-]{0,31}$/;
+
+export function validateSSHBudget(params: {
+  sshHost: string;
+  sshPort: number;
+  sshUser: string;
+  sshKey: string;
+  sshKnownHosts?: string;
+  remoteWorkDir?: string;
+  hourlyRateUsd: number | undefined;
+  maxUsd: number;
+  timeoutSec: number;
+}): SSHBudgetValidation {
+  const host = params.sshHost.trim();
+  if (
+    !host ||
+    host.startsWith('-') ||
+    host.includes('%') ||
+    /\s/.test(host) ||
+    (!SSH_HOST_RE.test(host) && !SSH_IPV6_RE.test(host))
+  ) {
+    return {
+      valid: false,
+      error: '--ssh-host invalide (nom d’hôte ou IP sans préfixe "-" ni espace).',
+      estimatedWorstCaseUsd: null,
+    };
+  }
+  if (!Number.isInteger(params.sshPort) || params.sshPort < 1 || params.sshPort > 65535) {
+    return {
+      valid: false,
+      error: '--ssh-port doit être un entier compris entre 1 et 65535.',
+      estimatedWorstCaseUsd: null,
+    };
+  }
+  if (!SSH_USER_RE.test(params.sshUser.trim())) {
+    return {
+      valid: false,
+      error: '--ssh-user doit correspondre à ^[a-z_][a-z0-9_-]{0,31}$.',
+      estimatedWorstCaseUsd: null,
+    };
+  }
+  const key = params.sshKey.trim();
+  if (!key || key.startsWith('-') || (!key.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(key))) {
+    return {
+      valid: false,
+      error: '--ssh-key doit être un chemin absolu ne commençant pas par "-".',
+      estimatedWorstCaseUsd: null,
+    };
+  }
+  const knownHosts = (params.sshKnownHosts ?? '').trim();
+  if (
+    knownHosts &&
+    (knownHosts.startsWith('-') ||
+      (!knownHosts.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(knownHosts)))
+  ) {
+    return {
+      valid: false,
+      error: '--ssh-known-hosts doit être un chemin absolu ne commençant pas par "-".',
+      estimatedWorstCaseUsd: null,
+    };
+  }
+  const workDir = (params.remoteWorkDir ?? '').trim();
+  if (workDir) {
+    const low = workDir.replace(/\/+$/, '').toLowerCase();
+    if (
+      workDir.startsWith('-') ||
+      !workDir.startsWith('/') ||
+      workDir.includes('..') ||
+      /\s/.test(workDir) ||
+      low === '' ||
+      low === '/tmp' ||
+      low === '/mnt/g' ||
+      low.startsWith('/mnt/g/') ||
+      low === '/content/drive' ||
+      low.startsWith('/content/drive/')
+    ) {
+      return {
+        valid: false,
+        error: '--remote-work-dir doit être un chemin POSIX absolu valide hors /tmp, /mnt/g et Google Drive.',
+        estimatedWorstCaseUsd: null,
+      };
+    }
+  }
+  if (
+    params.hourlyRateUsd === undefined ||
+    !Number.isFinite(params.hourlyRateUsd) ||
+    params.hourlyRateUsd <= 0
+  ) {
+    return {
+      valid: false,
+      error: '--hourly-rate-usd est obligatoire et strictement supérieur à 0 USD/h.',
+      estimatedWorstCaseUsd: null,
+    };
+  }
+  if (!Number.isFinite(params.maxUsd) || params.maxUsd <= 0 || params.maxUsd > MAX_SSH_USD) {
+    return {
+      valid: false,
+      error: `--max-usd doit être strictement compris dans (0, ${MAX_SSH_USD.toFixed(2)}] USD.`,
+      estimatedWorstCaseUsd: null,
+    };
+  }
+  if (!Number.isFinite(params.timeoutSec) || params.timeoutSec <= 0 || params.timeoutSec > MAX_SSH_TIMEOUT_SEC) {
+    return {
+      valid: false,
+      error: `--timeout en mode SSH doit être dans (0, ${MAX_SSH_TIMEOUT_SEC}] s (≤ 12 h).`,
+      estimatedWorstCaseUsd: null,
+    };
+  }
+
+  const estimatedWorstCaseUsd = params.hourlyRateUsd * ((params.timeoutSec + 45) / 3600);
+  if (estimatedWorstCaseUsd > params.maxUsd) {
+    return {
+      valid: false,
+      error: `Pire cas estimé (${estimatedWorstCaseUsd.toFixed(2)} USD) supérieur au plafond --max-usd (${params.maxUsd.toFixed(2)} USD).`,
+      estimatedWorstCaseUsd,
+    };
+  }
+  return { valid: true, error: null, estimatedWorstCaseUsd };
 }

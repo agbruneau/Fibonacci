@@ -7,18 +7,21 @@ import { StatusBadge } from '../components/StatusBadge';
 import { collectJobLogs, useCockpit } from '../context/CockpitContext';
 import { formatBytes, formatDurationMs, formatUint64Grouped, parseIndexBigInt } from '../lib/bigint';
 import {
+  MAX_SSH_TIMEOUT_SEC,
   MERKLE_CHUNK_OPTIONS,
   isColabTarget,
   isStreamingProgressTarget,
   validateColabBudget,
   validateIndexList,
   validateIndexRange,
+  validateSSHBudget,
 } from '../lib/validators';
 import type {
   ColabGPUTier,
   CreateJobRequest,
   JobTargetRequest,
   PlanResponseDTO,
+  RemoteProvider,
   TargetID,
 } from '../types/api';
 
@@ -76,10 +79,18 @@ export function StudioView(): ReactElement {
   const [timeoutSec, setTimeoutSec] = useState<number>(1800);
   const [exportFibc, setExportFibc] = useState<boolean>(false);
 
-  // Colab quick options when a colab:* target is selected
+  // Remote quick options when a colab:* target is selected (Colab CU vs SSH USD/h)
+  const [remoteProvider, setRemoteProvider] = useState<RemoteProvider>('colab');
   const [colabTier, setColabTier] = useState<ColabGPUTier>('L4');
   const [colabMaxCu, setColabMaxCu] = useState<number>(10.0);
   const [colabBurnRate, setColabBurnRate] = useState<string>('');
+  const [sshHost, setSshHost] = useState<string>('');
+  const [sshPort, setSshPort] = useState<number>(22);
+  const [sshUser, setSshUser] = useState<string>('ubuntu');
+  const [sshKey, setSshKey] = useState<string>('');
+  const [sshHourlyUsd, setSshHourlyUsd] = useState<string>('1.50');
+  const [sshMaxUsd, setSshMaxUsd] = useState<number>(5.0);
+  const [sshWorkDir, setSshWorkDir] = useState<string>('/var/tmp/fibcolab');
 
   const [plan, setPlan] = useState<PlanResponseDTO | null>(null);
   const [planning, setPlanning] = useState<boolean>(false);
@@ -154,20 +165,57 @@ export function StudioView(): ReactElement {
       }
     }
     if (hasColabTarget) {
-      const effectiveMaxCu = isProbeOnly ? Math.min(colabMaxCu, 1.0) : colabMaxCu;
-      const burn = colabBurnRate.trim() ? Number(colabBurnRate) : undefined;
-      const check = validateColabBudget({
-        gpuTier: colabTier,
-        maxCu: effectiveMaxCu,
-        burnRate: burn,
-        allowUnmeasured: false,
-      });
-      if (!check.valid) {
-        return check.error;
+      if (remoteProvider === 'ssh') {
+        const hourly = sshHourlyUsd.trim() ? Number(sshHourlyUsd) : undefined;
+        const check = validateSSHBudget({
+          sshHost,
+          sshPort,
+          sshUser,
+          sshKey,
+          remoteWorkDir: sshWorkDir,
+          hourlyRateUsd: hourly,
+          maxUsd: sshMaxUsd,
+          timeoutSec,
+        });
+        if (!check.valid) {
+          return check.error;
+        }
+      } else {
+        const effectiveMaxCu = isProbeOnly ? Math.min(colabMaxCu, 1.0) : colabMaxCu;
+        const burn = colabBurnRate.trim() ? Number(colabBurnRate) : undefined;
+        const check = validateColabBudget({
+          gpuTier: colabTier,
+          maxCu: effectiveMaxCu,
+          burnRate: burn,
+          allowUnmeasured: false,
+        });
+        if (!check.valid) {
+          return check.error;
+        }
       }
     }
     return null;
-  }, [selectedTargets, mode, nValue, listValue, rangeValue, hasColabTarget, isProbeOnly, colabMaxCu, colabBurnRate, colabTier]);
+  }, [
+    selectedTargets,
+    mode,
+    nValue,
+    listValue,
+    rangeValue,
+    hasColabTarget,
+    remoteProvider,
+    sshHost,
+    sshPort,
+    sshUser,
+    sshKey,
+    sshWorkDir,
+    sshHourlyUsd,
+    sshMaxUsd,
+    timeoutSec,
+    isProbeOnly,
+    colabMaxCu,
+    colabBurnRate,
+    colabTier,
+  ]);
 
   const handlePlan = async (): Promise<void> => {
     const parsed = parseIndexBigInt(nValue);
@@ -190,16 +238,35 @@ export function StudioView(): ReactElement {
     }
   };
 
-  const buildJobRequest = (confirmSpendCu: boolean): CreateJobRequest | null => {
+  const buildJobRequest = (confirmSpend: boolean): CreateJobRequest | null => {
     const burn = colabBurnRate.trim() ? Number(colabBurnRate) : undefined;
+    const hourlyUsd = sshHourlyUsd.trim() ? Number(sshHourlyUsd) : undefined;
     const targets: JobTargetRequest[] = selectedTargets.map((tid) => {
       if (isColabTarget(tid)) {
+        if (remoteProvider === 'ssh') {
+          const req: JobTargetRequest = {
+            target_id: tid,
+            provider: 'ssh',
+            ssh_host: sshHost.trim(),
+            ssh_port: sshPort,
+            ssh_user: sshUser.trim(),
+            ssh_key: sshKey.trim(),
+            remote_work_dir: sshWorkDir.trim() || '/var/tmp/fibcolab',
+            max_usd: sshMaxUsd,
+            confirm_spend: confirmSpend,
+          };
+          if (hourlyUsd !== undefined && Number.isFinite(hourlyUsd) && hourlyUsd > 0) {
+            req.hourly_rate_usd = hourlyUsd;
+          }
+          return req;
+        }
         const cap = tid === 'colab:probe' ? Math.min(colabMaxCu, 1.0) : colabMaxCu;
         const req: JobTargetRequest = {
           target_id: tid,
+          provider: 'colab',
           gpu_tier: colabTier,
           max_cu: cap,
-          confirm_spend_cu: confirmSpendCu,
+          confirm_spend_cu: confirmSpend,
         };
         if (burn !== undefined && Number.isFinite(burn) && burn > 0) {
           req.burn_rate = burn;
@@ -255,11 +322,32 @@ export function StudioView(): ReactElement {
       if (!req) {
         return;
       }
+      if (remoteProvider === 'ssh') {
+        const hourly = sshHourlyUsd.trim() ? Number(sshHourlyUsd) : undefined;
+        const summary: ColabConfirmSummary = {
+          actionLabel: `Studio (${selectedTargets.filter(isColabTarget).join(', ')})`,
+          gpuTier: 'ssh',
+          estimatedMaxCu: sshMaxUsd,
+          currency: 'USD',
+          provider: 'ssh',
+          sshHost: `${sshUser.trim()}@${sshHost.trim()}:${sshPort}`,
+          estimatedMaxUsd: sshMaxUsd,
+          derivedTimeoutSec: timeoutSec,
+        };
+        if (hourly !== undefined && Number.isFinite(hourly)) {
+          summary.hourlyRateUsd = hourly;
+        }
+        setPendingRequest(req);
+        setModalSummary(summary);
+        return;
+      }
       const cap = isProbeOnly ? Math.min(colabMaxCu, 1.0) : colabMaxCu;
       const summary: ColabConfirmSummary = {
         actionLabel: `Studio (${selectedTargets.filter(isColabTarget).join(', ')})`,
         gpuTier: colabTier,
         estimatedMaxCu: cap,
+        currency: 'CU',
+        provider: 'colab',
       };
       if (plan?.colab?.derived_timeout_sec !== undefined) {
         summary.derivedTimeoutSec = plan.colab.derived_timeout_sec;
@@ -437,55 +525,185 @@ export function StudioView(): ReactElement {
         </div>
 
         {hasColabTarget && (
-          <div className="form-grid-3">
-            <div className="field">
-              <label className="field-label" htmlFor="studio-colab-tier">
-                <span>Tier GPU Colab (--gpu)</span>
-              </label>
-              <select
-                id="studio-colab-tier"
-                className="select mono"
-                value={colabTier}
-                onChange={(e) => setColabTier(e.target.value as ColabGPUTier)}
-              >
-                <option value="L4">L4 (mesuré)</option>
-                <option value="A100">A100 (mesuré)</option>
-                <option value="T4">T4 (--burn-rate requis)</option>
-                <option value="H100">H100 (--burn-rate requis)</option>
-                <option value="G4">G4 (--burn-rate requis)</option>
-                <option value="none">CPU / none (--burn-rate requis)</option>
-              </select>
+          <div className="flex-col gap-3">
+            <div className="flex-between flex-wrap gap-2">
+              <div className="tab-bar" role="tablist" aria-label="Fournisseur distant Studio">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={remoteProvider === 'colab'}
+                  className={`tab-btn${remoteProvider === 'colab' ? ' tab-btn-active' : ''}`}
+                  onClick={() => setRemoteProvider('colab')}
+                >
+                  Colab (CU)
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={remoteProvider === 'ssh'}
+                  className={`tab-btn${remoteProvider === 'ssh' ? ' tab-btn-active' : ''}`}
+                  onClick={() => setRemoteProvider('ssh')}
+                >
+                  SSH VM (USD/h)
+                </button>
+              </div>
+              <span className={remoteProvider === 'ssh' ? 'badge badge-warn mono' : 'badge badge-accent mono'}>
+                {remoteProvider === 'ssh' ? `USD · timeout ≤ ${MAX_SSH_TIMEOUT_SEC} s` : 'CU · Colab'}
+              </span>
             </div>
-            <div className="field">
-              <label className="field-label" htmlFor="studio-colab-maxcu">
-                <span>Plafond --max-cu (défaut 10.0, probe 1.0)</span>
-              </label>
-              <input
-                id="studio-colab-maxcu"
-                type="number"
-                step="0.5"
-                min={0.1}
-                max={50}
-                className="input mono tabular-nums"
-                value={colabMaxCu}
-                onChange={(e) => setColabMaxCu(Number(e.target.value))}
-              />
-            </div>
-            <div className="field">
-              <label className="field-label" htmlFor="studio-colab-burn">
-                <span>--burn-rate (CU/h)</span>
-              </label>
-              <input
-                id="studio-colab-burn"
-                type="number"
-                step="0.1"
-                min={0.1}
-                className="input mono tabular-nums"
-                value={colabBurnRate}
-                onChange={(e) => setColabBurnRate(e.target.value)}
-                placeholder="Requis sur T4/G4/H100/none"
-              />
-            </div>
+
+            {remoteProvider === 'ssh' ? (
+              <>
+                <div className="form-grid-3">
+                  <div className="field">
+                    <label className="field-label" htmlFor="studio-ssh-host">
+                      <span>--ssh-host *</span>
+                    </label>
+                    <input
+                      id="studio-ssh-host"
+                      type="text"
+                      className="input mono"
+                      value={sshHost}
+                      onChange={(e) => setSshHost(e.target.value)}
+                      placeholder="gpu-nvme-01.example.com"
+                    />
+                  </div>
+                  <div className="field">
+                    <label className="field-label" htmlFor="studio-ssh-user">
+                      <span>--ssh-user *</span>
+                    </label>
+                    <input
+                      id="studio-ssh-user"
+                      type="text"
+                      className="input mono"
+                      value={sshUser}
+                      onChange={(e) => setSshUser(e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label className="field-label" htmlFor="studio-ssh-port">
+                      <span>--ssh-port</span>
+                    </label>
+                    <input
+                      id="studio-ssh-port"
+                      type="number"
+                      min={1}
+                      max={65535}
+                      className="input mono tabular-nums"
+                      value={sshPort}
+                      onChange={(e) => setSshPort(Number(e.target.value))}
+                    />
+                  </div>
+                </div>
+                <div className="form-grid-3">
+                  <div className="field">
+                    <label className="field-label" htmlFor="studio-ssh-key">
+                      <span>--ssh-key *</span>
+                    </label>
+                    <input
+                      id="studio-ssh-key"
+                      type="text"
+                      className="input mono"
+                      value={sshKey}
+                      onChange={(e) => setSshKey(e.target.value)}
+                      placeholder="/home/user/.ssh/id_ed25519"
+                    />
+                  </div>
+                  <div className="field">
+                    <label className="field-label" htmlFor="studio-ssh-hourly">
+                      <span>--hourly-rate-usd (USD/h) *</span>
+                    </label>
+                    <input
+                      id="studio-ssh-hourly"
+                      type="number"
+                      step="0.05"
+                      min={0.01}
+                      className="input mono tabular-nums"
+                      value={sshHourlyUsd}
+                      onChange={(e) => setSshHourlyUsd(e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label className="field-label" htmlFor="studio-ssh-maxusd">
+                      <span>--max-usd (0..100)</span>
+                    </label>
+                    <input
+                      id="studio-ssh-maxusd"
+                      type="number"
+                      step="0.5"
+                      min={0.1}
+                      max={100}
+                      className="input mono tabular-nums"
+                      value={sshMaxUsd}
+                      onChange={(e) => setSshMaxUsd(Number(e.target.value))}
+                    />
+                  </div>
+                </div>
+                <div className="field">
+                  <label className="field-label" htmlFor="studio-ssh-workdir">
+                    <span>--remote-work-dir</span>
+                  </label>
+                  <input
+                    id="studio-ssh-workdir"
+                    type="text"
+                    className="input mono"
+                    value={sshWorkDir}
+                    onChange={(e) => setSshWorkDir(e.target.value)}
+                  />
+                </div>
+              </>
+            ) : (
+              <div className="form-grid-3">
+                <div className="field">
+                  <label className="field-label" htmlFor="studio-colab-tier">
+                    <span>Tier GPU Colab (--gpu)</span>
+                  </label>
+                  <select
+                    id="studio-colab-tier"
+                    className="select mono"
+                    value={colabTier}
+                    onChange={(e) => setColabTier(e.target.value as ColabGPUTier)}
+                  >
+                    <option value="L4">L4 (mesuré)</option>
+                    <option value="A100">A100 (mesuré)</option>
+                    <option value="T4">T4 (--burn-rate requis)</option>
+                    <option value="H100">H100 (--burn-rate requis)</option>
+                    <option value="G4">G4 (--burn-rate requis)</option>
+                    <option value="none">CPU / none (--burn-rate requis)</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label className="field-label" htmlFor="studio-colab-maxcu">
+                    <span>Plafond --max-cu (défaut 10.0, probe 1.0)</span>
+                  </label>
+                  <input
+                    id="studio-colab-maxcu"
+                    type="number"
+                    step="0.5"
+                    min={0.1}
+                    max={50}
+                    className="input mono tabular-nums"
+                    value={colabMaxCu}
+                    onChange={(e) => setColabMaxCu(Number(e.target.value))}
+                  />
+                </div>
+                <div className="field">
+                  <label className="field-label" htmlFor="studio-colab-burn">
+                    <span>--burn-rate (CU/h)</span>
+                  </label>
+                  <input
+                    id="studio-colab-burn"
+                    type="number"
+                    step="0.1"
+                    min={0.1}
+                    className="input mono tabular-nums"
+                    value={colabBurnRate}
+                    onChange={(e) => setColabBurnRate(e.target.value)}
+                    placeholder="Requis sur T4/G4/H100/none"
+                  />
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -544,7 +762,9 @@ export function StudioView(): ReactElement {
               {submitting
                 ? 'Lancement…'
                 : hasColabTarget
-                  ? 'Lancer (avec confirmation CU)'
+                  ? remoteProvider === 'ssh'
+                    ? 'Lancer (avec confirmation USD)'
+                    : 'Lancer (avec confirmation CU)'
                   : 'Lancer le calcul (0 CU)'}
             </button>
           </div>
@@ -663,7 +883,7 @@ export function StudioView(): ReactElement {
                       {isRunning
                         ? streaming && prog
                           ? `${prog.phase} · étape ${formatUint64Grouped(prog.step)} / ${formatUint64Grouped(prog.total)} (${prog.percent.toFixed(1)} %)`
-                          : 'Progression non granulaire (indéterminé)'
+                          : 'En attente de progression SSE…'
                         : `${statusLabel} · ${formatDurationMs(target.elapsed_ms)}`}
                     </span>
                   </div>

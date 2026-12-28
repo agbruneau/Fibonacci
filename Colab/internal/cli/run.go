@@ -24,11 +24,12 @@ func defaultRunner() *runner {
 		newOrchFn: func(ctx context.Context, cmd *Command, stderr io.Writer) (*orchestrator.Orchestrator, error) {
 			if cmd.Subcommand == "plan" || (cmd.Subcommand == "campaign" && cmd.DryRun) {
 				return orchestrator.New(orchestrator.Config{
-					Provider:      cmd.Provider,
-					RemoteWorkDir: cmd.RemoteWorkDir,
-					AuthMode:      cmd.AuthMode,
-					Stderr:        stderr,
-					Quiet:         cmd.Quiet,
+					Provider:       cmd.Provider,
+					RemoteWorkDir:  cmd.RemoteWorkDir,
+					AuthMode:       cmd.AuthMode,
+					Stderr:         stderr,
+					Quiet:          cmd.Quiet,
+					ProgressStderr: cmd.ProgressStderr,
 				}), nil
 			}
 			ephemeral := cmd.SessionName == "" && (cmd.Subcommand == "run" || cmd.Subcommand == "cross-verify" || cmd.Subcommand == "probe" || cmd.Subcommand == "campaign")
@@ -45,6 +46,7 @@ func defaultRunner() *runner {
 				EphemeralState: ephemeral,
 				Stderr:         stderr,
 				Quiet:          cmd.Quiet,
+				ProgressStderr: cmd.ProgressStderr,
 			})
 		},
 	}

@@ -154,6 +154,41 @@ func (s *Server) handleListArtifacts(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, listed)
 }
 
+func (s *Server) handleListCheckpoints(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Runner == nil {
+		writeJSON(w, http.StatusOK, domain.CheckpointListDTO{
+			Checkpoints: []domain.CheckpointItemDTO{},
+		})
+		return
+	}
+	listed, err := s.cfg.Runner.ListCheckpoints(r.Context())
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, domain.ErrCodeRuntimeIO, err.Error())
+		return
+	}
+	if listed.Checkpoints == nil {
+		listed.Checkpoints = []domain.CheckpointItemDTO{}
+	}
+	writeJSON(w, http.StatusOK, listed)
+}
+
+func (s *Server) handleDeleteCheckpoint(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := domain.ValidateArtifactID(id); err != nil {
+		writeAPIError(w, http.StatusBadRequest, domain.ErrCodeUsage, err.Error())
+		return
+	}
+	if s.cfg.Runner == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, domain.ErrCodeRuntimeIO, "engine runner not configured")
+		return
+	}
+	if err := s.cfg.Runner.DeleteCheckpoint(r.Context(), id); err != nil {
+		writeArtifactError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) handleIssueTicket(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Artifacts == nil {
 		writeAPIError(w, http.StatusServiceUnavailable, domain.ErrCodeRuntimeIO, "artifact store not configured")

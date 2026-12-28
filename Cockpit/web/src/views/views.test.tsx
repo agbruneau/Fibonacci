@@ -589,4 +589,89 @@ describe('7 Cockpit Views — Comprehensive Functional & Security Workflows', ()
     clickSpy.mockRestore();
     vi.unstubAllGlobals();
   });
+
+  it('J5: GPUView checkpoints inventory/resume/delete, VerifyView MerkleProofTree, Colab/Studio SSH USD mode, and CPU progress', async () => {
+    const user = userEvent.setup();
+    const runningCpuJob = {
+      ...mockComputeJob,
+      status: 'running' as const,
+      targets: [
+        { ...mockComputeJob.targets[1]!, status: 'running' as const },
+      ],
+    };
+    const api = createMockApiClient({
+      listJobs: vi.fn().mockResolvedValue({ jobs: [runningCpuJob] }),
+    });
+
+    // 1. GPUView: list, resume (--resume), and delete (D-08) checkpoints
+    const { unmount } = render(<App apiClient={api} initialRoute="gpu" enableSSE={false} />);
+    await waitFor(() => {
+      expect(screen.getByText('job_20261228_ckpt_wsl')).toBeInTheDocument();
+      expect(screen.getByText('job_20261228_ckpt_win')).toBeInTheDocument();
+    });
+    await user.click(screen.getAllByRole('button', { name: /Reprendre \(--resume\)/i })[0]!);
+    expect((screen.getByLabelText(/--resume/i) as HTMLInputElement).value).toBe('job_20261228_ckpt_wsl');
+    await user.click(screen.getAllByRole('button', { name: /Supprimer \(D-08\)/i })[0]!);
+    expect(api.deleteCheckpoint).toHaveBeenCalledWith('job_20261228_ckpt_wsl');
+    unmount();
+
+    // 2. VerifyView: renders MerkleProofTree SVG when merkle_proof is returned
+    const { unmount: unmountVerify } = render(<App apiClient={api} initialRoute="verify" enableSSE={false} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('job_gpu.cert.json').length).toBeGreaterThanOrEqual(1);
+    });
+    await user.click(screen.getAllByRole('button', { name: 'Vérifier' })[0]!);
+    await waitFor(() => {
+      expect(screen.getByTestId('merkle-proof-tree')).toBeInTheDocument();
+      expect(screen.getByRole('img', { name: /Preuve d'inclusion Merkle RFC 6962/i })).toBeInTheDocument();
+    });
+    unmountVerify();
+
+    // 3. ColabView: switch to SSH VM (USD/h), fill fields, open USD confirm modal, confirm
+    const { unmount: unmountColab } = render(<App apiClient={api} initialRoute="colab" enableSSE={false} />);
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: /SSH VM \(USD\/h\)/i })).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole('tab', { name: /SSH VM \(USD\/h\)/i }));
+    await user.type(screen.getByLabelText(/--ssh-host/i), 'gpu-nvme.internal');
+    await user.type(screen.getByLabelText(/--ssh-key/i), '/home/ubuntu/.ssh/id_ed25519');
+    await user.type(screen.getByLabelText(/--ssh-known-hosts/i), '/home/ubuntu/.ssh/known_hosts');
+    await user.click(screen.getByLabelText(/--resume depuis/i));
+    await user.click(screen.getByRole('button', { name: /confirmation USD/i }));
+    expect(screen.getByText(/Confirmation de dépense VM SSH \(USD\)/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Confirmer la dépense.*USD/i }));
+    expect(api.createJob).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        targets: [
+          expect.objectContaining({
+            provider: 'ssh',
+            ssh_host: 'gpu-nvme.internal',
+            ssh_key: '/home/ubuntu/.ssh/id_ed25519',
+            confirm_spend: true,
+          }),
+        ],
+      }),
+    );
+    unmountColab();
+
+    // 4. StudioView: toggle SSH VM (USD/h) and open USD modal + cancel
+    const { unmount: unmountStudio } = render(<App apiClient={api} initialRoute="studio" enableSSE={false} />);
+    await waitFor(() => {
+      expect(screen.getByText(/Studio comparatif multi-moteurs/i)).toBeInTheDocument();
+    });
+    await user.click(screen.getByLabelText(/colab:gpu/i));
+    await user.click(screen.getByRole('tab', { name: /SSH VM \(USD\/h\)/i }));
+    await user.type(screen.getByLabelText(/--ssh-host/i), '10.0.0.77');
+    await user.type(screen.getByLabelText(/--ssh-key/i), '/keys/id_ed25519');
+    await user.click(screen.getByRole('button', { name: /Lancer \(avec confirmation USD\)/i }));
+    expect(screen.getByText(/Confirmation de dépense VM SSH \(USD\)/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Annuler' }));
+    unmountStudio();
+
+    // 5. CPUView: running CPU job displays progress bar
+    render(<App apiClient={api} initialRoute="cpu" enableSSE={false} />);
+    await waitFor(() => {
+      expect(screen.getByText(/Calcul CPU en cours/i)).toBeInTheDocument();
+    });
+  });
 });

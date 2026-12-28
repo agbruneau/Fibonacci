@@ -108,6 +108,7 @@ type Command struct {
 	LeaseFile        string
 	JSON             bool
 	Quiet            bool
+	ProgressStderr   bool
 }
 
 // ParseIndex parses a strict Fibonacci index literal: "0" or [1-9](_?[0-9])*[kKmMbBgGtT]?.
@@ -414,6 +415,8 @@ func lookupExecBoolFlagPtr(cmd *Command, name string) *bool {
 		return &cmd.JSON
 	case "-q", "--quiet":
 		return &cmd.Quiet
+	case "--progress-stderr":
+		return &cmd.ProgressStderr
 	default:
 		return nil
 	}

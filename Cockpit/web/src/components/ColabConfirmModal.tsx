@@ -9,6 +9,12 @@ export interface ColabConfirmSummary {
   burnRateCuHour?: number;
   balanceCu?: number;
   extraNote?: string;
+  currency?: 'CU' | 'USD';
+  provider?: 'colab' | 'ssh';
+  sshHost?: string;
+  hourlyRateUsd?: number;
+  estimatedMaxUsd?: number;
+  manualTeardownNotice?: string;
 }
 
 export interface ColabConfirmModalProps {
@@ -18,8 +24,12 @@ export interface ColabConfirmModalProps {
   onCancel: () => void;
 }
 
+const DEFAULT_SSH_TEARDOWN_NOTICE =
+  "RAPPEL : FibColab purge /dev/shm et le spill distant, mais n'appelle aucune API cloud fournisseur. Arrêtez ou résiliez manuellement votre VM SSH externe dans votre console fournisseur pour stopper la facturation horaire USD.";
+
 /**
- * Native <dialog> confirmation gate (SEC-CKP-08):
+ * Native <dialog> confirmation gate (SEC-CKP-08 / SEC-P2-02):
+ * - Unified CU (Google Colab) and USD (SSH VM) cost barrier
  * - showModal() + closedby="closerequest" (Esc closes; backdrop click cannot dismiss/confirm)
  * - aria-labelledby + <h1> + <form method="dialog">
  * - autoFocus on safe "Annuler" button
@@ -74,8 +84,12 @@ export function ColabConfirmModal({
     }
   };
 
+  const isUsd = summary?.currency === 'USD' || summary?.provider === 'ssh';
+  const maxCeiling = isUsd ? (summary?.estimatedMaxUsd ?? summary?.estimatedMaxCu ?? 0) : (summary?.estimatedMaxCu ?? 0);
+  const unit = isUsd ? 'USD' : 'CU';
+
   const balancePct =
-    summary && summary.balanceCu !== undefined && summary.balanceCu > 0
+    !isUsd && summary && summary.balanceCu !== undefined && summary.balanceCu > 0
       ? Math.min(100, (summary.estimatedMaxCu / summary.balanceCu) * 100)
       : null;
 
@@ -86,13 +100,24 @@ export function ColabConfirmModal({
           <div className="modal-header">
             <AlertIcon className="text-accent" />
             <h1 id={titleId} className="modal-title">
-              Confirmation de dépense Google Colab (CU)
+              {isUsd
+                ? 'Confirmation de dépense VM SSH (USD)'
+                : 'Confirmation de dépense Google Colab (CU)'}
             </h1>
           </div>
 
           <p className="text-sm text-secondary">
-            Cette opération engage des unités de calcul (CU) Google Colab via{' '}
-            <code>--yes-spend-cu</code>. Vérifiez le plafond avant de confirmer.
+            {isUsd ? (
+              <>
+                Cette opération ouvre une connexion SSH externe facturée à l&apos;heure via{' '}
+                <code>--yes-spend-usd</code>. Vérifiez le plafond USD avant de confirmer.
+              </>
+            ) : (
+              <>
+                Cette opération engage des unités de calcul (CU) Google Colab via{' '}
+                <code>--yes-spend-cu</code>. Vérifiez le plafond avant de confirmer.
+              </>
+            )}
           </p>
 
           <div className="modal-metrics">
@@ -101,13 +126,17 @@ export function ColabConfirmModal({
               <span className="telemetry-value">{summary.actionLabel}</span>
             </div>
             <div className="telemetry-cell">
-              <span className="telemetry-label">Tier GPU cible</span>
-              <span className="telemetry-value">{summary.gpuTier}</span>
+              <span className="telemetry-label">{isUsd ? 'Hôte SSH cible' : 'Tier GPU cible'}</span>
+              <span className="telemetry-value">
+                {isUsd ? (summary.sshHost || summary.gpuTier || 'ssh') : summary.gpuTier}
+              </span>
             </div>
             <div className="telemetry-cell">
-              <span className="telemetry-label">Plafond max (--max-cu)</span>
+              <span className="telemetry-label">
+                {isUsd ? 'Plafond max (--max-usd)' : 'Plafond max (--max-cu)'}
+              </span>
               <span className="telemetry-value text-accent">
-                {summary.estimatedMaxCu.toFixed(2)} CU
+                {maxCeiling.toFixed(2)} {unit}
               </span>
             </div>
             <div className="telemetry-cell">
@@ -118,23 +147,50 @@ export function ColabConfirmModal({
                   : 'Automatique'}
               </span>
             </div>
-            <div className="telemetry-cell">
-              <span className="telemetry-label">Part du solde réel</span>
-              <span className="telemetry-value">
-                {summary.balanceCu !== undefined && balancePct !== null
-                  ? `${balancePct.toFixed(1)} % (solde ${summary.balanceCu.toFixed(2)} CU)`
-                  : 'Solde non mesuré'}
-              </span>
-            </div>
-            <div className="telemetry-cell">
-              <span className="telemetry-label">Taux horaire (--burn-rate)</span>
-              <span className="telemetry-value">
-                {summary.burnRateCuHour !== undefined
-                  ? `${summary.burnRateCuHour.toFixed(2)} CU/h`
-                  : 'Mesuré par fibcolab'}
-              </span>
-            </div>
+            {isUsd ? (
+              <>
+                <div className="telemetry-cell">
+                  <span className="telemetry-label">Taux horaire (--hourly-rate-usd)</span>
+                  <span className="telemetry-value">
+                    {summary.hourlyRateUsd !== undefined
+                      ? `${summary.hourlyRateUsd.toFixed(2)} USD/h`
+                      : 'Requis'}
+                  </span>
+                </div>
+                <div className="telemetry-cell">
+                  <span className="telemetry-label">Devise &amp; fournisseur</span>
+                  <span className="telemetry-value">USD · SSH VM externe</span>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="telemetry-cell">
+                  <span className="telemetry-label">Part du solde réel</span>
+                  <span className="telemetry-value">
+                    {summary.balanceCu !== undefined && balancePct !== null
+                      ? `${balancePct.toFixed(1)} % (solde ${summary.balanceCu.toFixed(2)} CU)`
+                      : 'Solde non mesuré'}
+                  </span>
+                </div>
+                <div className="telemetry-cell">
+                  <span className="telemetry-label">Taux horaire (--burn-rate)</span>
+                  <span className="telemetry-value">
+                    {summary.burnRateCuHour !== undefined
+                      ? `${summary.burnRateCuHour.toFixed(2)} CU/h`
+                      : 'Mesuré par fibcolab'}
+                  </span>
+                </div>
+              </>
+            )}
           </div>
+
+          {isUsd && (
+            <div className="banner banner-warn">
+              <span className="text-xs">
+                {summary.manualTeardownNotice ?? DEFAULT_SSH_TEARDOWN_NOTICE}
+              </span>
+            </div>
+          )}
 
           {summary.extraNote && (
             <div className="banner banner-warn">
@@ -153,7 +209,7 @@ export function ColabConfirmModal({
               Annuler
             </button>
             <button type="submit" value="confirm" className="btn btn-primary">
-              Confirmer la dépense (≤ {summary.estimatedMaxCu.toFixed(2)} CU)
+              Confirmer la dépense (≤ {maxCeiling.toFixed(2)} {unit})
             </button>
           </div>
         </form>

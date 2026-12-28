@@ -103,6 +103,9 @@ func (o *Orchestrator) Run(ctx context.Context, req RunRequest) (*report.RunRepo
 	if err != nil {
 		return nil, WithExitCode(ExitRuntimeIO, err)
 	}
+	if !sshMode {
+		o.emitProgress("bundle", 1, 6, start)
+	}
 
 	kp, err := generateEphemeralKeypair(localStage)
 	if err != nil {
@@ -131,9 +134,17 @@ func (o *Orchestrator) Run(ctx context.Context, req RunRequest) (*report.RunRepo
 	if err != nil {
 		return nil, err
 	}
+	if sshMode {
+		o.emitProgress("provision", 1, 6, start)
+	} else {
+		o.emitProgress("provision", 2, 6, start)
+	}
+	lease.OnTeardown = func() {
+		o.emitProgress("teardown", 6, 6, start)
+	}
 
 	rep := newRunReport("run", norm.Mode, norm.N, offPlan, lease, norm.Precision, norm.ExportNotebookPath, bOut)
-	execErr := o.executeRunInLease(runCtx, lease, norm, linuxArts, hostArts, kp, localStage, sshMode, workDir, rep)
+	execErr := o.executeRunInLease(runCtx, lease, norm, linuxArts, hostArts, kp, localStage, sshMode, workDir, start, rep)
 	rep.SessionStopped = lease.Stopped
 	rep.RemotePurged = lease.Purged
 	rep.ElapsedMS = uint64(max(int64(0), time.Since(start).Milliseconds()))
@@ -315,6 +326,7 @@ func (o *Orchestrator) executeRunInLease(
 	localStage string,
 	sshMode bool,
 	workDir string,
+	start time.Time,
 	rep *report.RunReport,
 ) error {
 	defer lease.Release()
@@ -324,12 +336,16 @@ func (o *Orchestrator) executeRunInLease(
 	if err != nil {
 		return err
 	}
+	if sshMode {
+		o.emitProgress("bundle", 2, 6, start)
+	}
 
 	spillDir := lease.RemoteTmpDir + "/spill"
 	dp, vm, err := o.prepareRemoteRunEnv(ctx, lease, req, linuxArts, spillDir, sshMode, workDir)
 	if err != nil {
 		return err
 	}
+	o.emitProgress("remote_build", 3, 6, start)
 	o.recordSSHRuntimeMeta(sshMode, vm, &rep.IOBackendMode, &rep.RemoteArch)
 
 	remoteSeed := lease.RemoteShmDir + "/ed25519.seed"
@@ -346,13 +362,22 @@ func (o *Orchestrator) executeRunInLease(
 		o.handleSSHRemoteFailure(ctx, lease, sshMode, req.Checkpoint || req.Resume || req.CheckpointPolicy != "", workDir)
 		return err
 	}
+	if req.Mode == "gpu" {
+		o.emitProgress("remote_gpu", 4, 6, start)
+	} else {
+		o.emitProgress("remote_cpu", 4, 6, start)
+	}
 
 	localCert := filepath.Join(localStage, "result.cert.json")
 	if err := o.downloadAndPurgeRun(ctx, lease, remoteCert, localCert, remoteFIBC, req, rep); err != nil {
 		return err
 	}
 	rep.Transport = dp.Transport
-	return o.finalizeLocalRunVerification(ctx, hostArts.FibtitanPath, localCert, kp.PubPath, req, rep)
+	if err := o.finalizeLocalRunVerification(ctx, hostArts.FibtitanPath, localCert, kp.PubPath, req, rep); err != nil {
+		return err
+	}
+	o.emitProgress("verify", 5, 6, start)
+	return nil
 }
 
 func (o *Orchestrator) ensureRunLinuxArtifacts(

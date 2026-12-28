@@ -43,6 +43,8 @@ export type ColabProfileID =
   | 'CPU';
 
 export type ColabGPUTier = 'A100' | 'L4' | 'T4' | 'G4' | 'H100' | 'none';
+export type RemoteProvider = 'colab' | 'ssh';
+export type CheckpointLocation = 'windows' | 'wsl2';
 
 export type JobKind = 'compute' | 'build';
 export type JobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'canceled';
@@ -238,11 +240,22 @@ export interface JobTargetRequest {
   checkpoint_policy?: GPUCheckpointPolicy;
   keep_checkpoints?: boolean;
   resume?: string;
+  resume_checkpoint_id?: string;
   threads?: number;
+  provider?: RemoteProvider;
   gpu_tier?: ColabGPUTier;
   confirm_spend_cu?: boolean;
+  confirm_spend?: boolean;
   max_cu?: number;
   burn_rate?: number;
+  ssh_host?: string;
+  ssh_port?: number;
+  ssh_user?: string;
+  ssh_key?: string;
+  ssh_known_hosts?: string;
+  remote_work_dir?: string;
+  hourly_rate_usd?: number;
+  max_usd?: number;
   fallback_tier?: boolean;
   fallback_cpu?: boolean;
   high_mem?: boolean;
@@ -406,6 +419,36 @@ export interface VerifyRequest {
   require_ed25519?: boolean;
 }
 
+export interface MerkleSiblingDTO {
+  hash: string;
+  side: 'left' | 'right';
+}
+
+export interface MerkleProofDTO {
+  chunk_index: Uint64String;
+  total_chunks: Uint64String;
+  chunk_bytes: Uint64String;
+  leaf_sha256: string;
+  root_sha256: string;
+  siblings: MerkleSiblingDTO[];
+  verified: boolean;
+}
+
+export interface CheckpointItemDTO {
+  id: string;
+  n: Uint64String;
+  m: Uint64String;
+  bitlen: Uint64String;
+  size_bytes: Uint64String;
+  created_at: string;
+  location: CheckpointLocation;
+  signed_ed25519: boolean;
+}
+
+export interface CheckpointListDTO {
+  checkpoints: CheckpointItemDTO[];
+}
+
 export interface VerifyResponseDTO {
   ok: boolean;
   verifier: string;
@@ -423,6 +466,7 @@ export interface VerifyResponseDTO {
   ed25519_verified?: boolean;
   elapsed_ms: Uint64String;
   details?: TitanCertDTO;
+  merkle_proof?: MerkleProofDTO;
   error_code: ErrorCode;
   error?: string;
 }

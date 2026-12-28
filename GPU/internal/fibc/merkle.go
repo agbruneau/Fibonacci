@@ -41,12 +41,16 @@ type MerkleBuilder struct {
 }
 
 // MerkleProof holds an O(log C) RFC 6962 inclusion proof for a single FIBC chunk.
+// Siblings and SiblingSides are ordered bottom-up from the leaf to the root,
+// where each side is "left" or "right" indicating the sibling's position.
 type MerkleProof struct {
-	ChunkIndex  uint64
-	ChunkLen    uint64
-	TotalChunks uint64
-	ChunkBytes  uint64
-	Siblings    [][32]byte
+	ChunkIndex   uint64
+	ChunkLen     uint64
+	TotalChunks  uint64
+	ChunkBytes   uint64
+	LeafHash     [32]byte
+	Siblings     [][32]byte
+	SiblingSides []string
 }
 
 // ValidateMerkleChunkBytes checks that chunkBytes is a power of two within [1 MiB, 64 MiB].
@@ -185,13 +189,15 @@ func buildMerkleProofUnchecked(r io.Reader, chunkBytes, targetChunkIdx uint64) (
 		return MerkleProof{}, [32]byte{}, fmt.Errorf("%w: chunk index %d out of range for %d chunks", ErrInvalidMerkleProof, targetChunkIdx, totalChunks)
 	}
 
-	root, siblings := buildProofAndRoot(leaves, targetChunkIdx)
+	root, siblings, sides := buildProofAndRoot(leaves, targetChunkIdx)
 	proof := MerkleProof{
-		ChunkIndex:  targetChunkIdx,
-		ChunkLen:    targetChunkLen,
-		TotalChunks: totalChunks,
-		ChunkBytes:  chunkBytes,
-		Siblings:    siblings,
+		ChunkIndex:   targetChunkIdx,
+		ChunkLen:     targetChunkLen,
+		TotalChunks:  totalChunks,
+		ChunkBytes:   chunkBytes,
+		LeafHash:     leaves[targetChunkIdx],
+		Siblings:     siblings,
+		SiblingSides: sides,
 	}
 	return proof, root, nil
 }
@@ -261,22 +267,24 @@ func ComputeFileMerkleRoot(path string, chunkBytes uint64) (root [32]byte, total
 	return builder.Sum()
 }
 
-func buildProofAndRoot(leaves [][32]byte, targetIdx uint64) (root [32]byte, siblings [][32]byte) {
+func buildProofAndRoot(leaves [][32]byte, targetIdx uint64) (root [32]byte, siblings [][32]byte, sides []string) {
 	n := uint64(len(leaves))
 	if n == 1 {
-		return leaves[0], nil
+		return leaves[0], [][32]byte{}, []string{}
 	}
 	k := largestPow2LessThan(n)
 	if targetIdx < k {
-		leftRoot, leftSibs := buildProofAndRoot(leaves[:k], targetIdx)
+		leftRoot, leftSibs, leftSides := buildProofAndRoot(leaves[:k], targetIdx)
 		rightRoot := computeSubtreeRoot(leaves[k:])
 		leftSibs = append(leftSibs, rightRoot)
-		return hashMerkleNode(leftRoot, rightRoot), leftSibs
+		leftSides = append(leftSides, "right")
+		return hashMerkleNode(leftRoot, rightRoot), leftSibs, leftSides
 	}
 	leftRoot := computeSubtreeRoot(leaves[:k])
-	rightRoot, rightSibs := buildProofAndRoot(leaves[k:], targetIdx-k)
+	rightRoot, rightSibs, rightSides := buildProofAndRoot(leaves[k:], targetIdx-k)
 	rightSibs = append(rightSibs, leftRoot)
-	return hashMerkleNode(leftRoot, rightRoot), rightSibs
+	rightSides = append(rightSides, "left")
+	return hashMerkleNode(leftRoot, rightRoot), rightSibs, rightSides
 }
 
 func computeSubtreeRoot(leaves [][32]byte) [32]byte {

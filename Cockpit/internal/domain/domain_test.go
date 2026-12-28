@@ -508,3 +508,175 @@ func TestValidateCreateJobAndColabSessionUp(t *testing.T) {
 		}
 	}
 }
+
+func TestJ5CheckpointsMerkleProofAndSSHValidation(t *testing.T) {
+	t.Parallel()
+
+	// 1. JSON string encoding round-trip for CheckpointListDTO and VerifyResponseDTO.MerkleProof.
+	ckptList := domain.CheckpointListDTO{
+		Checkpoints: []domain.CheckpointItemDTO{
+			{
+				ID:            "job_20261228_ckpt",
+				N:             4_390_000_000_000,
+				M:             2_195_000_000_000,
+				Bitlen:        domain.EstimateBitlenExact(4_390_000_000_000),
+				SizeBytes:     9_007_199_254_740_993,
+				CreatedAt:     "2026-12-28T12:00:00Z",
+				Location:      domain.CheckpointLocationWSL2,
+				SignedEd25519: true,
+			},
+		},
+	}
+	ckptJSON, err := json.Marshal(ckptList)
+	if err != nil {
+		t.Fatalf("marshal CheckpointListDTO: %v", err)
+	}
+	for _, want := range []string{`"n":"4390000000000"`, `"m":"2195000000000"`, `"size_bytes":"9007199254740993"`} {
+		if !strings.Contains(string(ckptJSON), want) {
+			t.Errorf("CheckpointListDTO JSON missing %s: %s", want, ckptJSON)
+		}
+	}
+	var ckptDecoded domain.CheckpointListDTO
+	if uErr := json.Unmarshal(ckptJSON, &ckptDecoded); uErr != nil || len(ckptDecoded.Checkpoints) != 1 || ckptDecoded.Checkpoints[0].SizeBytes != 9_007_199_254_740_993 {
+		t.Fatalf("CheckpointListDTO round-trip failed: %v %+v", uErr, ckptDecoded)
+	}
+
+	verResp := domain.VerifyResponseDTO{
+		OK:       true,
+		Verifier: "fibtitan",
+		Status:   domain.ProofVerifiedEndToEnd,
+		MerkleProof: &domain.MerkleProofDTO{
+			ChunkIndex:  0,
+			TotalChunks: 4,
+			ChunkBytes:  16 << 20,
+			LeafSHA256:  strings.Repeat("a", 64),
+			RootSHA256:  strings.Repeat("b", 64),
+			Siblings: []domain.MerkleSiblingDTO{
+				{Hash: strings.Repeat("c", 64), Side: "right"},
+				{Hash: strings.Repeat("d", 64), Side: "left"},
+			},
+			Verified: true,
+		},
+	}
+	verJSON, err := json.Marshal(verResp)
+	if err != nil {
+		t.Fatalf("marshal VerifyResponseDTO: %v", err)
+	}
+	for _, want := range []string{`"chunk_index":"0"`, `"total_chunks":"4"`, `"chunk_bytes":"16777216"`, `"side":"right"`} {
+		if !strings.Contains(string(verJSON), want) {
+			t.Errorf("VerifyResponseDTO JSON missing %s: %s", want, verJSON)
+		}
+	}
+
+	// 2. GPU resume_checkpoint_id validation (valid vs traversal).
+	if vErr := domain.ValidateCreateJobRequest(&domain.CreateJobRequestDTO{
+		N:       "1M",
+		Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetGPUCPU, ResumeCheckpointID: "job_2026_ok"}},
+	}); vErr != nil {
+		t.Errorf("valid resume_checkpoint_id rejected: %v", vErr)
+	}
+	if vErr := domain.ValidateCreateJobRequest(&domain.CreateJobRequestDTO{
+		N:       "1M",
+		Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetGPUCPU, ResumeCheckpointID: "../escape"}},
+	}); vErr == nil {
+		t.Error("expected traversal resume_checkpoint_id to be rejected")
+	}
+
+	// 3. Colab confirm_spend backward compatibility.
+	if vErr := domain.ValidateCreateJobRequest(&domain.CreateJobRequestDTO{
+		N:       "1M",
+		Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, GPUTier: "L4", ConfirmSpend: true}},
+	}); vErr != nil {
+		t.Errorf("colab confirm_spend=true rejected: %v", vErr)
+	}
+
+	// 4. SSH provider valid job + PROTO-04 negative witnesses.
+	rateOK := 2.25
+	maxUSDOK := 50.0
+	zeroF := 0.0
+	overUSD := 100.01
+	sshOK := &domain.CreateJobRequestDTO{
+		N:          "4390B",
+		TimeoutSec: domain.MaxSSHTimeoutSec,
+		Targets: []domain.TargetSpecDTO{
+			{
+				TargetID:         domain.TargetColabGPU,
+				Provider:         domain.ProviderSSH,
+				SSHHost:          "10.0.0.42",
+				SSHPort:          2222,
+				SSHUser:          "ubuntu",
+				SSHKey:           "/home/ubuntu/.ssh/id_ed25519",
+				SSHKnownHosts:    "/home/ubuntu/.ssh/known_hosts",
+				RemoteWorkDir:    "/mnt/nvme/fibcolab/",
+				HourlyRateUSD:    &rateOK,
+				MaxUSD:           &maxUSDOK,
+				ConfirmSpend:     true,
+				GPUTier:          "A100",
+				CheckpointPolicy: "auto",
+			},
+		},
+	}
+	if vErr := domain.ValidateCreateJobRequest(sshOK); vErr != nil {
+		t.Fatalf("valid SSH job rejected: %v", vErr)
+	}
+	if sshOK.Targets[0].RemoteWorkDir != "/mnt/nvme/fibcolab" {
+		t.Errorf("expected trimmed remote_work_dir, got %q", sshOK.Targets[0].RemoteWorkDir)
+	}
+
+	// SSH default port & default remote_work_dir & hostname (non-IP).
+	sshDefaults := &domain.CreateJobRequestDTO{
+		N: "100M",
+		Targets: []domain.TargetSpecDTO{
+			{
+				TargetID:      domain.TargetColabProbe,
+				Provider:      "SSH",
+				SSHHost:       "gpu-node-01.internal",
+				SSHUser:       "runner_1",
+				SSHKey:        "/etc/keys/id_ed25519",
+				HourlyRateUSD: &rateOK,
+				ConfirmSpend:  true,
+			},
+		},
+	}
+	if vErr := domain.ValidateCreateJobRequest(sshDefaults); vErr != nil {
+		t.Fatalf("valid SSH defaults rejected: %v", vErr)
+	}
+	if sshDefaults.Targets[0].SSHPort != domain.DefaultSSHPort || sshDefaults.Targets[0].RemoteWorkDir != domain.DefaultRemoteWorkDir {
+		t.Errorf("unexpected SSH defaults: port=%d workDir=%q", sshDefaults.Targets[0].SSHPort, sshDefaults.Targets[0].RemoteWorkDir)
+	}
+
+	badSSHJobs := []*domain.CreateJobRequestDTO{
+		{N: "1M", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, Provider: "tpu", ConfirmSpend: true}}},
+		{N: "1M", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, Provider: "ssh", SSHHost: "10.0.0.1", SSHUser: "ubuntu", SSHKey: "/id", HourlyRateUSD: &rateOK, ConfirmSpend: false}}},
+		{N: "1M", TimeoutSec: domain.MaxSSHTimeoutSec + 1, Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, Provider: "ssh", SSHHost: "10.0.0.1", SSHUser: "ubuntu", SSHKey: "/id", HourlyRateUSD: &rateOK, ConfirmSpend: true}}},
+		{N: "1M", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, Provider: "ssh", SSHHost: "10.0.0.1", SSHUser: "ubuntu", SSHKey: "/id", ConfirmSpend: true}}},
+		{N: "1M", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, Provider: "ssh", SSHHost: "10.0.0.1", SSHUser: "ubuntu", SSHKey: "/id", HourlyRateUSD: &zeroF, ConfirmSpend: true}}},
+		{N: "1M", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, Provider: "ssh", SSHHost: "10.0.0.1", SSHUser: "ubuntu", SSHKey: "/id", HourlyRateUSD: &rateOK, MaxUSD: &overUSD, ConfirmSpend: true}}},
+		{N: "1M", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, Provider: "ssh", SSHHost: "-oProxyCommand=id", SSHUser: "ubuntu", SSHKey: "/id", HourlyRateUSD: &rateOK, ConfirmSpend: true}}},
+		{N: "1M", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, Provider: "ssh", SSHHost: "10.0.0.1%eth0", SSHUser: "ubuntu", SSHKey: "/id", HourlyRateUSD: &rateOK, ConfirmSpend: true}}},
+		{N: "1M", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, Provider: "ssh", SSHHost: "bad host!", SSHUser: "ubuntu", SSHKey: "/id", HourlyRateUSD: &rateOK, ConfirmSpend: true}}},
+		{N: "1M", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, Provider: "ssh", SSHHost: "10.0.0.1", SSHUser: "Root", SSHKey: "/id", HourlyRateUSD: &rateOK, ConfirmSpend: true}}},
+		{N: "1M", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, Provider: "ssh", SSHHost: "10.0.0.1", SSHPort: 70000, SSHUser: "ubuntu", SSHKey: "/id", HourlyRateUSD: &rateOK, ConfirmSpend: true}}},
+		{N: "1M", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, Provider: "ssh", SSHHost: "10.0.0.1", SSHUser: "ubuntu", SSHKey: "relative/id", HourlyRateUSD: &rateOK, ConfirmSpend: true}}},
+		{N: "1M", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, Provider: "ssh", SSHHost: "10.0.0.1", SSHUser: "ubuntu", SSHKey: "/id", SSHKnownHosts: "-bad", HourlyRateUSD: &rateOK, ConfirmSpend: true}}},
+		{N: "1M", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, Provider: "ssh", SSHHost: "10.0.0.1", SSHUser: "ubuntu", SSHKey: "/id", RemoteWorkDir: "/tmp", HourlyRateUSD: &rateOK, ConfirmSpend: true}}},
+		{N: "1M", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, Provider: "ssh", SSHHost: "10.0.0.1", SSHUser: "ubuntu", SSHKey: "/id", RemoteWorkDir: "/mnt/g/fib", HourlyRateUSD: &rateOK, ConfirmSpend: true}}},
+		{N: "1M", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, Provider: "ssh", SSHHost: "10.0.0.1", SSHUser: "ubuntu", SSHKey: "/id", RemoteWorkDir: "/var/tmp/../etc", HourlyRateUSD: &rateOK, ConfirmSpend: true}}},
+		{N: "1M", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, Provider: "ssh", SSHHost: "10.0.0.1", SSHUser: "ubuntu", SSHKey: "/id", RemoteWorkDir: "/", HourlyRateUSD: &rateOK, ConfirmSpend: true}}},
+		{N: "1M", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, Provider: "ssh", SSHHost: "10.0.0.1", SSHUser: "ubuntu", SSHKey: "/id", RemoteWorkDir: "/var/tmp/bad;rm", HourlyRateUSD: &rateOK, ConfirmSpend: true}}},
+		{N: "1M", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, Provider: "ssh", SSHHost: "10.0.0.1", SSHUser: "ubuntu", SSHKey: "/id", RemoteWorkDir: "relative", HourlyRateUSD: &rateOK, ConfirmSpend: true}}},
+		{N: "1M", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, Provider: "ssh", SSHHost: "10.0.0.1", SSHUser: "ubuntu", SSHKey: "/id", GPUTier: "TPU", HourlyRateUSD: &rateOK, ConfirmSpend: true}}},
+		{N: "1M", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, Provider: "ssh", SSHHost: "10.0.0.1", SSHUser: "ubuntu", SSHKey: "/id", CheckpointPolicy: "bogus", HourlyRateUSD: &rateOK, ConfirmSpend: true}}},
+	}
+	for i, bad := range badSSHJobs {
+		if vErr := domain.ValidateCreateJobRequest(bad); vErr == nil {
+			t.Errorf("badSSHJobs[%d] expected validation error, got nil", i)
+		}
+	}
+	if err := domain.ValidateSSHHost("host\x07name"); err == nil {
+		t.Error("expected control char in ssh_host rejected")
+	}
+	if err := domain.ValidateSSHLocalPath("ssh_key", "/tmp/bad\nkey"); err == nil {
+		t.Error("expected control char in ssh_key rejected")
+	}
+}

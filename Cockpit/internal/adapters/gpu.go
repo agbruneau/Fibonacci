@@ -409,7 +409,8 @@ func (r *Runner) executeGPU(
 	if spec.LeafLimbs != "" && spec.LeafLimbs != "0" {
 		leafLimbs, _ = domain.ParseIndex(spec.LeafLimbs)
 	}
-	useWSL := shouldRouteGPUToWSL(engine, maxN, leafLimbs, spec.Resume) && r.goos == "windows"
+	resumeID := firstNonEmpty(spec.ResumeCheckpointID, spec.Resume)
+	useWSL := shouldRouteGPUToWSL(engine, maxN, leafLimbs, resumeID) && r.goos == "windows"
 	if useWSL && !r.hasWSL() {
 		res.ErrorCode = domain.ErrCodeBinaryMissing
 		res.ErrorMessage = "WSL2 unavailable for GPU native worker target"
@@ -417,7 +418,7 @@ func (r *Runner) executeGPU(
 		return res
 	}
 
-	prep, prepErr := r.prepareGPURun(jobID, subcmd, req, spec, engine, useWSL)
+	prep, prepErr := r.prepareGPURun(jobID, subcmd, req, spec, engine, resumeID, useWSL)
 	if prep.cleanupFn != nil {
 		defer prep.cleanupFn()
 	}
@@ -442,7 +443,7 @@ func (r *Runner) executeGPU(
 		CaptureStdout:  true,
 		WSLBinary:      r.wslBin(),
 		OnStdoutLine:   makeStreamLogger(cb.OnLog, "stdout"),
-		OnStderrLine:   buildGPUStderrHandler(jobID, spec.TargetID, cb),
+		OnStderrLine:   buildWorkerProgressStderrHandler(jobID, spec.TargetID, cb),
 	})
 
 	res.Logs = procRes.Logs
@@ -464,7 +465,7 @@ func (r *Runner) executeGPU(
 	return finalizeGPUCalcResult(res, prep.certID, procRes.Stdout)
 }
 
-func buildGPUStderrHandler(jobID, targetID string, cb ExecutionCallbacks) func(string) {
+func buildWorkerProgressStderrHandler(jobID, targetID string, cb ExecutionCallbacks) func(string) {
 	return func(line string) {
 		if cb.OnLog != nil {
 			cb.OnLog("stderr", line)
@@ -539,15 +540,16 @@ func (r *Runner) prepareGPURun(
 	req domain.CreateJobRequestDTO,
 	spec domain.TargetSpecDTO,
 	engine string,
+	resumeID string,
 	useWSL bool,
 ) (preparedGPURun, error) {
 	var prep preparedGPURun
 	var err error
 	if useWSL {
-		prep.bin, prep.paths, prep.cleanupWSLDirs, err = r.prepareWSLGPURun(jobID, spec)
+		prep.bin, prep.paths, prep.cleanupWSLDirs, err = r.prepareWSLGPURun(jobID, spec, resumeID)
 		prep.cleanupFn = func() {}
 	} else {
-		prep.bin, prep.paths, prep.cleanupFn, err = r.prepareLocalGPURun(jobID, spec)
+		prep.bin, prep.paths, prep.cleanupFn, err = r.prepareLocalGPURun(jobID, spec, resumeID)
 	}
 	if err != nil {
 		return prep, err
@@ -556,7 +558,7 @@ func (r *Runner) prepareGPURun(
 	return prep, err
 }
 
-func (r *Runner) prepareWSLGPURun(jobID string, spec domain.TargetSpecDTO) (bin string, paths FibTitanRunPaths, cleanupDirs []string, err error) {
+func (r *Runner) prepareWSLGPURun(jobID string, spec domain.TargetSpecDTO, resumeID string) (bin string, paths FibTitanRunPaths, cleanupDirs []string, err error) {
 	bin, paths.WorkerDir, err = r.fibTitanWSLBin()
 	if err != nil {
 		return "", paths, nil, err
@@ -578,8 +580,8 @@ func (r *Runner) prepareWSLGPURun(jobID string, spec domain.TargetSpecDTO) (bin 
 			cleanupDirs = append(cleanupDirs, wslCP)
 		}
 	}
-	if spec.Resume != "" {
-		wslRes, rErr := artifacts.WSLCheckpointDir(spec.Resume)
+	if resumeID != "" {
+		wslRes, rErr := artifacts.WSLCheckpointDir(resumeID)
 		if rErr != nil {
 			return "", paths, nil, rErr
 		}
@@ -588,7 +590,7 @@ func (r *Runner) prepareWSLGPURun(jobID string, spec domain.TargetSpecDTO) (bin 
 	return bin, paths, cleanupDirs, nil
 }
 
-func (r *Runner) prepareLocalGPURun(jobID string, spec domain.TargetSpecDTO) (bin string, paths FibTitanRunPaths, cleanupFn func(), err error) {
+func (r *Runner) prepareLocalGPURun(jobID string, spec domain.TargetSpecDTO, resumeID string) (bin string, paths FibTitanRunPaths, cleanupFn func(), err error) {
 	var cleanups []func()
 	cleanupFn = func() {
 		for _, fn := range cleanups {
@@ -619,6 +621,13 @@ func (r *Runner) prepareLocalGPURun(jobID string, spec domain.TargetSpecDTO) (bi
 		if !spec.KeepCheckpoints {
 			cleanups = append(cleanups, func() { _ = r.artifacts.PurgeCheckpointDir(jobID) })
 		}
+	}
+	if resumeID != "" {
+		resDir, rErr := r.artifacts.CheckpointPath(resumeID)
+		if rErr != nil {
+			return "", paths, cleanupFn, rErr
+		}
+		paths.ResumeDir = resDir
 	}
 	return bin, paths, cleanupFn, nil
 }

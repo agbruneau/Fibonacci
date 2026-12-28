@@ -8,7 +8,10 @@ up to 5 seconds, and escalates to SIGKILL so GPU VRAM and spill handles are
 always released cleanly without using any shell.
 """
 
+import datetime
+import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -17,13 +20,26 @@ import threading
 import time
 
 ALLOWED_CLEANUP_PREFIX = "/var/tmp/fibcockpit/"
+WSL_CHECKPOINTS_DIR = "/var/tmp/fibcockpit/checkpoints"
+MAX_CHECKPOINT_JSON_BYTES = 8192
+ARTIFACT_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$")
 GRACE_SECONDS = 5.0
 
 
 def parse_args(argv):
     cleanup_dirs = []
+    list_checkpoints = False
+    cleanup_only = False
     idx = 0
     while idx < len(argv):
+        if argv[idx] == "--list-checkpoints":
+            list_checkpoints = True
+            idx += 1
+            continue
+        if argv[idx] == "--cleanup-only":
+            cleanup_only = True
+            idx += 1
+            continue
         if argv[idx] == "--cleanup-dir" and idx + 1 < len(argv):
             cleanup_dirs.append(argv[idx + 1])
             idx += 2
@@ -32,14 +48,86 @@ def parse_args(argv):
             idx += 1
             break
         break
-    return cleanup_dirs, argv[idx:]
+    return cleanup_dirs, list_checkpoints, cleanup_only, argv[idx:]
+
+
+def is_allowed_cleanup_path(path):
+    if not path or ".." in path.split("/"):
+        return False
+    norm = os.path.normpath(path)
+    if not norm.startswith(ALLOWED_CLEANUP_PREFIX) or len(norm) <= len(ALLOWED_CLEANUP_PREFIX):
+        return False
+    if os.path.islink(norm):
+        return False
+    return True
 
 
 def safe_cleanup(dirs):
+    deleted = False
     for d in dirs:
+        if not is_allowed_cleanup_path(d):
+            continue
         norm = os.path.normpath(d)
-        if norm.startswith(ALLOWED_CLEANUP_PREFIX) and len(norm) > len(ALLOWED_CLEANUP_PREFIX):
+        if os.path.exists(norm):
             shutil.rmtree(norm, ignore_errors=True)
+            deleted = True
+    return deleted
+
+
+def list_wsl_checkpoints():
+    items = []
+    if not os.path.isdir(WSL_CHECKPOINTS_DIR) or os.path.islink(WSL_CHECKPOINTS_DIR):
+        return items
+    for name in sorted(os.listdir(WSL_CHECKPOINTS_DIR)):
+        if ".." in name or not ARTIFACT_ID_RE.match(name):
+            continue
+        entry_dir = os.path.join(WSL_CHECKPOINTS_DIR, name)
+        if os.path.islink(entry_dir) or not os.path.isdir(entry_dir):
+            continue
+        manifest_path = os.path.join(entry_dir, "checkpoint.json")
+        if os.path.islink(manifest_path) or not os.path.isfile(manifest_path):
+            continue
+        try:
+            st = os.stat(manifest_path)
+            if st.st_size <= 0 or st.st_size > MAX_CHECKPOINT_JSON_BYTES:
+                continue
+            with open(manifest_path, "rb") as fh:
+                raw = fh.read(MAX_CHECKPOINT_JSON_BYTES + 1)
+            if len(raw) > MAX_CHECKPOINT_JSON_BYTES:
+                continue
+            manifest = json.loads(raw.decode("utf-8"))
+        except Exception:
+            continue
+        if not isinstance(manifest, dict) or manifest.get("checkpoint_version") != "fibtitan-ckpt-v1":
+            continue
+        target_n = manifest.get("target_n")
+        step_m = manifest.get("step_m")
+        if not isinstance(target_n, int) or isinstance(target_n, bool) or target_n < 0:
+            continue
+        if not isinstance(step_m, int) or isinstance(step_m, bool) or step_m < 0:
+            continue
+        total_size = 0
+        try:
+            for child in os.listdir(entry_dir):
+                child_path = os.path.join(entry_dir, child)
+                if os.path.islink(child_path) or not os.path.isfile(child_path):
+                    continue
+                total_size += os.path.getsize(child_path)
+        except Exception:
+            pass
+        created = datetime.datetime.fromtimestamp(
+            st.st_mtime, tz=datetime.timezone.utc
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+        signed = bool(manifest.get("ed25519_pubkey")) and bool(manifest.get("ed25519_sig"))
+        items.append({
+            "id": name,
+            "target_n": target_n,
+            "step_m": step_m,
+            "size_bytes": total_size,
+            "created_at": created,
+            "signed_ed25519": signed,
+        })
+    return items
 
 
 def terminate_group(pgid, proc):
@@ -59,7 +147,14 @@ def terminate_group(pgid, proc):
 
 
 def main():
-    cleanup_dirs, cmd = parse_args(sys.argv[1:])
+    cleanup_dirs, list_checkpoints, cleanup_only, cmd = parse_args(sys.argv[1:])
+    if list_checkpoints:
+        sys.stdout.write(json.dumps(list_wsl_checkpoints()) + "\n")
+        return 0
+    if cleanup_only:
+        deleted = safe_cleanup(cleanup_dirs)
+        sys.stdout.write(json.dumps({"deleted": deleted}) + "\n")
+        return 0
     if not cmd:
         sys.stderr.write("wsl_supervisor: missing command\n")
         return 2

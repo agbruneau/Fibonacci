@@ -4,11 +4,14 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -352,4 +355,145 @@ func elapsedMS(start time.Time) uint64 {
 		return 0
 	}
 	return uint64(ms)
+}
+
+type rawWSLCheckpointItem struct {
+	ID            string `json:"id"`
+	TargetN       uint64 `json:"target_n"`
+	StepM         uint64 `json:"step_m"`
+	SizeBytes     uint64 `json:"size_bytes"`
+	CreatedAt     string `json:"created_at"`
+	SignedEd25519 bool   `json:"signed_ed25519"`
+}
+
+type rawWSLCleanupResult struct {
+	Deleted bool `json:"deleted"`
+}
+
+// ListCheckpoints enumerates confined fibtitan-ckpt-v1 checkpoints across both
+// the local os.Root store and WSL2 /var/tmp/fibcockpit/checkpoints/ (EF-P2-03).
+func (r *Runner) ListCheckpoints(ctx context.Context) (domain.CheckpointListDTO, error) {
+	merged := make([]domain.CheckpointItemDTO, 0)
+	seen := make(map[string]bool)
+
+	if r.artifacts != nil {
+		localItems, err := r.artifacts.ListCheckpoints()
+		if err != nil {
+			return domain.CheckpointListDTO{Checkpoints: []domain.CheckpointItemDTO{}}, err
+		}
+		for _, item := range localItems {
+			key := item.Location + "|" + item.ID
+			if !seen[key] {
+				seen[key] = true
+				merged = append(merged, item)
+			}
+		}
+	}
+
+	if r.goos == "windows" && r.hasWSL() {
+		wslItems := r.listWSLCheckpoints(ctx)
+		for _, item := range wslItems {
+			key := item.Location + "|" + item.ID
+			if !seen[key] {
+				seen[key] = true
+				merged = append(merged, item)
+			}
+		}
+	}
+
+	sort.Slice(merged, func(i, j int) bool {
+		if merged[i].CreatedAt != merged[j].CreatedAt {
+			return merged[i].CreatedAt > merged[j].CreatedAt
+		}
+		if merged[i].ID != merged[j].ID {
+			return merged[i].ID < merged[j].ID
+		}
+		return merged[i].Location < merged[j].Location
+	})
+	return domain.CheckpointListDTO{Checkpoints: merged}, nil
+}
+
+// DeleteCheckpoint validates id strictly and purges the checkpoint directory
+// from local os.Root and/or WSL2 /var/tmp/fibcockpit/checkpoints/<id> (D-08, SEC-P2-01).
+func (r *Runner) DeleteCheckpoint(ctx context.Context, id string) error {
+	if err := domain.ValidateArtifactID(id); err != nil {
+		return fmt.Errorf("%w: %w", artifacts.ErrInvalidID, err)
+	}
+	deletedAny := false
+	if r.artifacts != nil {
+		err := r.artifacts.DeleteCheckpoint(id)
+		switch {
+		case err == nil:
+			deletedAny = true
+		case !errors.Is(err, artifacts.ErrNotFound):
+			return err
+		}
+	}
+	if r.goos == "windows" && r.hasWSL() {
+		if r.deleteWSLCheckpoint(ctx, id) {
+			deletedAny = true
+		}
+	}
+	if !deletedAny {
+		return fmt.Errorf("%w: checkpoints/%s", artifacts.ErrNotFound, id)
+	}
+	return nil
+}
+
+func (r *Runner) listWSLCheckpoints(ctx context.Context) []domain.CheckpointItemDTO {
+	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	proc := r.execFn(probeCtx, ProcessSpec{
+		Bin:           r.wslBin(),
+		Args:          []string{"-e", "/usr/bin/python3", "-I", "-c", wslSupervisorScript, "--list-checkpoints"},
+		Mode:          ProcessModeLocal,
+		CaptureStdout: true,
+	})
+	if proc.Err != nil || proc.ExitCode != 0 || len(proc.Stdout) == 0 {
+		return nil
+	}
+	var raw []rawWSLCheckpointItem
+	if err := json.Unmarshal(proc.Stdout, &raw); err != nil {
+		return nil
+	}
+	out := make([]domain.CheckpointItemDTO, 0, len(raw))
+	for _, item := range raw {
+		if domain.ValidateArtifactID(item.ID) != nil {
+			continue
+		}
+		out = append(out, domain.CheckpointItemDTO{
+			ID:            item.ID,
+			N:             item.TargetN,
+			M:             item.StepM,
+			Bitlen:        domain.EstimateBitlenExact(item.TargetN),
+			SizeBytes:     item.SizeBytes,
+			CreatedAt:     item.CreatedAt,
+			Location:      domain.CheckpointLocationWSL2,
+			SignedEd25519: item.SignedEd25519,
+		})
+	}
+	return out
+}
+
+func (r *Runner) deleteWSLCheckpoint(ctx context.Context, id string) bool {
+	wslDir, err := artifacts.WSLCheckpointDir(id)
+	if err != nil {
+		return false
+	}
+	delCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	proc := r.execFn(delCtx, ProcessSpec{
+		Bin:           r.wslBin(),
+		Args:          []string{"-e", "/usr/bin/python3", "-I", "-c", wslSupervisorScript, "--cleanup-dir", wslDir, "--cleanup-only"},
+		Mode:          ProcessModeLocal,
+		CaptureStdout: true,
+	})
+	if proc.Err != nil || proc.ExitCode != 0 || len(proc.Stdout) == 0 {
+		return false
+	}
+	var res rawWSLCleanupResult
+	if err := json.Unmarshal(proc.Stdout, &res); err != nil {
+		return false
+	}
+	return res.Deleted
 }

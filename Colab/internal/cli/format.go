@@ -157,6 +157,7 @@ Key Flags:
   --fallback-tier / --fallback-cpu   Cheaper GPU tier fallback on 400/503 / CPU worker fallback on nvcc fail
   --high-mem                         Request Colab high-RAM machine shape (CPU/T4/A100)
   --lease-file <path>                Override persistent lease registry path (~/.config/fibcolab/leases.json)
+  --progress-stderr                  Emit [worker] phase progress lines on stderr (also enabled when not --quiet)
   --json / -q, --quiet               Structured JSON stdout (all uint64 string-encoded) / quiet stderr
 `
 	_, _ = io.WriteString(w, helpText)

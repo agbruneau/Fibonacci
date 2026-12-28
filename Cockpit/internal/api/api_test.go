@@ -21,7 +21,9 @@ import (
 )
 
 type mockRunner struct {
-	planErr error
+	planErr     error
+	checkpoints []domain.CheckpointItemDTO
+	deletedIDs  []string
 }
 
 func (m *mockRunner) Doctor(_ context.Context) domain.DoctorDTO {
@@ -74,6 +76,25 @@ func (m *mockRunner) VerifyArtifact(_ context.Context, req domain.VerifyRequestD
 
 func (m *mockRunner) CompareCerts(_ context.Context, _ domain.CompareCertsRequestDTO) domain.CompareCertsResponseDTO {
 	return domain.CompareCertsResponseDTO{Match: true, Status: "MATCH", Diffs: []domain.CertDiffDTO{}, RawOutput: "CERT_COMPARE: MATCH", ErrorCode: domain.ErrCodeOK}
+}
+
+func (m *mockRunner) ListCheckpoints(_ context.Context) (domain.CheckpointListDTO, error) {
+	items := m.checkpoints
+	if items == nil {
+		items = []domain.CheckpointItemDTO{}
+	}
+	return domain.CheckpointListDTO{Checkpoints: items}, nil
+}
+
+func (m *mockRunner) DeleteCheckpoint(_ context.Context, id string) error {
+	for i, c := range m.checkpoints {
+		if c.ID == id {
+			m.checkpoints = append(m.checkpoints[:i], m.checkpoints[i+1:]...)
+			m.deletedIDs = append(m.deletedIDs, id)
+			return nil
+		}
+	}
+	return artifacts.ErrNotFound
 }
 
 type mockDiscovery struct{}
@@ -591,5 +612,136 @@ func TestAPINilDependenciesAndValidationErrors(t *testing.T) {
 	srvNil.Handler().ServeHTTP(recBare, bareHostReq)
 	if recBare.Code != http.StatusOK {
 		t.Errorf("bare [::1] Host expected 200, got %d", recBare.Code)
+	}
+}
+
+func TestJ5CheckpointsRoutesSSEThrottleAndClose(t *testing.T) {
+	t.Parallel()
+
+	// 1. Routes #21 (GET /api/v1/checkpoints) and #22 (DELETE /api/v1/checkpoints/{id}) + PROTO-04 guards.
+	runner := &mockRunner{
+		checkpoints: []domain.CheckpointItemDTO{
+			{
+				ID:            "ckpt_2026_01",
+				N:             1_000_000_000_000,
+				M:             500_000_000_000,
+				Bitlen:        domain.EstimateBitlenExact(1_000_000_000_000),
+				SizeBytes:     4096,
+				CreatedAt:     "2026-12-28T12:00:00Z",
+				Location:      domain.CheckpointLocationWSL2,
+				SignedEd25519: true,
+			},
+		},
+	}
+	hub := api.NewSSEHub()
+	srv, err := api.NewServer(api.Config{
+		Version:      "test-j5",
+		Token:        "tok-j5",
+		ExpectedPort: "8787",
+		Runner:       runner,
+		SSE:          hub,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// GET requires token (403 without), returns 200 with token.
+	rNoTok := doReq(srv, http.MethodGet, "/api/v1/checkpoints", "", false, nil)
+	if rNoTok.Code != http.StatusForbidden {
+		t.Fatalf("GET /api/v1/checkpoints without token = %d, want 403", rNoTok.Code)
+	}
+	rList := doReq(srv, http.MethodGet, "/api/v1/checkpoints", "", true, nil)
+	if rList.Code != http.StatusOK || !strings.Contains(rList.Body.String(), `"ckpt_2026_01"`) {
+		t.Fatalf("GET /api/v1/checkpoints = %d body=%s", rList.Code, rList.Body.String())
+	}
+
+	// DELETE PROTO-04 negative witnesses: invalid ID (400), cross-origin (403), missing (404), valid (204).
+	rBadID := doReq(srv, http.MethodDelete, "/api/v1/checkpoints/.hidden", "", true, nil)
+	if rBadID.Code != http.StatusBadRequest {
+		t.Errorf("DELETE invalid id = %d, want 400", rBadID.Code)
+	}
+	rBadDot := doReq(srv, http.MethodDelete, "/api/v1/checkpoints/a..b", "", true, nil)
+	if rBadDot.Code != http.StatusBadRequest {
+		t.Errorf("DELETE traversal id = %d, want 400", rBadDot.Code)
+	}
+	rCross := doReq(srv, http.MethodDelete, "/api/v1/checkpoints/ckpt_2026_01", "", true, map[string]string{
+		"Origin":         "http://evil.example",
+		"Sec-Fetch-Site": "cross-site",
+	})
+	if rCross.Code != http.StatusForbidden {
+		t.Errorf("DELETE cross-origin = %d, want 403", rCross.Code)
+	}
+	rMiss := doReq(srv, http.MethodDelete, "/api/v1/checkpoints/not_here", "", true, nil)
+	if rMiss.Code != http.StatusNotFound {
+		t.Errorf("DELETE missing = %d, want 404", rMiss.Code)
+	}
+	rDel := doReq(srv, http.MethodDelete, "/api/v1/checkpoints/ckpt_2026_01", "", true, nil)
+	if rDel.Code != http.StatusNoContent {
+		t.Fatalf("DELETE valid = %d, want 204 (body=%s)", rDel.Code, rDel.Body.String())
+	}
+
+	// Nil runner guards on checkpoint routes.
+	srvNil, _ := api.NewServer(api.Config{Token: "tok-nil"})
+	if rNilGet := doReq(srvNil, http.MethodGet, "/api/v1/checkpoints", "", true, nil); rNilGet.Code != http.StatusOK {
+		t.Errorf("nil runner GET checkpoints = %d, want 200", rNilGet.Code)
+	}
+	if rNilDel := doReq(srvNil, http.MethodDelete, "/api/v1/checkpoints/ckpt_1", "", true, nil); rNilDel.Code != http.StatusServiceUnavailable {
+		t.Errorf("nil runner DELETE checkpoint = %d, want 503", rNilDel.Code)
+	}
+
+	// 2. SSE progress throttling >= 200 ms: burst of 100 events in 50 ms collapses to 1 initial + 1 phase change + 1 terminal.
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	hub.SetClock(func() time.Time { return now })
+	hub.SetProgressThrottle(200 * time.Millisecond)
+
+	for step := uint64(1); step <= 98; step++ {
+		now = now.Add(500 * time.Microsecond)
+		hub.PublishProgress(domain.TargetProgressDTO{
+			JobID: "j_burst", TargetID: domain.TargetCPUFibCalc,
+			Phase: "doubling", Step: step, Total: 100, Percent: float64(step),
+		})
+	}
+	hub.PublishProgress(domain.TargetProgressDTO{
+		JobID: "j_burst", TargetID: domain.TargetCPUFibCalc,
+		Phase: "cert", Step: 1, Total: 1, Percent: 100,
+	})
+	now = now.Add(250 * time.Millisecond)
+	hub.PublishProgress(domain.TargetProgressDTO{
+		JobID: "j_burst", TargetID: domain.TargetGPUInproc,
+		Phase: "inproc_doubling", Step: 5, Total: 10, Percent: 50,
+	})
+	hub.PublishProgress(domain.TargetProgressDTO{
+		JobID: "j_burst", TargetID: domain.TargetGPUInproc,
+		Phase: "inproc_doubling", Step: 10, Total: 10, Percent: 100,
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/events", http.NoBody)
+	req.Header.Set(api.TokenHeaderName, srv.Token())
+	req.Header.Set("Last-Event-ID", "1")
+	req.Host = "127.0.0.1:8787"
+
+	recSSE := httptest.NewRecorder()
+	sseDone := make(chan struct{})
+	go func() {
+		defer close(sseDone)
+		srv.Handler().ServeHTTP(recSSE, req)
+	}()
+
+	time.Sleep(40 * time.Millisecond)
+	closeStart := time.Now()
+	hub.Close()
+	hub.Close()
+	select {
+	case <-sseDone:
+		if time.Since(closeStart) > 500*time.Millisecond {
+			t.Errorf("SSEHub.Close took too long: %v", time.Since(closeStart))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("SSEHub.Close did not unblock open SSE stream")
+	}
+
+	progressFrames := strings.Count(recSSE.Body.String(), "event: target.progress")
+	if progressFrames != 3 {
+		t.Errorf("expected 3 replayed throttled progress events (4 total from 101 calls), got %d:\n%s", progressFrames, recSSE.Body.String())
 	}
 }

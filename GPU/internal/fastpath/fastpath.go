@@ -15,10 +15,11 @@ import (
 )
 
 const (
-	r0MaxIndex      uint64 = 93
-	greedyMaxPrefix uint64 = 92
-	r0RAMBytes      uint64 = 4096
-	r1MinRAMBytes   uint64 = 64 * 1024
+	r0MaxIndex             uint64 = 93
+	greedyMaxPrefix        uint64 = 92
+	r0RAMBytes             uint64 = 4096
+	r1MinRAMBytes          uint64 = 64 * 1024
+	inprocProgressThrottle        = 200 * time.Millisecond
 )
 
 var (
@@ -35,6 +36,9 @@ type Options struct {
 	MaxRAMBytes     uint64
 	EmitV11Stats    bool
 	WriteFIBC       io.Writer
+	// OnProgress, when non-nil, receives throttled (>= 200 ms) phase progress
+	// callbacks (inproc_doubling and inproc_cert) during ComputeSingle.
+	OnProgress func(phase string, step, total, elapsedMS uint64)
 }
 
 // DAGOp identifies the arithmetic operator for a Milestone DAG node.
@@ -207,7 +211,7 @@ func computeR0Single(n, estRAM uint64, start time.Time, opts Options) (*Result, 
 
 func computeR1Single(ctx context.Context, n, estRAM uint64, start time.Time, opts Options) (*Result, error) {
 	k := n / 2
-	fk, fk1, err := computePairTakahashiV3(ctx, k)
+	fk, fk1, err := computePairTakahashiV3(ctx, k, start, opts.OnProgress)
 	if err != nil {
 		return nil, err
 	}
@@ -317,6 +321,9 @@ func buildSealedResult(
 	if err := oracle.SealCert(&cert); err != nil {
 		return nil, err
 	}
+	if opts.OnProgress != nil {
+		opts.OnProgress("inproc_cert", 1, 1, durationToUint64MS(time.Since(start)))
+	}
 
 	return &Result{
 		N:              n,
@@ -334,7 +341,12 @@ func buildSealedResult(
 
 // computePairTakahashiV3 computes (F(k), F(k+1)) using a greedy uint64 prefix (<= 92)
 // followed by the Takahashi-GMP 2-squares V3 doubling recurrence (PRD §4.3).
-func computePairTakahashiV3(ctx context.Context, k uint64) (fn, fn1 *big.Int, err error) {
+func computePairTakahashiV3(
+	ctx context.Context,
+	k uint64,
+	start time.Time,
+	onProgress func(phase string, step, total, elapsedMS uint64),
+) (fn, fn1 *big.Int, err error) {
 	if k <= greedyMaxPrefix {
 		a0, b0 := fibPairUint64(k)
 		return new(big.Int).SetUint64(a0), new(big.Int).SetUint64(b0), nil
@@ -354,6 +366,9 @@ func computePairTakahashiV3(ctx context.Context, k uint64) (fn, fn1 *big.Int, er
 	var sqA, sqB, twoB, threeA, f2m, f2m1 big.Int
 	two := big.NewInt(2)
 	three := big.NewInt(3)
+	totalSteps := uint64(shift)
+	var lastEmit time.Time
+	emitted := false
 
 	for step := shift; step > 0; step-- {
 		if cErr := ctx.Err(); cErr != nil {
@@ -369,6 +384,15 @@ func computePairTakahashiV3(ctx context.Context, k uint64) (fn, fn1 *big.Int, er
 			a.Set(&f2m)
 			b.Set(&f2m1)
 			m <<= 1
+		}
+		if onProgress != nil {
+			done := uint64(shift - step + 1)
+			now := time.Now()
+			if !emitted || done == totalSteps || now.Sub(lastEmit) >= inprocProgressThrottle {
+				onProgress("inproc_doubling", done, totalSteps, durationToUint64MS(now.Sub(start)))
+				lastEmit = now
+				emitted = true
+			}
 		}
 	}
 	return a, b, nil

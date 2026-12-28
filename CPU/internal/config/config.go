@@ -106,6 +106,10 @@ type AppConfig struct {
 	// MachineOutput requests predictable, non-ANSI CLI output for pipelines
 	// (stderr and themed text). Combine with -quiet for minimal stdout.
 	MachineOutput bool
+	// ProgressStderr emits machine-parseable worker progress lines to stderr
+	// ("[worker] phase=<p> step=<s>/<t> elapsed=<ms>ms") when N >= 1_000_000,
+	// compatible with -machine and -q without polluting stdout.
+	ProgressStderr bool
 	// Completion, if set, generates shell completion script for the specified shell.
 	// Valid values are: "bash", "zsh", "fish", "powershell".
 	Completion string
@@ -426,6 +430,7 @@ func registerFlags(fs *flag.FlagSet, config *AppConfig, availableAlgos []string)
 	fs.BoolVar(&config.Quiet, "quiet", false, "Quiet mode - minimal output for scripts.")
 	fs.BoolVar(&config.Quiet, "q", false, "Quiet mode (shorthand).")
 	fs.BoolVar(&config.MachineOutput, "machine", false, "Machine-readable output: no ANSI colors (for scripts and CI).")
+	fs.BoolVar(&config.ProgressStderr, "progress-stderr", false, "Emit structured [worker] progress lines to stderr when N >= 1000000 (compatible with -machine -q).")
 	fs.StringVar(&config.Completion, "completion", "", "Generate shell completion script (bash, zsh, fish, powershell).")
 	fs.BoolVar(&config.ShowValue, "calculate", false, "Display the calculated value (disabled by default).")
 	fs.BoolVar(&config.ShowValue, "c", false, "Display the calculated value (shorthand).")

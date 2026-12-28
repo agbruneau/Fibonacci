@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react';
+import { MerkleProofTree } from '../components/MerkleProofTree';
 import { ProofBadge } from '../components/ProofBadge';
 import { StatusBadge } from '../components/StatusBadge';
 import { useCockpit } from '../context/CockpitContext';
@@ -386,6 +387,7 @@ export function VerifyView(): ReactElement {
               <div className="hash-box">{verifyResult.merkle_root_sha256}</div>
             </div>
           )}
+          {verifyResult.merkle_proof && <MerkleProofTree proof={verifyResult.merkle_proof} />}
           {verifyResult.error && <p className="field-error">{verifyResult.error}</p>}
         </section>
       )}

@@ -1399,3 +1399,67 @@ func TestRunCalculateCalculatorError(t *testing.T) {
 		t.Error("Expected non-success exit code for calculator error")
 	}
 }
+
+// TestRunCalculateProgressStderr verifies opt-in structured worker progress
+// emission on stderr for N >= 1_000_000 (including -machine -q and -cert-out)
+// with zero stdout pollution, and silence below the 1_000_000 threshold.
+func TestRunCalculateProgressStderr(t *testing.T) {
+	t.Parallel()
+
+	t.Run("emits doubling and cert progress on stderr for N=1M under machine quiet", func(t *testing.T) {
+		t.Parallel()
+		var outBuf, errBuf bytes.Buffer
+		certPath := filepath.Join(t.TempDir(), "f1m.cert.json")
+		app := &Application{
+			Config: config.AppConfig{
+				N:              1_000_000,
+				Algo:           "fast",
+				Timeout:        1 * time.Minute,
+				MachineOutput:  true,
+				Quiet:          true,
+				ProgressStderr: true,
+				CertOut:        certPath,
+			},
+			Factory:   fibonacci.NewDefaultFactory(),
+			ErrWriter: &errBuf,
+		}
+		code := app.Run(context.Background(), &outBuf)
+		if code != apperrors.ExitSuccess {
+			t.Fatalf("exit code = %d, stderr=%s", code, errBuf.String())
+		}
+		if strings.Contains(outBuf.String(), "[worker]") {
+			t.Errorf("stdout must not contain [worker] progress lines: %q", outBuf.String())
+		}
+		stderrStr := errBuf.String()
+		if !strings.Contains(stderrStr, "[worker] phase=doubling step=20/20 elapsed=") {
+			t.Errorf("stderr missing final doubling progress line, got:\n%s", stderrStr)
+		}
+		if !strings.Contains(stderrStr, "[worker] phase=cert step=1/1 elapsed=") {
+			t.Errorf("stderr missing cert progress line, got:\n%s", stderrStr)
+		}
+	})
+
+	t.Run("silent below 1M threshold", func(t *testing.T) {
+		t.Parallel()
+		var outBuf, errBuf bytes.Buffer
+		app := &Application{
+			Config: config.AppConfig{
+				N:              1000,
+				Algo:           "fast",
+				Timeout:        1 * time.Minute,
+				MachineOutput:  true,
+				Quiet:          true,
+				ProgressStderr: true,
+			},
+			Factory:   fibonacci.NewDefaultFactory(),
+			ErrWriter: &errBuf,
+		}
+		code := app.Run(context.Background(), &outBuf)
+		if code != apperrors.ExitSuccess {
+			t.Fatalf("exit code = %d, stderr=%s", code, errBuf.String())
+		}
+		if strings.Contains(errBuf.String(), "[worker]") {
+			t.Errorf("expected no [worker] lines for N < 1_000_000, got:\n%s", errBuf.String())
+		}
+	})
+}

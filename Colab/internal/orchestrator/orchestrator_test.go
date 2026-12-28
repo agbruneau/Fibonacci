@@ -803,3 +803,234 @@ func TestSSHProviderPlanProbeRunAndExitSentinels(t *testing.T) {
 		t.Error("clampedSecondsToSSHDuration(0) != 0")
 	}
 }
+
+func TestProgressStderrSevenPhasesRelayAndQuietMode(t *testing.T) {
+	t.Parallel()
+
+	sampleCert := `{"cert_version":"titancert-v1.1","n":1000,"bitlen":695,"limbs":11,"engine":"cpu","regime":"R1","fibc_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","boundary_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","sci":"4.346656e+208","sci_precision":34,"cert_sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","ed25519_pubkey":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","ed25519_sig":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"}`
+
+	makeProgressOrch := func(t *testing.T, provider string, quiet, progressStderr bool, errOut *bytes.Buffer) *Orchestrator {
+		t.Helper()
+		fc := colabcli.NewFakeClient()
+		fc.Provider = provider
+		fc.LocalRootDir = t.TempDir()
+		fc.SSHHandler = func(_ context.Context, _ string, argv []string) (*colabcli.ExecResult, error) {
+			joined := strings.Join(argv, " ")
+			switch {
+			case strings.Contains(joined, "doctor"):
+				return &colabcli.ExecResult{
+					ExitCode: 0,
+					Stdout:   `{"ram_total_bytes":68719476736,"ram_avail_bytes":64000000000,"io_backend_mode":"io_uring_direct","punch_hole_ok":true,"io_uring_ok":true}`,
+				}, nil
+			case strings.Contains(joined, "fibcalc"):
+				for i := 0; i+1 < len(argv); i++ {
+					if argv[i] == "-cert-out" {
+						dst := fc.MapRemotePath(argv[i+1])
+						_ = os.MkdirAll(filepath.Dir(dst), 0o700)
+						_ = os.WriteFile(dst, []byte(sampleCert), 0o600)
+					}
+				}
+				return &colabcli.ExecResult{
+					ExitCode: 0,
+					Stdout:   `{"sci":"4.346656e+208"}`,
+					Stderr:   "non-worker noise\n[worker] phase=doubling step=1/2 elapsed=12ms\n",
+				}, nil
+			case strings.Contains(joined, "fibtitan") && strings.Contains(joined, "campaign"):
+				for i := 0; i+1 < len(argv); i++ {
+					if argv[i] != "--out-dir" {
+						continue
+					}
+					outDir := fc.MapRemotePath(argv[i+1])
+					_ = os.MkdirAll(outDir, 0o700)
+					_ = os.WriteFile(filepath.Join(outDir, "fib_1000.cert.json"), []byte(sampleCert), 0o600)
+					campJSON := `{"schema_version":"fibtitan-campaign-v1","profile":"B","dry_run":false,"overall_status":"PASS","steps":[{"n":"1000","regime":"R1","status":"PASS","cert_path":"` + argv[i+1] + `/fib_1000.cert.json","verified":true}]}`
+					_ = os.WriteFile(filepath.Join(outDir, "campaign_report.json"), []byte(campJSON), 0o600)
+					return &colabcli.ExecResult{
+						ExitCode: 0,
+						Stdout:   campJSON,
+						Stderr:   "[worker] phase=inproc_doubling step=1/1 elapsed=5ms\n",
+					}, nil
+				}
+			case strings.Contains(joined, "fibtitan") && strings.Contains(joined, "calc"):
+				for i := 0; i+1 < len(argv); i++ {
+					if argv[i] == "--cert-out" {
+						dst := fc.MapRemotePath(argv[i+1])
+						_ = os.MkdirAll(filepath.Dir(dst), 0o700)
+						_ = os.WriteFile(dst, []byte(sampleCert), 0o600)
+					}
+				}
+				return &colabcli.ExecResult{
+					ExitCode: 0,
+					Stdout:   `{"sci":"4.346656e+208"}`,
+					Stderr:   "[worker] phase=inproc_doubling step=2/2 elapsed=25ms\nother line\n",
+				}, nil
+			}
+			return &colabcli.ExecResult{ExitCode: 0}, nil
+		}
+
+		store, _ := colabcli.NewLeaseStore(filepath.Join(t.TempDir(), "leases.json"))
+		return New(Config{
+			Client:         fc,
+			LeaseStore:     store,
+			Provider:       provider,
+			RemoteWorkDir:  "/var/tmp/fibcolab",
+			SSHHost:        "10.0.0.42",
+			Stderr:         errOut,
+			Quiet:          quiet,
+			ProgressStderr: progressStderr,
+			LocalRunner: func(_ context.Context, _ string, argv []string) (string, string, int, error) {
+				joined := strings.Join(argv, " ")
+				if strings.Contains(joined, "-compare-cert") {
+					return "CERT_COMPARE: MATCH\n", "", 0, nil
+				}
+				return `{"status":"CERT_CONSISTENT_NOT_E2E_PROOF","verified":true,"ed25519_verified":true,"fibc_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`, "", 0, nil
+			},
+			BuildLinuxFn: func(_ context.Context, _ bundle.RepoPaths, opts bundle.BuildLinuxOptions) (*bundle.LinuxArtifacts, error) {
+				_ = os.MkdirAll(opts.StagingDir, 0o700)
+				stub := filepath.Join(opts.StagingDir, "stub")
+				_ = os.WriteFile(stub, []byte("x"), 0o600)
+				return &bundle.LinuxArtifacts{FibcalcPath: stub, FibtitanPath: stub, TargetArch: "amd64", BundleSHA256: "0123456789abcdef"}, nil
+			},
+			BuildHostFn: func(_ context.Context, _ bundle.RepoPaths, _ bundle.BuildHostOptions) (*bundle.HostArtifacts, error) {
+				return &bundle.HostArtifacts{FibcalcPath: "fibcalc", FibtitanPath: "fibtitan"}, nil
+			},
+		})
+	}
+
+	// 1. Default (!Quiet) Colab CrossVerify emits all 7 canonical phases + relays remote [worker] lines.
+	var colabErr bytes.Buffer
+	orchColab := makeProgressOrch(t, ProviderColab, false, false, &colabErr)
+	rep, err := orchColab.CrossVerify(t.Context(), CrossVerifyRequest{
+		N:          1000,
+		GPUTier:    "L4",
+		YesSpendCU: true,
+		MaxCU:      5.0,
+		Timeout:    5 * time.Minute,
+	})
+	if err != nil || !rep.OK {
+		t.Fatalf("Colab CrossVerify failed: rep=%+v err=%v", rep, err)
+	}
+	gotColab := colabErr.String()
+	for _, want := range []string{
+		"[worker] phase=bundle step=1/7 elapsed=",
+		"[worker] phase=provision step=2/7 elapsed=",
+		"[worker] phase=remote_build step=3/7 elapsed=",
+		"[worker] phase=doubling step=1/2 elapsed=12ms",
+		"[worker] phase=remote_cpu step=4/7 elapsed=",
+		"[worker] phase=inproc_doubling step=2/2 elapsed=25ms",
+		"[worker] phase=remote_gpu step=5/7 elapsed=",
+		"[worker] phase=verify step=6/7 elapsed=",
+		"[worker] phase=teardown step=7/7 elapsed=",
+	} {
+		if !strings.Contains(gotColab, want) {
+			t.Errorf("Colab CrossVerify stderr missing %q\ngot:\n%s", want, gotColab)
+		}
+	}
+	if strings.Contains(gotColab, "non-worker noise") || strings.Contains(gotColab, "other line") {
+		t.Errorf("unexpected non-worker stderr relayed: %s", gotColab)
+	}
+
+	// 2. Quiet without --progress-stderr suppresses all [worker] progress lines.
+	var quietErr bytes.Buffer
+	orchQuiet := makeProgressOrch(t, ProviderColab, true, false, &quietErr)
+	if _, qErr := orchQuiet.CrossVerify(t.Context(), CrossVerifyRequest{
+		N:          1000,
+		GPUTier:    "L4",
+		YesSpendCU: true,
+		MaxCU:      5.0,
+		Timeout:    5 * time.Minute,
+	}); qErr != nil {
+		t.Fatalf("Quiet CrossVerify failed: %v", qErr)
+	}
+	if strings.Contains(quietErr.String(), "[worker]") {
+		t.Errorf("expected 0 [worker] lines in -q mode without --progress-stderr, got:\n%s", quietErr.String())
+	}
+
+	// 3. SSH CrossVerify with -q --progress-stderr emits all 7 phases + remote relay while suppressing info logs.
+	var sshErr bytes.Buffer
+	orchSSH := makeProgressOrch(t, ProviderSSH, true, true, &sshErr)
+	if _, sErr := orchSSH.CrossVerify(t.Context(), CrossVerifyRequest{
+		N:             1000,
+		Provider:      ProviderSSH,
+		YesSpendUSD:   true,
+		HourlyRateUSD: 1.0,
+		MaxUSD:        5.0,
+		Timeout:       5 * time.Minute,
+	}); sErr != nil {
+		t.Fatalf("SSH CrossVerify -q --progress-stderr failed: %v", sErr)
+	}
+	gotSSH := sshErr.String()
+	for _, want := range []string{
+		"[worker] phase=provision step=1/7 elapsed=",
+		"[worker] phase=bundle step=2/7 elapsed=",
+		"[worker] phase=remote_build step=3/7 elapsed=",
+		"[worker] phase=remote_cpu step=4/7 elapsed=",
+		"[worker] phase=remote_gpu step=5/7 elapsed=",
+		"[worker] phase=verify step=6/7 elapsed=",
+		"[worker] phase=teardown step=7/7 elapsed=",
+		"[worker] phase=doubling step=1/2 elapsed=12ms",
+		"[worker] phase=inproc_doubling step=2/2 elapsed=25ms",
+	} {
+		if !strings.Contains(gotSSH, want) {
+			t.Errorf("SSH CrossVerify stderr missing %q\ngot:\n%s", want, gotSSH)
+		}
+	}
+	if strings.Contains(gotSSH, "info: remote I/O backend mode") {
+		t.Errorf("expected info logs suppressed under -q --progress-stderr, got:\n%s", gotSSH)
+	}
+
+	// 4. Run (mode=cpu & mode=gpu) and Campaign emit their 6 phases + relay remote [worker] lines.
+	var runCPUErr bytes.Buffer
+	orchRunCPU := makeProgressOrch(t, ProviderColab, false, false, &runCPUErr)
+	if _, rErr := orchRunCPU.Run(t.Context(), RunRequest{
+		N:          1000,
+		Mode:       "cpu",
+		GPUTier:    "L4",
+		YesSpendCU: true,
+		MaxCU:      5.0,
+		Timeout:    5 * time.Minute,
+	}); rErr != nil {
+		t.Fatalf("Run(cpu) failed: %v", rErr)
+	}
+	for _, want := range []string{"phase=bundle step=1/6", "phase=provision step=2/6", "phase=remote_build step=3/6", "phase=remote_cpu step=4/6", "phase=verify step=5/6", "phase=teardown step=6/6"} {
+		if !strings.Contains(runCPUErr.String(), want) {
+			t.Errorf("Run(cpu) stderr missing %q:\n%s", want, runCPUErr.String())
+		}
+	}
+
+	var campErr bytes.Buffer
+	orchCamp := makeProgressOrch(t, ProviderSSH, false, true, &campErr)
+	if _, cErr := orchCamp.Campaign(t.Context(), CampaignRequest{
+		Provider:      ProviderSSH,
+		Profile:       "B",
+		Steps:         "1000",
+		YesSpendUSD:   true,
+		HourlyRateUSD: 1.0,
+		MaxUSD:        5.0,
+		StepTimeout:   10 * time.Minute,
+	}); cErr != nil {
+		t.Fatalf("Campaign failed: %v", cErr)
+	}
+	for _, want := range []string{"phase=provision step=1/6", "phase=bundle step=2/6", "phase=remote_build step=3/6", "phase=remote_gpu step=4/6", "phase=verify step=5/6", "phase=teardown step=6/6", "[worker] phase=inproc_doubling step=1/1 elapsed=5ms"} {
+		if !strings.Contains(campErr.String(), want) {
+			t.Errorf("Campaign stderr missing %q:\n%s", want, campErr.String())
+		}
+	}
+
+	// 5. Fallback RunExec path in execRemote also relays [worker] stderr lines.
+	var fbErr bytes.Buffer
+	fcFB := colabcli.NewFakeClient()
+	fcFB.SSHHandler = func(context.Context, string, []string) (*colabcli.ExecResult, error) {
+		return nil, colabcli.ErrSSHUnavailable
+	}
+	fcFB.ExecHandler = func(context.Context, string, colabcli.AgentSpec) (*colabcli.AgentResponse, error) {
+		return &colabcli.AgentResponse{RC: 0, Stderr: "[worker] phase=doubling step=5/10 elapsed=50ms\n"}, nil
+	}
+	orchFB := New(Config{Client: fcFB, Stderr: &fbErr, ProgressStderr: true, Quiet: true})
+	if _, tr, fbExecErr := orchFB.execRemote(t.Context(), "fc-1", []string{"true"}, "ssh"); fbExecErr != nil || tr != "exec" {
+		t.Fatalf("execRemote fallback = (%q, %v)", tr, fbExecErr)
+	}
+	if !strings.Contains(fbErr.String(), "[worker] phase=doubling step=5/10 elapsed=50ms") {
+		t.Errorf("execRemote fallback did not relay [worker] line: %q", fbErr.String())
+	}
+}

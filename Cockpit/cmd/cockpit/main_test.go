@@ -154,6 +154,91 @@ func TestServerLiveStartupAndGracefulShutdown(t *testing.T) {
 	}
 }
 
+func TestParallelShutdownUnder3SecondsWithOpenSSEStream(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var out, errBuf syncBuffer
+	done := make(chan int, 1)
+	go func() {
+		done <- run(ctx, []string{"--addr", "127.0.0.1:0", "--data-dir", t.TempDir()}, &out, &errBuf)
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	var baseURL string
+	for time.Now().Before(deadline) {
+		line := out.String()
+		if idx := strings.Index(line, "http://127.0.0.1:"); idx >= 0 {
+			rest := line[idx:]
+			if sp := strings.IndexByte(rest, ' '); sp > 0 {
+				baseURL = rest[:sp]
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if baseURL == "" {
+		cancel()
+		t.Fatalf("server failed to print URL; out=%q err=%q", out.String(), errBuf.String())
+	}
+
+	indexResp, err := http.Get(baseURL)
+	if err != nil {
+		cancel()
+		t.Fatalf("GET index: %v", err)
+	}
+	indexBytes, _ := io.ReadAll(indexResp.Body)
+	_ = indexResp.Body.Close()
+
+	var token string
+	const needle = `name="cockpit-token" content="`
+	if idx := bytes.Index(indexBytes, []byte(needle)); idx >= 0 {
+		rest := indexBytes[idx+len(needle):]
+		if end := bytes.IndexByte(rest, '"'); end > 0 {
+			token = string(rest[:end])
+		}
+	}
+	if token == "" {
+		cancel()
+		t.Fatalf("failed to extract cockpit-token from %q", string(indexBytes))
+	}
+
+	sseReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL+"api/v1/events", http.NoBody)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	sseReq.Header.Set(api.TokenHeaderName, token)
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		cancel()
+		t.Fatalf("open SSE stream: %v", err)
+	}
+	defer func() { _ = sseResp.Body.Close() }()
+	buf := make([]byte, 64)
+	if _, rErr := sseResp.Body.Read(buf); rErr != nil {
+		cancel()
+		t.Fatalf("read initial SSE bytes: %v", rErr)
+	}
+
+	shutdownStart := time.Now()
+	cancel()
+	select {
+	case rc := <-done:
+		elapsed := time.Since(shutdownStart)
+		if rc != 0 {
+			t.Fatalf("shutdown rc=%d err=%q", rc, errBuf.String())
+		}
+		if elapsed >= 3*time.Second {
+			t.Fatalf("ISS-04b violated: shutdown with open SSE stream took %v (>= 3s)", elapsed)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("timed out waiting for parallel shutdown with open SSE stream")
+	}
+}
+
 // TestRealLocalEnginesIntegration exercises the full wired FibCockpit backend
 // at 0 CU against real CPU/ (fibcalc) and GPU/ (fibtitan) binaries and
 // GPU/contracts/fib_94.fibc: compute F(0)/F(93)/F(94)/F(100000), synced

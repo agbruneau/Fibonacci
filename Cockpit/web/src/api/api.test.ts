@@ -50,6 +50,8 @@ describe('api/client', () => {
     await client.compareCerts({ left_scope: 'certs', left_id: 'a', right_scope: 'certs', right_id: 'b' });
     await client.listArtifacts();
     await client.createArtifactTicket('certs', 'a.cert.json');
+    await client.listCheckpoints();
+    await client.deleteCheckpoint('ckpt_2026_1');
     await client.getHistory({ engine: 'gpu', status: 'completed', min_n: '10', max_n: '1000' });
     const csv = await client.getHistoryCsv({ engine: 'all', status: 'all' });
 
@@ -58,6 +60,8 @@ describe('api/client', () => {
     expect(calls[1]?.headers.get('X-Cockpit-Token')).toBe('secret-256bit-token');
     expect(calls[2]?.url).toBe('/api/v1/build/cpu-win');
     expect(calls[2]?.method).toBe('POST');
+    expect(calls.some((c) => c.method === 'GET' && c.url === '/api/v1/checkpoints')).toBe(true);
+    expect(calls.some((c) => c.method === 'DELETE' && c.url === '/api/v1/checkpoints/ckpt_2026_1')).toBe(true);
 
     meta.remove();
   });

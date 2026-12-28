@@ -12,19 +12,35 @@ import (
 	"github.com/agbruneau/Fib/Cockpit/internal/domain"
 )
 
+type rawFibTitanMerkleSibling struct {
+	Hash string `json:"hash"`
+	Side string `json:"side"`
+}
+
+type rawFibTitanMerkleProof struct {
+	ChunkIndex  uint64                     `json:"chunk_index"`
+	TotalChunks uint64                     `json:"total_chunks"`
+	ChunkBytes  uint64                     `json:"chunk_bytes"`
+	LeafSHA256  string                     `json:"leaf_sha256"`
+	RootSHA256  string                     `json:"root_sha256"`
+	Siblings    []rawFibTitanMerkleSibling `json:"siblings"`
+	Verified    bool                       `json:"verified"`
+}
+
 type rawFibTitanVerify struct {
-	Status           string `json:"status"`
-	TargetKind       string `json:"target_kind"`
-	Verified         bool   `json:"verified"`
-	N                uint64 `json:"n"`
-	Bitlen           uint64 `json:"bitlen"`
-	Limbs            uint64 `json:"limbs"`
-	FIBCSHA256       string `json:"fibc_sha256"`
-	Sci              string `json:"sci"`
-	MerkleRootSHA256 string `json:"merkle_root_sha256"`
-	MerkleVerified   bool   `json:"merkle_verified"`
-	Ed25519Verified  bool   `json:"ed25519_verified"`
-	VerifyMS         uint64 `json:"verify_ms"`
+	Status           string                  `json:"status"`
+	TargetKind       string                  `json:"target_kind"`
+	Verified         bool                    `json:"verified"`
+	N                uint64                  `json:"n"`
+	Bitlen           uint64                  `json:"bitlen"`
+	Limbs            uint64                  `json:"limbs"`
+	FIBCSHA256       string                  `json:"fibc_sha256"`
+	Sci              string                  `json:"sci"`
+	MerkleRootSHA256 string                  `json:"merkle_root_sha256"`
+	MerkleVerified   bool                    `json:"merkle_verified"`
+	MerkleProof      *rawFibTitanMerkleProof `json:"merkle_proof,omitempty"`
+	Ed25519Verified  bool                    `json:"ed25519_verified"`
+	VerifyMS         uint64                  `json:"verify_ms"`
 }
 
 // VerifyArtifact verifies a confined .fibc or .cert.json artifact using either
@@ -124,6 +140,9 @@ func (r *Runner) verifyWithFibTitan(
 		resp.MerkleRootSHA256 = raw.MerkleRootSHA256
 		resp.MerkleVerified = boolPtr(raw.MerkleVerified)
 		resp.Ed25519Verified = boolPtr(raw.Ed25519Verified)
+		if raw.MerkleProof != nil {
+			resp.MerkleProof = mapRawMerkleProof(raw.MerkleProof)
+		}
 		if raw.VerifyMS > 0 {
 			resp.ElapsedMS = raw.VerifyMS
 		}
@@ -136,6 +155,25 @@ func (r *Runner) verifyWithFibTitan(
 	resp.ErrorCode = NormalizeExitCode(domain.EngineGPU, proc.ExitCode, ctx.Err(), proc.Stderr, errString(proc.Err))
 	resp.Error = firstNonEmpty(strings.TrimSpace(proc.Stderr), errString(proc.Err), fmt.Sprintf("fibtitan verify exited %d", proc.ExitCode))
 	return resp
+}
+
+func mapRawMerkleProof(raw *rawFibTitanMerkleProof) *domain.MerkleProofDTO {
+	siblings := make([]domain.MerkleSiblingDTO, len(raw.Siblings))
+	for i, s := range raw.Siblings {
+		siblings[i] = domain.MerkleSiblingDTO{
+			Hash: s.Hash,
+			Side: s.Side,
+		}
+	}
+	return &domain.MerkleProofDTO{
+		ChunkIndex:  raw.ChunkIndex,
+		TotalChunks: raw.TotalChunks,
+		ChunkBytes:  raw.ChunkBytes,
+		LeafSHA256:  raw.LeafSHA256,
+		RootSHA256:  raw.RootSHA256,
+		Siblings:    siblings,
+		Verified:    raw.Verified,
+	}
 }
 
 func (r *Runner) verifyWithFibCalc(

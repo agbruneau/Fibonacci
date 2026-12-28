@@ -19,6 +19,105 @@ interface RuntimeCollectors {
   pageErrors: string[];
 }
 
+interface CapturedProgressEvent {
+  job_id: string;
+  target_id: string;
+  phase: string;
+  step: string;
+  total: string;
+  percent: number;
+}
+
+async function startSSEProgressSpy(page: Page, token: string): Promise<void> {
+  await page.evaluate(async (authToken: string) => {
+    const w = window as unknown as Record<string, unknown>;
+    const events: CapturedProgressEvent[] = [];
+    w['__e2eProgressEvents'] = events;
+    const ctrl = new AbortController();
+    w['__e2eProgressAbort'] = ctrl;
+
+    const resp = await fetch('/api/v1/events', {
+      method: 'GET',
+      headers: {
+        'X-Cockpit-Token': authToken,
+        Accept: 'text/event-stream',
+      },
+      cache: 'no-store',
+      signal: ctrl.signal,
+    });
+    if (!resp.ok || !resp.body) {
+      throw new Error(`SSE spy failed: HTTP ${resp.status}`);
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let connectedResolved = false;
+    let resolveConnected: (() => void) | null = null;
+    const connectedPromise = new Promise<void>((resolve) => {
+      resolveConnected = resolve;
+    });
+
+    const pump = async (): Promise<void> => {
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) {
+            break;
+          }
+          buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+          let sep = buffer.indexOf('\n\n');
+          while (sep !== -1) {
+            const rawFrame = buffer.slice(0, sep);
+            buffer = buffer.slice(sep + 2);
+            let evType = 'message';
+            const dataLines: string[] = [];
+            for (const line of rawFrame.split('\n')) {
+              if (line.startsWith('event:')) {
+                evType = line.slice(6).trim();
+              } else if (line.startsWith('data:')) {
+                dataLines.push(line.slice(5).trimStart());
+              }
+            }
+            if (!connectedResolved) {
+              connectedResolved = true;
+              resolveConnected?.();
+            }
+            if (evType === 'target.progress' && dataLines.length > 0) {
+              try {
+                const parsed = JSON.parse(dataLines.join('\n')) as CapturedProgressEvent;
+                events.push(parsed);
+              } catch {
+                // Ignore malformed partial frame if any.
+              }
+            }
+            sep = buffer.indexOf('\n\n');
+          }
+        }
+      } catch {
+        // Expected AbortError on teardown.
+      } finally {
+        if (!connectedResolved) {
+          connectedResolved = true;
+          resolveConnected?.();
+        }
+      }
+    };
+
+    void pump();
+    await connectedPromise;
+  }, token);
+}
+
+async function stopSSEProgressSpy(page: Page): Promise<CapturedProgressEvent[]> {
+  return page.evaluate(() => {
+    const w = window as unknown as Record<string, unknown>;
+    const ctrl = w['__e2eProgressAbort'] as AbortController | undefined;
+    ctrl?.abort();
+    const events = (w['__e2eProgressEvents'] as CapturedProgressEvent[] | undefined) ?? [];
+    return events;
+  });
+}
+
 async function saveNamedScreenshot(page: Page, filename: string): Promise<void> {
   const dirs = getScreenshotDirs();
   if (dirs.length === 0) {
@@ -550,7 +649,7 @@ test.describe.serial('FibCockpit E2E — Real Embedded Binary (0 CU)', () => {
     expect([401, 403]).toContain(replayRes.status());
   });
 
-  test('6. History — table, engine/status filters, native SVG LatencyChart, JSON & CSV export, and zero-error audit', async () => {
+  test('6. History — table, engine/status filters, native SVG LatencyChart, JSON & CSV export', async () => {
     await sharedPage.locator('#cockpit-sidenav a[href="#history"]').click();
     await expect(sharedPage.getByRole('heading', { level: 1, name: /Historique/i })).toBeVisible();
 
@@ -607,6 +706,241 @@ test.describe.serial('FibCockpit E2E — Real Embedded Binary (0 CU)', () => {
       expect(csvText).toContain('job_id');
       expect(csvText).toContain('10000');
     }
+  });
+
+  test('7. Universal SSE progress — cpu:fibcalc (-progress-stderr) & gpu:inproc on N=1M with parity', async () => {
+    const token = await readMetaToken(sharedPage);
+    await sharedPage.locator('#cockpit-sidenav a[href="#studio"]').click();
+    await expect(sharedPage.getByRole('heading', { level: 1, name: /Studio comparatif/i })).toBeVisible();
+
+    await startSSEProgressSpy(sharedPage, token);
+    let captured: CapturedProgressEvent[];
+    let jobId = '';
+    try {
+      await sharedPage.locator('#studio-n-input').fill('1000000');
+      const createJobPromise = sharedPage.waitForResponse(
+        (res) => res.url().endsWith('/api/v1/jobs') && res.request().method() === 'POST',
+      );
+      await sharedPage.getByRole('button', { name: /Lancer le calcul \(0 CU\)/i }).click();
+      const createJobRes = await createJobPromise;
+      expect(createJobRes.status()).toBe(202);
+      const created = (await createJobRes.json()) as { job_id: string };
+      jobId = created.job_id;
+
+      const activeJobSection = sharedPage.getByRole('region', { name: 'Résultats du job actif' });
+      await expect(activeJobSection).toBeVisible();
+      const cpuRow = activeJobSection.locator('tbody tr', { hasText: 'cpu:fibcalc' });
+      const gpuRow = activeJobSection.locator('tbody tr', { hasText: 'gpu:inproc' });
+      await expect(cpuRow).toContainText('1.953282e+208987', { timeout: 30_000 });
+      await expect(gpuRow).toContainText('1.953282e+208987', { timeout: 30_000 });
+      await expect(activeJobSection.getByText('Terminé').first()).toBeVisible({ timeout: 30_000 });
+    } finally {
+      captured = await stopSSEProgressSpy(sharedPage);
+    }
+
+    const jobEvents = captured.filter((ev) => ev.job_id === jobId);
+    const cpuProgress = jobEvents.filter((ev) => ev.target_id === 'cpu:fibcalc');
+    const gpuProgress = jobEvents.filter((ev) => ev.target_id === 'gpu:inproc');
+
+    expect(cpuProgress.length, 'Expected SSE target.progress events from cpu:fibcalc -progress-stderr').toBeGreaterThanOrEqual(1);
+    expect(gpuProgress.length, 'Expected SSE target.progress events from gpu:inproc').toBeGreaterThanOrEqual(1);
+    expect(cpuProgress.some((ev) => ev.phase === 'doubling' || ev.phase === 'cert')).toBe(true);
+    expect(gpuProgress.some((ev) => ev.phase === 'inproc_doubling' || ev.phase === 'inproc_cert')).toBe(true);
+    expect(cpuProgress.some((ev) => BigInt(ev.step) >= BigInt(ev.total) && BigInt(ev.total) > 0n)).toBe(true);
+    expect(gpuProgress.some((ev) => BigInt(ev.step) >= BigInt(ev.total) && BigInt(ev.total) > 0n)).toBe(true);
+
+    // Verify backend SHA-256 and Merkle parity on F(1M).
+    const jobResp = await sharedPage.request.get(`${harness.baseUrl}/api/v1/jobs/${jobId}`, {
+      headers: { 'X-Cockpit-Token': token },
+    });
+    expect(jobResp.status()).toBe(200);
+    const jobData = (await jobResp.json()) as {
+      status: string;
+      targets: Array<{ target_id: string; sci: string; fibc_sha256: string; merkle_root_sha256: string }>;
+    };
+    expect(jobData.status).toBe('completed');
+    const cpuT = jobData.targets.find((t) => t.target_id === 'cpu:fibcalc');
+    const gpuT = jobData.targets.find((t) => t.target_id === 'gpu:inproc');
+    expect(cpuT?.sci).toBe('1.953282e+208987');
+    expect(gpuT?.sci).toBe('1.953282e+208987');
+    expect(gpuT?.fibc_sha256).toBe(cpuT?.fibc_sha256);
+    expect(gpuT?.merkle_root_sha256).toBe(cpuT?.merkle_root_sha256);
+
+    // Verify #cpu view no longer shows legacy non-granular disclaimer.
+    await sharedPage.locator('#cockpit-sidenav a[href="#cpu"]').click();
+    await expect(sharedPage.getByRole('heading', { level: 1, name: /Expert CPU/i })).toBeVisible();
+    await expect(sharedPage.getByText(/progression non granulaire/i)).toHaveCount(0);
+  });
+
+  test('8. Checkpoints OOC (list/resume/DELETE D-08 + negative guards) & MerkleProofTree SVG inspector', async () => {
+    const token = await readMetaToken(sharedPage);
+
+    // --- #gpu Checkpoints OOC ---
+    await sharedPage.locator('#cockpit-sidenav a[href="#gpu"]').click();
+    await expect(sharedPage.getByRole('heading', { level: 1, name: /Expert GPU/i })).toBeVisible();
+
+    const ckptSection = sharedPage.getByRole('region', { name: 'Checkpoints OOC fibtitan-ckpt-v1' });
+    await expect(ckptSection).toBeVisible();
+    const seedRow = ckptSection.locator('tbody tr', { hasText: 'ckpt_e2e_seed' });
+    await expect(seedRow).toBeVisible({ timeout: 10_000 });
+    await expect(seedRow).toContainText('Signé');
+
+    // Select checkpoint for --resume and verify form updates.
+    await seedRow.getByRole('button', { name: /Reprendre \(--resume\)/i }).click();
+    await expect(sharedPage.locator('#gpu-n-input')).toHaveValue('1000000');
+    await expect(sharedPage.locator('#gpu-resume-id')).toHaveValue('ckpt_e2e_seed');
+
+    // Delete checkpoint via UI -> DELETE /api/v1/checkpoints/ckpt_e2e_seed (204 No Content).
+    const deleteRespPromise = sharedPage.waitForResponse(
+      (res) => res.url().endsWith('/api/v1/checkpoints/ckpt_e2e_seed') && res.request().method() === 'DELETE',
+    );
+    await seedRow.getByRole('button', { name: /Supprimer \(D-08\)/i }).click();
+    const deleteResp = await deleteRespPromise;
+    expect(deleteResp.status()).toBe(204);
+    await expect(seedRow).toHaveCount(0);
+    expect(fs.existsSync(path.join(harness.dataDir, 'checkpoints', 'ckpt_e2e_seed'))).toBe(false);
+
+    // API negative guards on checkpoints routes.
+    const unauthList = await sharedPage.request.get(`${harness.baseUrl}/api/v1/checkpoints`);
+    expect(unauthList.status()).toBe(403);
+
+    const traversalDelete = await sharedPage.request.delete(`${harness.baseUrl}/api/v1/checkpoints/bad..id`, {
+      headers: { 'X-Cockpit-Token': token },
+    });
+    expect(traversalDelete.status()).toBe(400);
+
+    const missingDelete = await sharedPage.request.delete(`${harness.baseUrl}/api/v1/checkpoints/nonexistent_ckpt`, {
+      headers: { 'X-Cockpit-Token': token },
+    });
+    expect(missingDelete.status()).toBe(404);
+
+    const crossOriginDelete = await sharedPage.request.delete(`${harness.baseUrl}/api/v1/checkpoints/ckpt_e2e_seed`, {
+      headers: {
+        'X-Cockpit-Token': token,
+        Origin: 'https://evil.example',
+      },
+    });
+    expect(crossOriginDelete.status()).toBe(403);
+
+    // --- #verify MerkleProofTree SVG on GPU/contracts/fib_94.fibc ---
+    await sharedPage.locator('#cockpit-sidenav a[href="#verify"]').click();
+    await expect(sharedPage.getByRole('heading', { level: 1, name: /Vérification/i })).toBeVisible();
+    await sharedPage.getByRole('tab', { name: /Contrats dorés RO/i }).click();
+
+    await sharedPage.locator('#verify-engine').selectOption('fibtitan');
+    await sharedPage.locator('#verify-merkle').selectOption('1M');
+    await sharedPage.locator('#verify-merkle-chunk-idx').fill('0');
+
+    const fib94Row = sharedPage.locator('tbody tr', { hasText: 'fib_94.fibc' });
+    await expect(fib94Row).toBeVisible();
+    await fib94Row.getByRole('button', { name: 'Vérifier' }).click();
+
+    const verifyResSection = sharedPage.getByRole('region', { name: 'Résultat de vérification cryptographique' });
+    await expect(verifyResSection).toContainText('Vérifié E2E', { timeout: 15_000 });
+
+    const merkleTree = sharedPage.getByTestId('merkle-proof-tree');
+    await expect(merkleTree).toBeVisible();
+    const merkleSvg = merkleTree.locator('svg.merkle-svg[role="img"]');
+    await expect(merkleSvg).toBeVisible();
+    expect(await merkleSvg.locator('title').textContent()).toContain('RFC 6962');
+    expect(await merkleTree.locator('[style]').count()).toBe(0);
+    await assertNoHorizontalOverflow(sharedPage, '#verify MerkleProofTree (dark)');
+
+    // Toggle high-contrast on MerkleProofTree and verify no overflow, then restore dark.
+    await sharedPage.getByRole('button', { name: /Orange Brûlé|Contraste élevé/i }).click();
+    await expect(sharedPage.locator('html')).toHaveAttribute('data-theme', 'high-contrast');
+    await expect(merkleSvg).toBeVisible();
+    await assertNoHorizontalOverflow(sharedPage, '#verify MerkleProofTree (high-contrast)');
+    await sharedPage.getByRole('button', { name: /Contraste élevé/i }).click();
+    await expect(sharedPage.locator('html')).toHaveAttribute('data-theme', 'dark');
+
+    // Negative witness: out-of-bounds chunk index 99 -> ERR_VERIFY_FAILED.
+    await sharedPage.locator('#verify-merkle-chunk-idx').fill('99');
+    await fib94Row.getByRole('button', { name: 'Vérifier' }).click();
+    await expect(verifyResSection).toContainText('ERR_VERIFY_FAILED', { timeout: 15_000 });
+  });
+
+  test('9. SSH VM (USD/h) 400 guards, #colab & #studio UI toggle + unified USD modal (0 USD), and global zero-error audit', async () => {
+    const token = await readMetaToken(sharedPage);
+
+    // Backend 400 guards for --provider ssh (0 USD).
+    const baseValidSSHTarget = {
+      target_id: 'colab:gpu',
+      provider: 'ssh',
+      ssh_host: 'gpu-nvme-01.example.com',
+      ssh_port: 22,
+      ssh_user: 'ubuntu',
+      ssh_key: '/home/ubuntu/.ssh/id_ed25519',
+      remote_work_dir: '/var/tmp/fibcolab',
+      hourly_rate_usd: 1.5,
+      max_usd: 5.0,
+      confirm_spend: true,
+    };
+
+    const invalidSSHPayloads = [
+      { n: '100', timeout_sec: 3600, targets: [{ ...baseValidSSHTarget, confirm_spend: false }] },
+      { n: '100', timeout_sec: 3600, targets: [{ ...baseValidSSHTarget, hourly_rate_usd: 0 }] },
+      { n: '100', timeout_sec: 3600, targets: [{ ...baseValidSSHTarget, max_usd: 100.01 }] },
+      { n: '100', timeout_sec: 43201, targets: [baseValidSSHTarget] },
+      { n: '100', timeout_sec: 3600, targets: [{ ...baseValidSSHTarget, ssh_host: '-oProxyCommand=id' }] },
+    ];
+    for (const payload of invalidSSHPayloads) {
+      const resp = await sharedPage.request.post(`${harness.baseUrl}/api/v1/jobs`, {
+        headers: {
+          'X-Cockpit-Token': token,
+          'Content-Type': 'application/json',
+        },
+        data: payload,
+      });
+      expect(resp.status(), `Expected 400 for invalid SSH payload ${JSON.stringify(payload)}`).toBe(400);
+    }
+
+    // --- #colab SSH VM (USD/h) UI toggle & unified ColabConfirmModal ---
+    await sharedPage.locator('#cockpit-sidenav a[href="#colab"]').click();
+    await expect(sharedPage.getByRole('heading', { level: 1, name: /Expert Google Colab/i })).toBeVisible();
+
+    const colabProviderTabs = sharedPage.getByRole('tablist', { name: 'Fournisseur distant' });
+    await colabProviderTabs.getByRole('tab', { name: 'SSH VM (USD/h)' }).click();
+    await expect(sharedPage.getByText('USD · SSH VM')).toBeVisible();
+
+    await sharedPage.locator('#colab-ssh-host').fill('gpu-nvme-01.example.com');
+    await sharedPage.locator('#colab-ssh-user').fill('ubuntu');
+    await sharedPage.locator('#colab-ssh-key').fill('/home/ubuntu/.ssh/id_ed25519');
+    await sharedPage.locator('#colab-hourly-usd').fill('1.50');
+    await sharedPage.locator('#colab-max-usd').fill('5');
+    await sharedPage.locator('#colab-ssh-timeout').fill('3600');
+
+    await sharedPage.getByRole('button', { name: /Exécuter run-gpu \(confirmation USD\)/i }).click();
+    const dialog = sharedPage.locator('dialog');
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText('USD');
+    await expect(dialog).toContainText(/résiliez manuellement/i);
+    const colabActiveBtn = await dialog.evaluate(() => (document.activeElement as HTMLElement | null)?.innerText?.trim() ?? '');
+    expect(colabActiveBtn).toBe('Annuler');
+    await sharedPage.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+
+    // --- #studio SSH VM (USD/h) UI toggle & unified ColabConfirmModal ---
+    await sharedPage.locator('#cockpit-sidenav a[href="#studio"]').click();
+    await expect(sharedPage.getByRole('heading', { level: 1, name: /Studio comparatif/i })).toBeVisible();
+
+    await sharedPage.locator('label.target-option', { hasText: 'colab:gpu' }).click();
+    const studioProviderTabs = sharedPage.getByRole('tablist', { name: 'Fournisseur distant Studio' });
+    await expect(studioProviderTabs).toBeVisible();
+    await studioProviderTabs.getByRole('tab', { name: 'SSH VM (USD/h)' }).click();
+
+    await sharedPage.locator('#studio-ssh-host').fill('gpu-nvme-01.example.com');
+    await sharedPage.locator('#studio-ssh-user').fill('ubuntu');
+    await sharedPage.locator('#studio-ssh-key').fill('/home/ubuntu/.ssh/id_ed25519');
+    await sharedPage.locator('#studio-ssh-hourly').fill('1.50');
+    await sharedPage.locator('#studio-ssh-maxusd').fill('5');
+
+    await sharedPage.getByRole('button', { name: /Lancer \(avec confirmation USD\)/i }).click();
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText('USD');
+    await expect(dialog).toContainText(/résiliez manuellement/i);
+    await sharedPage.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
 
     // Final global zero-external-network, zero-console-error, zero-pageerror, zero-EventSource assertions.
     expect(collectors.externalRequests, `External requests detected: ${collectors.externalRequests.join(', ')}`).toEqual([]);

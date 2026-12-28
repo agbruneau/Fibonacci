@@ -208,9 +208,10 @@ func (r *Runner) planColab(ctx context.Context, n uint64, gpuProfile, mode strin
 	}
 }
 
-// BuildFibColabArgs constructs strict §6.2 CLI arguments for Colab/ fibcolab.
+// BuildFibColabArgs constructs strict §6.2 CLI arguments for Colab/ fibcolab
+// for both default --provider colab (CU) and opt-in --provider ssh (USD/h).
 func BuildFibColabArgs(req domain.CreateJobRequestDTO, spec domain.TargetSpecDTO, n uint64, sessionName, certOutPath string) []string {
-	args := make([]string, 0, 32)
+	args := make([]string, 0, 40)
 	switch spec.TargetID {
 	case domain.TargetColabProbe:
 		args = append(args, "probe")
@@ -222,7 +223,16 @@ func BuildFibColabArgs(req domain.CreateJobRequestDTO, spec domain.TargetSpecDTO
 		args = append(args, "run", strconv.FormatUint(n, 10), "--mode", "gpu")
 	}
 
-	args = append(args, "--json", "--auth", "adc", "--gpu", spec.GPUTier)
+	args = append(args, "--json")
+	if strings.EqualFold(strings.TrimSpace(spec.Provider), domain.ProviderSSH) {
+		args = appendSSHProviderFlags(args, req, spec, sessionName)
+		if spec.TargetID != domain.TargetColabProbe {
+			args = appendColabComputeFlags(args, req, spec, certOutPath)
+		}
+		return args
+	}
+
+	args = append(args, "--auth", "adc", "--gpu", spec.GPUTier)
 	if sessionName != "" {
 		args = append(args, "-s", sessionName)
 	}
@@ -241,8 +251,73 @@ func BuildFibColabArgs(req domain.CreateJobRequestDTO, spec domain.TargetSpecDTO
 	return args
 }
 
+func appendSSHProviderFlags(args []string, req domain.CreateJobRequestDTO, spec domain.TargetSpecDTO, sessionName string) []string {
+	args = appendSSHConnFlags(args, spec)
+	return appendSSHBudgetAndExecFlags(args, req, spec, sessionName)
+}
+
+func appendSSHConnFlags(args []string, spec domain.TargetSpecDTO) []string {
+	args = append(args, "--provider", domain.ProviderSSH)
+	if spec.SSHHost != "" {
+		args = append(args, "--ssh-host", spec.SSHHost)
+	}
+	if spec.SSHPort > 0 {
+		args = append(args, "--ssh-port", strconv.Itoa(spec.SSHPort))
+	}
+	if spec.SSHUser != "" {
+		args = append(args, "--ssh-user", spec.SSHUser)
+	}
+	if spec.SSHKey != "" {
+		args = append(args, "--ssh-key", spec.SSHKey)
+	}
+	if spec.SSHKnownHosts != "" {
+		args = append(args, "--ssh-known-hosts", spec.SSHKnownHosts)
+	}
+	if spec.RemoteWorkDir != "" {
+		args = append(args, "--remote-work-dir", spec.RemoteWorkDir)
+	}
+	return args
+}
+
+func appendSSHBudgetAndExecFlags(args []string, req domain.CreateJobRequestDTO, spec domain.TargetSpecDTO, sessionName string) []string {
+	if spec.HourlyRateUSD != nil && *spec.HourlyRateUSD > 0 {
+		args = append(args, "--hourly-rate-usd", strconv.FormatFloat(*spec.HourlyRateUSD, 'f', -1, 64))
+	}
+	maxUSD := domain.DefaultSSHMaxUSD
+	if spec.MaxUSD != nil {
+		maxUSD = *spec.MaxUSD
+	}
+	args = append(args, "--max-usd", strconv.FormatFloat(maxUSD, 'f', -1, 64))
+	if spec.ConfirmSpend {
+		args = append(args, "--yes-spend-usd")
+	}
+	if spec.GPUTier != "" {
+		args = append(args, "--gpu", spec.GPUTier)
+	}
+	if sessionName != "" {
+		args = append(args, "-s", sessionName)
+	}
+	if spec.FallbackCPU {
+		args = append(args, "--fallback-cpu")
+	}
+	if spec.CheckpointPolicy != "" {
+		args = append(args, "--checkpoint-policy", spec.CheckpointPolicy)
+	}
+	if spec.Resume != "" || spec.ResumeCheckpointID != "" {
+		args = append(args, "--resume")
+	}
+	if spec.LeaseFile != "" {
+		args = append(args, "--lease-file", spec.LeaseFile)
+	}
+	if req.TimeoutSec > 0 {
+		clamped := min(req.TimeoutSec, domain.MaxSSHTimeoutSec)
+		args = append(args, "--timeout", fmt.Sprintf("%ds", clamped))
+	}
+	return args
+}
+
 func appendColabBudgetAndSessionFlags(args []string, req domain.CreateJobRequestDTO, spec domain.TargetSpecDTO) []string {
-	if spec.ConfirmSpendCU {
+	if spec.ConfirmSpendCU || spec.ConfirmSpend {
 		args = append(args, "--yes-spend-cu")
 	}
 	if spec.BurnRate != nil && *spec.BurnRate > 0 {
@@ -308,32 +383,33 @@ func (r *Runner) executeColab(
 	cb ExecutionCallbacks,
 ) domain.TargetResultDTO {
 	start := time.Now()
+	isSSH := strings.EqualFold(strings.TrimSpace(spec.Provider), domain.ProviderSSH)
+	engineLabel := "colab-" + spec.GPUTier
+	if isSSH {
+		engineLabel = "ssh-" + firstNonEmpty(spec.SSHHost, "remote")
+	}
 	res := domain.TargetResultDTO{
 		TargetID:     spec.TargetID,
-		Engine:       "colab-" + spec.GPUTier,
+		Engine:       engineLabel,
 		Status:       domain.JobStatusFailed,
 		ErrorCode:    domain.ErrCodeRuntimeIO,
 		DiskReleased: true,
 		Logs:         []string{},
 	}
 
-	if !spec.ConfirmSpendCU {
+	if consentErr := validateRemoteSpendConsent(spec, isSSH); consentErr != "" {
 		res.ErrorCode = domain.ErrCodeUsage
-		res.ErrorMessage = "confirm_spend_cu=true is required for Colab execution"
+		res.ErrorMessage = consentErr
 		res.ElapsedMS = elapsedMS(start)
 		return res
 	}
 
-	var n uint64
-	if spec.TargetID != domain.TargetColabProbe {
-		parsed, err := domain.ParseIndex(req.N)
-		if err != nil {
-			res.ErrorCode = domain.ErrCodeUsage
-			res.ErrorMessage = err.Error()
-			res.ElapsedMS = elapsedMS(start)
-			return res
-		}
-		n = parsed
+	n, nErr := parseRemoteTargetIndex(req, spec)
+	if nErr != nil {
+		res.ErrorCode = domain.ErrCodeUsage
+		res.ErrorMessage = nErr.Error()
+		res.ElapsedMS = elapsedMS(start)
+		return res
 	}
 
 	bin, useWSL, err := r.fibColabBin()
@@ -344,14 +420,7 @@ func (r *Runner) executeColab(
 		return res
 	}
 
-	sessionName := spec.Session
-	if sessionName == "" {
-		sessionName = GenerateColabSessionName()
-	}
-	if cb.OnColabSession != nil {
-		cb.OnColabSession(sessionName)
-	}
-
+	sessionName := prepareRemoteSessionName(spec, isSSH, cb)
 	certID, certArg, certErr := r.prepareColabCertPath(jobID, spec.TargetID, useWSL)
 	if certErr != nil {
 		res.ErrorCode = domain.ErrCodeUsage
@@ -373,11 +442,11 @@ func (r *Runner) executeColab(
 		CaptureStdout: true,
 		WSLBinary:     r.wslBin(),
 		OnStdoutLine:  makeStreamLogger(cb.OnLog, "stdout"),
-		OnStderrLine:  makeStreamLogger(cb.OnLog, "stderr"),
+		OnStderrLine:  buildWorkerProgressStderrHandler(jobID, spec.TargetID, cb),
 	})
 
-	// Safety net on cancel: unconditionally stop pre-generated session unless keep_session.
-	if ctx.Err() != nil && !spec.KeepSession && sessionName != "" {
+	// Safety net on cancel: unconditionally stop pre-generated Colab session unless keep_session.
+	if !isSSH && ctx.Err() != nil && !spec.KeepSession && sessionName != "" {
 		stopCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		_ = r.ColabStop(stopCtx, domain.ColabStopRequestDTO{Scope: "single", Session: sessionName})
 		cancel()
@@ -389,6 +458,37 @@ func (r *Runner) executeColab(
 		return finalizeColabProbeResult(res, ctx.Err(), procRes)
 	}
 	return finalizeColabRunResult(res, certID, ctx.Err(), procRes)
+}
+
+func validateRemoteSpendConsent(spec domain.TargetSpecDTO, isSSH bool) string {
+	if isSSH {
+		if !spec.ConfirmSpend {
+			return "confirm_spend=true is required for SSH execution"
+		}
+		return ""
+	}
+	if !spec.ConfirmSpendCU && !spec.ConfirmSpend {
+		return "confirm_spend_cu=true is required for Colab execution"
+	}
+	return ""
+}
+
+func parseRemoteTargetIndex(req domain.CreateJobRequestDTO, spec domain.TargetSpecDTO) (uint64, error) {
+	if spec.TargetID == domain.TargetColabProbe {
+		return 0, nil
+	}
+	return domain.ParseIndex(req.N)
+}
+
+func prepareRemoteSessionName(spec domain.TargetSpecDTO, isSSH bool, cb ExecutionCallbacks) string {
+	sessionName := spec.Session
+	if !isSSH && sessionName == "" {
+		sessionName = GenerateColabSessionName()
+	}
+	if !isSSH && cb.OnColabSession != nil {
+		cb.OnColabSession(sessionName)
+	}
+	return sessionName
 }
 
 func (r *Runner) prepareColabCertPath(jobID, targetID string, useWSL bool) (certID, certArg string, err error) {

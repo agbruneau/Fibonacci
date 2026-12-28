@@ -38,6 +38,7 @@ var flagRegistry = []FlagCompletion{
 	{Long: "output", Short: "o", Help: "Output file path", IsFile: true, ValueName: "file"},
 	{Long: "quiet", Short: "q", Help: "Quiet mode for scripts"},
 	{Long: "machine", Help: "Machine-readable output (no ANSI colors)"},
+	{Long: "progress-stderr", Help: "Emit structured [worker] progress lines to stderr"},
 	{Long: "completion", Help: "Generate completion script", Values: []string{"bash", "zsh", "fish", "powershell"}, ValueName: "shell"},
 	{Long: "calculate", Short: "c", Help: "Display the calculated value (disabled by default)"},
 	{Long: "tui", Help: "Launch interactive TUI dashboard"},

@@ -763,3 +763,24 @@ func TestMarkExplicitThresholds(t *testing.T) {
 		})
 	}
 }
+
+func TestProgressStderrFlagAndEnv(t *testing.T) {
+	cfg, err := ParseConfig("fibcalc", []string{"-progress-stderr", "-machine", "-q", "-n", "1000000"}, io.Discard, []string{"fast"})
+	if err != nil {
+		t.Fatalf("ParseConfig(-progress-stderr) failed: %v", err)
+	}
+	if !cfg.ProgressStderr || !cfg.MachineOutput || !cfg.Quiet {
+		t.Errorf("unexpected flags: ProgressStderr=%v MachineOutput=%v Quiet=%v", cfg.ProgressStderr, cfg.MachineOutput, cfg.Quiet)
+	}
+
+	t.Setenv("FIBCALC_PROGRESS_STDERR", "true")
+	cfgEnv, err := ParseConfig("fibcalc", []string{"-n", "1000000"}, io.Discard, []string{"fast"})
+	if err != nil || !cfgEnv.ProgressStderr {
+		t.Fatalf("ParseConfig(FIBCALC_PROGRESS_STDERR=true) = (%+v, %v)", cfgEnv, err)
+	}
+
+	t.Setenv("FIBCALC_PROGRESS_STDERR", "notabool")
+	if _, err := ParseConfig("fibcalc", []string{"-n", "1000000"}, io.Discard, []string{"fast"}); err == nil {
+		t.Error("expected malformed FIBCALC_PROGRESS_STDERR error")
+	}
+}

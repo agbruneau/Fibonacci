@@ -124,6 +124,10 @@ func (o *Orchestrator) Campaign(ctx context.Context, req CampaignRequest) (*repo
 	if err != nil {
 		return nil, err
 	}
+	o.emitProgress("provision", 1, 6, start)
+	lease.OnTeardown = func() {
+		o.emitProgress("teardown", 6, 6, start)
+	}
 
 	rep := &report.CampaignReport{
 		SchemaVersion:   campaignSchemaVersion,
@@ -138,7 +142,7 @@ func (o *Orchestrator) Campaign(ctx context.Context, req CampaignRequest) (*repo
 		TeardownNotice:  report.DefaultSSHTeardownNotice,
 	}
 
-	execErr := o.executeCampaignInLease(runCtx, lease, norm, stepIndices, hostArts, kp, localStage, workDir, rep)
+	execErr := o.executeCampaignInLease(runCtx, lease, norm, stepIndices, hostArts, kp, localStage, workDir, start, rep)
 	rep.SessionStopped = lease.Stopped
 	rep.RemotePurged = lease.Purged
 	rep.ElapsedMS = uint64(max(int64(0), time.Since(start).Milliseconds()))
@@ -343,6 +347,7 @@ func (o *Orchestrator) executeCampaignInLease(
 	kp *ephemeralEd25519,
 	localStage string,
 	workDir string,
+	start time.Time,
 	rep *report.CampaignReport,
 ) error {
 	defer lease.Release()
@@ -364,6 +369,7 @@ func (o *Orchestrator) executeCampaignInLease(
 	if err != nil {
 		return WithExitCode(ExitRuntimeIO, err)
 	}
+	o.emitProgress("bundle", 2, 6, start)
 
 	spillDir := lease.RemoteTmpDir + "/spill"
 	ckptDir := lease.RemoteTmpDir + "/ckpt"
@@ -372,6 +378,7 @@ func (o *Orchestrator) executeCampaignInLease(
 	if err != nil {
 		return err
 	}
+	o.emitProgress("remote_build", 3, 6, start)
 	rep.IOBackendMode = o.logIOBackend(vm)
 
 	remoteSeed := lease.RemoteShmDir + "/ed25519.seed"
@@ -391,11 +398,13 @@ func (o *Orchestrator) executeCampaignInLease(
 		}
 		return remoteCommandError("fibtitan", res.ExitCode, res.Stderr)
 	}
+	o.emitProgress("remote_gpu", 4, 6, start)
 
 	if err := o.collectAndVerifyCampaignArtifacts(ctx, lease, req, outDir, res.Stdout, hostArts.FibtitanPath, kp.PubPath, localStage, rep); err != nil {
 		o.shredRemoteDir(ctx, lease.SessionName, lease.RemoteShmDir, workDir)
 		return err
 	}
+	o.emitProgress("verify", 5, 6, start)
 
 	resp, pErr := o.Client.RunExec(ctx, lease.SessionName, colabcli.AgentSpec{
 		Op:        "purge",

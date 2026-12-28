@@ -4,12 +4,13 @@ import (
 	"context"
 	"math/big"
 	"testing"
+	"time"
 
 	"github.com/agbruneau/Fib/GPU/internal/oracle"
 )
 
 func benchmarkBigIntPair(k uint64) (fk, fk1 *big.Int) {
-	a, b, err := computePairTakahashiV3(context.Background(), k)
+	a, b, err := computePairTakahashiV3(context.Background(), k, time.Time{}, nil)
 	if err != nil {
 		panic(err)
 	}

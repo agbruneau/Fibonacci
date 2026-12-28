@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/bits"
 	"net"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -17,6 +18,8 @@ var (
 	stopTargetRe  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{1,80}$`)
 	memLimitRe    = regexp.MustCompile(`^[1-9]\d*[kKmMgGtT]?$`)
 	hex64Re       = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	sshHostRe     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}$`)
+	sshUserRe     = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 )
 
 // ValidateLoopbackAddr verifies that addr is strictly a loopback host:port
@@ -196,7 +199,7 @@ func ValidateCreateJobRequest(req *CreateJobRequestDTO) error {
 		return err
 	}
 	for i := range req.Targets {
-		if err := validateTargetSpec(&req.Targets[i], req.List != "" || req.Range != ""); err != nil {
+		if err := validateTargetSpec(&req.Targets[i], req.List != "" || req.Range != "", req.TimeoutSec); err != nil {
 			return fmt.Errorf("targets[%d] (%s): %w", i, req.Targets[i].TargetID, err)
 		}
 	}
@@ -288,7 +291,7 @@ func validateRangeForTargets(rawRange string, targets []TargetSpecDTO) error {
 	return nil
 }
 
-func validateTargetSpec(spec *TargetSpecDTO, isListOrRange bool) error {
+func validateTargetSpec(spec *TargetSpecDTO, isListOrRange bool, timeoutSec int) error {
 	if !IsValidTargetID(spec.TargetID) {
 		return fmt.Errorf("unknown target_id %q", spec.TargetID)
 	}
@@ -298,7 +301,7 @@ func validateTargetSpec(spec *TargetSpecDTO, isListOrRange bool) error {
 	case EngineGPU:
 		return validateGPUTargetSpec(spec)
 	case EngineColab:
-		return validateColabTargetSpec(spec, isListOrRange)
+		return validateColabTargetSpec(spec, isListOrRange, timeoutSec)
 	default:
 		return fmt.Errorf("unsupported target %q", spec.TargetID)
 	}
@@ -331,6 +334,37 @@ func validateCPUTargetSpec(spec *TargetSpecDTO) error {
 }
 
 func validateGPUTargetSpec(spec *TargetSpecDTO) error {
+	if err := validateGPUEngineAndCompact(spec); err != nil {
+		return err
+	}
+	if spec.CheckpointPolicy != "" {
+		if err := validateCheckpointPolicy(spec.CheckpointPolicy); err != nil {
+			return err
+		}
+		spec.CheckpointPolicy = strings.ToLower(strings.TrimSpace(spec.CheckpointPolicy))
+	}
+	if spec.LeafLimbs != "" && spec.LeafLimbs != "0" {
+		if _, err := ParseIndex(spec.LeafLimbs); err != nil {
+			return fmt.Errorf("invalid leaf_limbs: %w", err)
+		}
+	}
+	if spec.Threads < 0 || spec.Threads > 4096 {
+		return errors.New("threads must be in [0, 4096]")
+	}
+	if spec.Resume != "" {
+		if err := ValidateArtifactID(spec.Resume); err != nil {
+			return fmt.Errorf("invalid resume job id: %w", err)
+		}
+	}
+	if spec.ResumeCheckpointID != "" {
+		if err := ValidateArtifactID(spec.ResumeCheckpointID); err != nil {
+			return fmt.Errorf("invalid resume_checkpoint_id: %w", err)
+		}
+	}
+	return nil
+}
+
+func validateGPUEngineAndCompact(spec *TargetSpecDTO) error {
 	if spec.GPUEngine != "" {
 		switch strings.ToLower(strings.TrimSpace(spec.GPUEngine)) {
 		case "auto", "inproc", "cpu", "cuda":
@@ -347,37 +381,33 @@ func validateGPUTargetSpec(spec *TargetSpecDTO) error {
 			return fmt.Errorf("invalid compact mode %q", spec.Compact)
 		}
 	}
-	if spec.CheckpointPolicy != "" {
-		switch strings.ToLower(strings.TrimSpace(spec.CheckpointPolicy)) {
-		case "auto", "half", "quarter", "all", "off":
-			spec.CheckpointPolicy = strings.ToLower(strings.TrimSpace(spec.CheckpointPolicy))
-		default:
-			return fmt.Errorf("invalid checkpoint_policy %q", spec.CheckpointPolicy)
-		}
-	}
-	if spec.LeafLimbs != "" && spec.LeafLimbs != "0" {
-		if _, err := ParseIndex(spec.LeafLimbs); err != nil {
-			return fmt.Errorf("invalid leaf_limbs: %w", err)
-		}
-	}
-	if spec.Threads < 0 || spec.Threads > 4096 {
-		return errors.New("threads must be in [0, 4096]")
-	}
-	if spec.Resume != "" {
-		if err := ValidateArtifactID(spec.Resume); err != nil {
-			return fmt.Errorf("invalid resume job id: %w", err)
-		}
-	}
 	return nil
 }
 
-func validateColabTargetSpec(spec *TargetSpecDTO, isListOrRange bool) error {
+func validateColabTargetSpec(spec *TargetSpecDTO, isListOrRange bool, timeoutSec int) error {
 	if isListOrRange {
 		return errors.New("colab targets do not support list or range modes")
 	}
-	if !spec.ConfirmSpendCU {
+	provider := strings.ToLower(strings.TrimSpace(spec.Provider))
+	if provider == "" {
+		provider = ProviderColab
+	}
+	spec.Provider = provider
+	switch provider {
+	case ProviderSSH:
+		return validateSSHTargetSpec(spec, timeoutSec)
+	case ProviderColab:
+		return validateColabProviderSpec(spec)
+	default:
+		return fmt.Errorf("invalid provider %q (allowed: colab, ssh)", spec.Provider)
+	}
+}
+
+func validateColabProviderSpec(spec *TargetSpecDTO) error {
+	if !spec.ConfirmSpendCU && !spec.ConfirmSpend {
 		return errors.New("confirm_spend_cu=true is mandatory for Colab targets")
 	}
+	spec.ConfirmSpendCU = true
 	tier, err := ValidateGPUTier(spec.GPUTier)
 	if err != nil {
 		return err
@@ -399,6 +429,89 @@ func validateColabTargetSpec(spec *TargetSpecDTO, isListOrRange bool) error {
 	if err := validateBurnRate(tier, spec.BurnRate, spec.AllowUnmeasured); err != nil {
 		return err
 	}
+	return validateCommonRemoteTargetOptions(spec)
+}
+
+func validateSSHTargetSpec(spec *TargetSpecDTO, timeoutSec int) error {
+	if !spec.ConfirmSpend {
+		return errors.New("confirm_spend=true is mandatory for SSH targets")
+	}
+	if timeoutSec > MaxSSHTimeoutSec {
+		return fmt.Errorf("timeout_sec on ssh provider must be <= %d (12h)", MaxSSHTimeoutSec)
+	}
+	if err := validateSSHBudgetFields(spec); err != nil {
+		return err
+	}
+	if err := validateSSHConnectionFields(spec); err != nil {
+		return err
+	}
+	if spec.GPUTier != "" {
+		tier, err := ValidateGPUTier(spec.GPUTier)
+		if err != nil {
+			return err
+		}
+		spec.GPUTier = tier
+	}
+	if spec.CheckpointPolicy != "" {
+		if err := validateCheckpointPolicy(spec.CheckpointPolicy); err != nil {
+			return err
+		}
+		spec.CheckpointPolicy = strings.ToLower(strings.TrimSpace(spec.CheckpointPolicy))
+	}
+	return validateCommonRemoteTargetOptions(spec)
+}
+
+func validateSSHBudgetFields(spec *TargetSpecDTO) error {
+	if spec.HourlyRateUSD == nil {
+		return errors.New("hourly_rate_usd is required for SSH targets")
+	}
+	rate := *spec.HourlyRateUSD
+	if math.IsNaN(rate) || math.IsInf(rate, 0) || rate <= 0 {
+		return errors.New("hourly_rate_usd must be finite and > 0")
+	}
+	maxUSD := DefaultSSHMaxUSD
+	if spec.MaxUSD != nil {
+		maxUSD = *spec.MaxUSD
+	}
+	if math.IsNaN(maxUSD) || math.IsInf(maxUSD, 0) || maxUSD <= 0 || maxUSD > MaxSSHMaxUSD {
+		return fmt.Errorf("max_usd must be finite and in (0, %.2f]", MaxSSHMaxUSD)
+	}
+	spec.MaxUSD = &maxUSD
+	return nil
+}
+
+func validateSSHConnectionFields(spec *TargetSpecDTO) error {
+	if err := ValidateSSHHost(spec.SSHHost); err != nil {
+		return err
+	}
+	if err := ValidateSSHUser(spec.SSHUser); err != nil {
+		return err
+	}
+	if spec.SSHPort == 0 {
+		spec.SSHPort = DefaultSSHPort
+	}
+	if spec.SSHPort < 1 || spec.SSHPort > 65535 {
+		return fmt.Errorf("ssh_port %d must be in 1..65535", spec.SSHPort)
+	}
+	if err := ValidateSSHLocalPath("ssh_key", spec.SSHKey); err != nil {
+		return err
+	}
+	if strings.TrimSpace(spec.SSHKnownHosts) != "" {
+		if err := ValidateSSHLocalPath("ssh_known_hosts", spec.SSHKnownHosts); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(spec.RemoteWorkDir) == "" {
+		spec.RemoteWorkDir = DefaultRemoteWorkDir
+	}
+	if err := ValidateRemoteWorkDir(spec.RemoteWorkDir); err != nil {
+		return err
+	}
+	spec.RemoteWorkDir = strings.TrimRight(spec.RemoteWorkDir, "/")
+	return nil
+}
+
+func validateCommonRemoteTargetOptions(spec *TargetSpecDTO) error {
 	if spec.Session != "" {
 		if err := ValidateSessionName(spec.Session); err != nil {
 			return err
@@ -412,6 +525,99 @@ func validateColabTargetSpec(spec *TargetSpecDTO, isListOrRange bool) error {
 		spec.CPUAlgo = low
 	}
 	return nil
+}
+
+func validateCheckpointPolicy(raw string) error {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "auto", "half", "quarter", "all", "off":
+		return nil
+	default:
+		return fmt.Errorf("invalid checkpoint_policy %q", raw)
+	}
+}
+
+// ValidateSSHHost enforces SEC-P2-02 / SEC-P5-02 safe hostname or IP literal syntax.
+func ValidateSSHHost(host string) error {
+	if host == "" || strings.HasPrefix(host, "-") || hasControlOrSpace(host) {
+		return fmt.Errorf("invalid ssh_host %q", host)
+	}
+	if strings.ContainsRune(host, '%') {
+		return fmt.Errorf("zone identifier forbidden in ssh_host %q", host)
+	}
+	if net.ParseIP(host) != nil {
+		return nil
+	}
+	if !sshHostRe.MatchString(host) {
+		return fmt.Errorf("ssh_host %q must be a hostname or IP literal", host)
+	}
+	return nil
+}
+
+// ValidateSSHUser enforces POSIX SSH username syntax ^[a-z_][a-z0-9_-]{0,31}$.
+func ValidateSSHUser(user string) error {
+	if !sshUserRe.MatchString(user) {
+		return fmt.Errorf("invalid ssh_user %q (must match ^[a-z_][a-z0-9_-]{0,31}$)", user)
+	}
+	return nil
+}
+
+// ValidateSSHLocalPath checks that a local SSH key or known_hosts path is absolute and never starts with '-'.
+func ValidateSSHLocalPath(field, p string) error {
+	if p == "" || strings.HasPrefix(p, "-") || hasControlChar(p) || strings.TrimSpace(p) != p {
+		return fmt.Errorf("invalid %s path %q", field, p)
+	}
+	if !filepath.IsAbs(p) && !strings.HasPrefix(p, "/") {
+		return fmt.Errorf("%s %q must be an absolute path", field, p)
+	}
+	return nil
+}
+
+// ValidateRemoteWorkDir validates an absolute POSIX remote work directory for SSH VMs.
+func ValidateRemoteWorkDir(dir string) error {
+	if dir == "" || strings.HasPrefix(dir, "-") || !strings.HasPrefix(dir, "/") {
+		return fmt.Errorf("remote_work_dir %q must be an absolute POSIX path", dir)
+	}
+	if hasControlOrSpace(dir) || strings.ContainsAny(dir, ";|&$`'\"\\") {
+		return fmt.Errorf("remote_work_dir %q contains forbidden characters", dir)
+	}
+	for seg := range strings.SplitSeq(dir, "/") {
+		if seg == ".." {
+			return fmt.Errorf("remote_work_dir %q must not contain '..'", dir)
+		}
+	}
+	clean := strings.TrimRight(dir, "/")
+	if clean == "" {
+		return errors.New("remote_work_dir cannot be '/'")
+	}
+	low := strings.ToLower(clean)
+	switch low {
+	case "/tmp", "/home", "/root", "/etc", "/usr", "/var", "/dev", "/dev/shm":
+		return fmt.Errorf("remote_work_dir %q is not permitted", dir)
+	}
+	if low == "/content/drive" || strings.HasPrefix(low, "/content/drive/") ||
+		low == "/mnt/g" || strings.HasPrefix(low, "/mnt/g/") ||
+		strings.HasPrefix(low, "/home/") {
+		return fmt.Errorf("remote_work_dir %q points to a forbidden mount", dir)
+	}
+	return nil
+}
+
+func hasControlOrSpace(s string) bool {
+	for i := range len(s) {
+		if s[i] <= 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func hasControlChar(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 // ValidateColabSessionUpRequest validates POST /api/v1/colab/sessions/up inputs.

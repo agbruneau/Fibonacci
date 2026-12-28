@@ -94,7 +94,7 @@ func verifyFIBCStream(r io.Reader, absPath string, cmd *Command, start time.Time
 		return nil, fmt.Errorf("%w: %w", errVerifyIntegrity, err)
 	}
 
-	merkleRootHex, merkleVerified, err := finalizeFIBCMerkleChecks(absPath, cmd, mb)
+	merkleRootHex, merkleVerified, merkleProof, err := finalizeFIBCMerkleChecks(absPath, cmd, mb)
 	if err != nil {
 		return nil, err
 	}
@@ -111,23 +111,28 @@ func verifyFIBCStream(r io.Reader, absPath string, cmd *Command, start time.Time
 		ChallengePrimesCount: len(primes),
 		MerkleRootSHA256:     merkleRootHex,
 		MerkleVerified:       merkleVerified,
+		MerkleProof:          merkleProof,
 		VerifyMS:             durationToUint64MS(time.Since(start)),
 	}, nil
 }
 
-func finalizeFIBCMerkleChecks(absPath string, cmd *Command, mb *fibc.MerkleBuilder) (rootHex string, verified bool, err error) {
+func finalizeFIBCMerkleChecks(
+	absPath string,
+	cmd *Command,
+	mb *fibc.MerkleBuilder,
+) (rootHex string, verified bool, proofJSON *VerifyMerkleProofJSON, err error) {
 	if mb == nil {
-		return "", false, nil
+		return "", false, nil, nil
 	}
 	rootArr, _, sumErr := mb.Sum()
 	if sumErr != nil {
-		return "", false, fmt.Errorf("%w: %w", errVerifyIntegrity, sumErr)
+		return "", false, nil, fmt.Errorf("%w: %w", errVerifyIntegrity, sumErr)
 	}
 	rootHex = hex.EncodeToString(rootArr[:])
 	expectedRoot := rootArr
 	if cmd.ExpectedMerkleRoot != "" {
 		if subtle.ConstantTimeCompare([]byte(rootHex), []byte(cmd.ExpectedMerkleRoot)) != 1 {
-			return "", false, fmt.Errorf("%w: merkle_root_sha256 mismatch (got %s, want %s)",
+			return "", false, nil, fmt.Errorf("%w: merkle_root_sha256 mismatch (got %s, want %s)",
 				errVerifyIntegrity, rootHex, cmd.ExpectedMerkleRoot)
 		}
 		rawExp, _ := hex.DecodeString(cmd.ExpectedMerkleRoot)
@@ -135,52 +140,74 @@ func finalizeFIBCMerkleChecks(absPath string, cmd *Command, mb *fibc.MerkleBuild
 		verified = true
 	}
 	if cmd.VerifyMerkleChunkSet {
-		if pErr := verifyFIBCChunkInclusion(absPath, cmd.MerkleChunkBytes, cmd.VerifyMerkleChunk, expectedRoot); pErr != nil {
-			return "", false, pErr
+		var pErr error
+		proofJSON, pErr = verifyFIBCChunkInclusion(absPath, cmd.MerkleChunkBytes, cmd.VerifyMerkleChunk, expectedRoot)
+		if pErr != nil {
+			return "", false, nil, pErr
 		}
 		verified = true
 	}
-	return rootHex, verified, nil
+	return rootHex, verified, proofJSON, nil
 }
 
-func verifyFIBCChunkInclusion(absPath string, chunkBytes, chunkIdx uint64, expectedRoot [32]byte) error {
+func verifyFIBCChunkInclusion(absPath string, chunkBytes, chunkIdx uint64, expectedRoot [32]byte) (*VerifyMerkleProofJSON, error) {
 	rootDir, err := os.OpenRoot(filepath.Dir(absPath))
 	if err != nil {
-		return fmt.Errorf("%w: open dir for merkle proof: %w", errVerifyIntegrity, err)
+		return nil, fmt.Errorf("%w: open dir for merkle proof: %w", errVerifyIntegrity, err)
 	}
 	defer func() { _ = rootDir.Close() }()
 
 	pf, err := rootDir.Open(filepath.Base(absPath))
 	if err != nil {
-		return fmt.Errorf("%w: open file for merkle proof: %w", errVerifyIntegrity, err)
+		return nil, fmt.Errorf("%w: open file for merkle proof: %w", errVerifyIntegrity, err)
 	}
 	proof, _, pErr := fibc.BuildMerkleProofFromReader(pf, chunkBytes, chunkIdx)
 	_ = pf.Close()
 	if pErr != nil {
-		return fmt.Errorf("%w: build merkle proof: %w", errVerifyIntegrity, pErr)
+		return nil, fmt.Errorf("%w: build merkle proof: %w", errVerifyIntegrity, pErr)
 	}
 
 	cf, err := rootDir.Open(filepath.Base(absPath))
 	if err != nil {
-		return fmt.Errorf("%w: reopen file for chunk verification: %w", errVerifyIntegrity, err)
+		return nil, fmt.Errorf("%w: reopen file for chunk verification: %w", errVerifyIntegrity, err)
 	}
 	defer func() { _ = cf.Close() }()
 
 	offset := chunkIdx * chunkBytes
 	if offset > math.MaxInt64 || proof.ChunkLen > math.MaxInt {
-		return fmt.Errorf("%w: chunk offset or length overflow", errVerifyIntegrity)
+		return nil, fmt.Errorf("%w: chunk offset or length overflow", errVerifyIntegrity)
 	}
 	if _, sErr := cf.Seek(int64(offset), io.SeekStart); sErr != nil {
-		return fmt.Errorf("%w: seek chunk %d: %w", errVerifyIntegrity, chunkIdx, sErr)
+		return nil, fmt.Errorf("%w: seek chunk %d: %w", errVerifyIntegrity, chunkIdx, sErr)
 	}
 	chunkData := make([]byte, int(proof.ChunkLen))
 	if _, rErr := io.ReadFull(cf, chunkData); rErr != nil {
-		return fmt.Errorf("%w: read chunk %d: %w", errVerifyIntegrity, chunkIdx, rErr)
+		return nil, fmt.Errorf("%w: read chunk %d: %w", errVerifyIntegrity, chunkIdx, rErr)
 	}
 	if vErr := fibc.VerifyMerkleInclusion(chunkData, proof, expectedRoot); vErr != nil {
-		return fmt.Errorf("%w: %w", errVerifyIntegrity, vErr)
+		return nil, fmt.Errorf("%w: %w", errVerifyIntegrity, vErr)
 	}
-	return nil
+
+	siblings := make([]VerifyMerkleSiblingJSON, len(proof.Siblings))
+	for i := range proof.Siblings {
+		side := ""
+		if i < len(proof.SiblingSides) {
+			side = proof.SiblingSides[i]
+		}
+		siblings[i] = VerifyMerkleSiblingJSON{
+			Hash: hex.EncodeToString(proof.Siblings[i][:]),
+			Side: side,
+		}
+	}
+	return &VerifyMerkleProofJSON{
+		ChunkIndex:  proof.ChunkIndex,
+		TotalChunks: proof.TotalChunks,
+		ChunkBytes:  proof.ChunkBytes,
+		LeafSHA256:  hex.EncodeToString(proof.LeafHash[:]),
+		RootSHA256:  hex.EncodeToString(expectedRoot[:]),
+		Siblings:    siblings,
+		Verified:    true,
+	}, nil
 }
 
 func verifySingleFrameMath(s *fibc.FrameSummary, primes []uint64) error {

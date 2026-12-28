@@ -323,9 +323,15 @@ func TestInvariantCheckersRejectViolations(t *testing.T) {
 		t.Error("expected inline style JSX rejection")
 	}
 
-	// 9. ZeroCUAutomatedGates negative cases.
+	// 9. ZeroCUAutomatedGates negative cases (CU and USD).
 	if err := checkZeroCUGateScript("scripts/check.sh", []byte("fibcolab run 1M --yes-"+"spend-cu\n")); err == nil {
 		t.Error("expected --yes-spend-cu rejection in automated gate")
+	}
+	if err := checkZeroCUGateScript("scripts/check.sh", []byte("fibcolab run 1M --yes-"+"spend-usd\n")); err == nil {
+		t.Error("expected --yes-spend-usd rejection in automated gate")
+	}
+	if err := checkZeroCUGateScript("scripts/check.ps1", []byte("$env:FIBCOLAB_"+"LIVE_SSH='1'\n")); err == nil {
+		t.Error("expected fibcolab_live_ssh=1 rejection in automated gate")
 	}
 
 	// 10. MarkdownLinksValid negative cases.
@@ -941,7 +947,14 @@ func checkNoInlineStyleJSX(rel string, data []byte) error {
 
 func checkZeroCUGateScript(rel string, data []byte) error {
 	low := strings.ToLower(string(data))
-	for _, bad := range []string{"--yes-" + "spend-cu", "fibcolab_live_cu=1"} {
+	for _, bad := range []string{
+		"--yes-" + "spend-cu",
+		"fibcolab_live_cu=1",
+		"--yes-" + "spend-usd",
+		"fibcolab_live_ssh=1",
+		"fibcolab_live_ssh='1'",
+		`fibcolab_live_ssh="1"`,
+	} {
 		if strings.Contains(low, bad) {
 			return fmt.Errorf("ZeroCUAutomatedGates violation in %s: forbidden %q", rel, bad)
 		}

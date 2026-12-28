@@ -32,7 +32,8 @@ const (
 	TokenHeaderName = "X-Cockpit-Token"
 )
 
-// EngineRunner executes 0-CU diagnostics/planning/verification and opt-in Colab actions.
+// EngineRunner executes 0-CU diagnostics/planning/verification, confined checkpoint
+// inventory/cleanup, and opt-in Colab/SSH actions.
 type EngineRunner interface {
 	Doctor(ctx context.Context) domain.DoctorDTO
 	Plan(ctx context.Context, req domain.PlanRequestDTO) (domain.PlanResponseDTO, error)
@@ -42,6 +43,8 @@ type EngineRunner interface {
 	ColabStop(ctx context.Context, req domain.ColabStopRequestDTO) domain.ColabStopResponseDTO
 	VerifyArtifact(ctx context.Context, req domain.VerifyRequestDTO) domain.VerifyResponseDTO
 	CompareCerts(ctx context.Context, req domain.CompareCertsRequestDTO) domain.CompareCertsResponseDTO
+	ListCheckpoints(ctx context.Context) (domain.CheckpointListDTO, error)
+	DeleteCheckpoint(ctx context.Context, id string) error
 }
 
 // JobScheduler manages queued and active compute/build jobs.
@@ -156,12 +159,14 @@ func NewServer(cfg Config) (*Server, error) {
 	mux.HandleFunc("POST /api/v1/colab/sessions/url", s.handleColabSessionURL)
 	mux.HandleFunc("POST /api/v1/colab/stop", s.handleColabStop)
 
-	// Verification, artifacts, history, and SSE.
+	// Verification, artifacts, checkpoints, history, and SSE.
 	mux.HandleFunc("POST /api/v1/verify", s.handleVerify)
 	mux.HandleFunc("POST /api/v1/compare-certs", s.handleCompareCerts)
 	mux.HandleFunc("GET /api/v1/artifacts", s.handleListArtifacts)
 	mux.HandleFunc("POST /api/v1/artifacts/{scope}/{id}/ticket", s.handleIssueTicket)
 	mux.HandleFunc("GET /api/v1/artifacts/{scope}/{id}", s.handleDownloadArtifact)
+	mux.HandleFunc("GET /api/v1/checkpoints", s.handleListCheckpoints)
+	mux.HandleFunc("DELETE /api/v1/checkpoints/{id}", s.handleDeleteCheckpoint)
 	mux.HandleFunc("GET /api/v1/history", s.handleHistory)
 	mux.HandleFunc("GET /api/v1/events", s.handleEvents)
 

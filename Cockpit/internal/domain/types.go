@@ -239,11 +239,22 @@ type TargetSpecDTO struct {
 	CheckpointPolicy   string   `json:"checkpoint_policy,omitempty"`
 	KeepCheckpoints    bool     `json:"keep_checkpoints,omitempty"`
 	Resume             string   `json:"resume,omitempty"`
+	ResumeCheckpointID string   `json:"resume_checkpoint_id,omitempty"`
 	Threads            int      `json:"threads,omitempty"`
+	Provider           string   `json:"provider,omitempty"`
 	GPUTier            string   `json:"gpu_tier,omitempty"`
 	ConfirmSpendCU     bool     `json:"confirm_spend_cu,omitempty"`
+	ConfirmSpend       bool     `json:"confirm_spend,omitempty"`
 	MaxCU              *float64 `json:"max_cu,omitempty"`
 	BurnRate           *float64 `json:"burn_rate,omitempty"`
+	SSHHost            string   `json:"ssh_host,omitempty"`
+	SSHPort            int      `json:"ssh_port,omitempty"`
+	SSHUser            string   `json:"ssh_user,omitempty"`
+	SSHKey             string   `json:"ssh_key,omitempty"`
+	SSHKnownHosts      string   `json:"ssh_known_hosts,omitempty"`
+	RemoteWorkDir      string   `json:"remote_work_dir,omitempty"`
+	HourlyRateUSD      *float64 `json:"hourly_rate_usd,omitempty"`
+	MaxUSD             *float64 `json:"max_usd,omitempty"`
 	FallbackTier       bool     `json:"fallback_tier,omitempty"`
 	FallbackCPU        bool     `json:"fallback_cpu,omitempty"`
 	HighMem            bool     `json:"high_mem,omitempty"`
@@ -501,26 +512,61 @@ func copyUint64Ptr(p *uint64) *uint64 {
 	return &v
 }
 
+// MerkleSiblingDTO represents one sibling hash node along an RFC 6962 inclusion path.
+type MerkleSiblingDTO struct {
+	Hash string `json:"hash"`
+	Side string `json:"side"`
+}
+
+// MerkleProofDTO carries an RFC 6962 Merkle chunk inclusion proof with string-encoded uint64 fields.
+type MerkleProofDTO struct {
+	ChunkIndex  uint64             `json:"chunk_index,string"`
+	TotalChunks uint64             `json:"total_chunks,string"`
+	ChunkBytes  uint64             `json:"chunk_bytes,string"`
+	LeafSHA256  string             `json:"leaf_sha256"`
+	RootSHA256  string             `json:"root_sha256"`
+	Siblings    []MerkleSiblingDTO `json:"siblings"`
+	Verified    bool               `json:"verified"`
+}
+
+// CheckpointItemDTO describes one confined fibtitan-ckpt-v1 checkpoint directory.
+type CheckpointItemDTO struct {
+	ID            string `json:"id"`
+	N             uint64 `json:"n,string"`
+	M             uint64 `json:"m,string"`
+	Bitlen        uint64 `json:"bitlen,string"`
+	SizeBytes     uint64 `json:"size_bytes,string"`
+	CreatedAt     string `json:"created_at"`
+	Location      string `json:"location"`
+	SignedEd25519 bool   `json:"signed_ed25519"`
+}
+
+// CheckpointListDTO is returned by GET /api/v1/checkpoints.
+type CheckpointListDTO struct {
+	Checkpoints []CheckpointItemDTO `json:"checkpoints"`
+}
+
 // VerifyResponseDTO is returned by POST /api/v1/verify.
 type VerifyResponseDTO struct {
-	OK               bool          `json:"ok"`
-	Verifier         string        `json:"verifier"`
-	Scope            string        `json:"scope"`
-	ID               string        `json:"id"`
-	Status           string        `json:"status"`
-	N                *uint64       `json:"n,string,omitempty"`
-	Bitlen           *uint64       `json:"bitlen,string,omitempty"`
-	Limbs            *uint64       `json:"limbs,string,omitempty"`
-	Sci              string        `json:"sci,omitempty"`
-	FIBCSHA256       string        `json:"fibc_sha256,omitempty"`
-	BoundarySHA256   string        `json:"boundary_sha256,omitempty"`
-	MerkleRootSHA256 string        `json:"merkle_root_sha256,omitempty"`
-	MerkleVerified   *bool         `json:"merkle_verified,omitempty"`
-	Ed25519Verified  *bool         `json:"ed25519_verified,omitempty"`
-	ElapsedMS        uint64        `json:"elapsed_ms,string"`
-	Details          *TitanCertDTO `json:"details,omitempty"`
-	ErrorCode        string        `json:"error_code"`
-	Error            string        `json:"error,omitempty"`
+	OK               bool            `json:"ok"`
+	Verifier         string          `json:"verifier"`
+	Scope            string          `json:"scope"`
+	ID               string          `json:"id"`
+	Status           string          `json:"status"`
+	N                *uint64         `json:"n,string,omitempty"`
+	Bitlen           *uint64         `json:"bitlen,string,omitempty"`
+	Limbs            *uint64         `json:"limbs,string,omitempty"`
+	Sci              string          `json:"sci,omitempty"`
+	FIBCSHA256       string          `json:"fibc_sha256,omitempty"`
+	BoundarySHA256   string          `json:"boundary_sha256,omitempty"`
+	MerkleRootSHA256 string          `json:"merkle_root_sha256,omitempty"`
+	MerkleVerified   *bool           `json:"merkle_verified,omitempty"`
+	Ed25519Verified  *bool           `json:"ed25519_verified,omitempty"`
+	ElapsedMS        uint64          `json:"elapsed_ms,string"`
+	Details          *TitanCertDTO   `json:"details,omitempty"`
+	MerkleProof      *MerkleProofDTO `json:"merkle_proof,omitempty"`
+	ErrorCode        string          `json:"error_code"`
+	Error            string          `json:"error,omitempty"`
 }
 
 // CompareCertsRequestDTO is the request payload for POST /api/v1/compare-certs.

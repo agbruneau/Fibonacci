@@ -36,36 +36,38 @@ type LocalExecFunc func(ctx context.Context, bin string, args []string) (stdout,
 
 // Config configures an Orchestrator instance.
 type Config struct {
-	Client        colabcli.Client
-	LeaseStore    *colabcli.LeaseStore
-	RepoPaths     bundle.RepoPaths
-	Provider      string
-	RemoteWorkDir string
-	SSHHost       string
-	AuthMode      string
-	ConfigPath    string
-	LocalRunner   LocalExecFunc
-	BuildLinuxFn  func(context.Context, bundle.RepoPaths, bundle.BuildLinuxOptions) (*bundle.LinuxArtifacts, error)
-	BuildHostFn   func(context.Context, bundle.RepoPaths, bundle.BuildHostOptions) (*bundle.HostArtifacts, error)
-	Stderr        io.Writer
-	Quiet         bool
+	Client         colabcli.Client
+	LeaseStore     *colabcli.LeaseStore
+	RepoPaths      bundle.RepoPaths
+	Provider       string
+	RemoteWorkDir  string
+	SSHHost        string
+	AuthMode       string
+	ConfigPath     string
+	LocalRunner    LocalExecFunc
+	BuildLinuxFn   func(context.Context, bundle.RepoPaths, bundle.BuildLinuxOptions) (*bundle.LinuxArtifacts, error)
+	BuildHostFn    func(context.Context, bundle.RepoPaths, bundle.BuildHostOptions) (*bundle.HostArtifacts, error)
+	Stderr         io.Writer
+	Quiet          bool
+	ProgressStderr bool
 }
 
 // Orchestrator executes FibColab workflows using an injectable colabcli.Client.
 type Orchestrator struct {
-	Client        colabcli.Client
-	LeaseStore    *colabcli.LeaseStore
-	RepoPaths     bundle.RepoPaths
-	Provider      string
-	RemoteWorkDir string
-	SSHHost       string
-	AuthMode      string
-	ConfigPath    string
-	LocalRunner   LocalExecFunc
-	BuildLinuxFn  func(context.Context, bundle.RepoPaths, bundle.BuildLinuxOptions) (*bundle.LinuxArtifacts, error)
-	BuildHostFn   func(context.Context, bundle.RepoPaths, bundle.BuildHostOptions) (*bundle.HostArtifacts, error)
-	Stderr        io.Writer
-	Quiet         bool
+	Client         colabcli.Client
+	LeaseStore     *colabcli.LeaseStore
+	RepoPaths      bundle.RepoPaths
+	Provider       string
+	RemoteWorkDir  string
+	SSHHost        string
+	AuthMode       string
+	ConfigPath     string
+	LocalRunner    LocalExecFunc
+	BuildLinuxFn   func(context.Context, bundle.RepoPaths, bundle.BuildLinuxOptions) (*bundle.LinuxArtifacts, error)
+	BuildHostFn    func(context.Context, bundle.RepoPaths, bundle.BuildHostOptions) (*bundle.HostArtifacts, error)
+	Stderr         io.Writer
+	Quiet          bool
+	ProgressStderr bool
 }
 
 // DefaultConfig configures NewDefault for production CLI execution.
@@ -84,6 +86,7 @@ type DefaultConfig struct {
 	RepoStartDir   string
 	Stderr         io.Writer
 	Quiet          bool
+	ProgressStderr bool
 }
 
 // NewDefault wires a real WSLClient (provider=colab) or hardened SSHClient
@@ -115,14 +118,15 @@ func NewDefault(ctx context.Context, cfg DefaultConfig) (*Orchestrator, error) {
 			return nil, WithExitCode(ExitCodeOf(sErr), sErr)
 		}
 		return New(Config{
-			Client:        sshClient,
-			LeaseStore:    leaseStore,
-			RepoPaths:     paths,
-			Provider:      ProviderSSH,
-			RemoteWorkDir: sshClient.RemoteWorkDir(),
-			SSHHost:       sshClient.Host(),
-			Stderr:        cfg.Stderr,
-			Quiet:         cfg.Quiet,
+			Client:         sshClient,
+			LeaseStore:     leaseStore,
+			RepoPaths:      paths,
+			Provider:       ProviderSSH,
+			RemoteWorkDir:  sshClient.RemoteWorkDir(),
+			SSHHost:        sshClient.Host(),
+			Stderr:         cfg.Stderr,
+			Quiet:          cfg.Quiet,
+			ProgressStderr: cfg.ProgressStderr,
 		}), nil
 	}
 
@@ -142,14 +146,15 @@ func NewDefault(ctx context.Context, cfg DefaultConfig) (*Orchestrator, error) {
 		return nil, WithExitCode(ExitRuntimeIO, err)
 	}
 	return New(Config{
-		Client:     client,
-		LeaseStore: leaseStore,
-		RepoPaths:  paths,
-		Provider:   ProviderColab,
-		AuthMode:   authMode,
-		ConfigPath: configPath,
-		Stderr:     cfg.Stderr,
-		Quiet:      cfg.Quiet,
+		Client:         client,
+		LeaseStore:     leaseStore,
+		RepoPaths:      paths,
+		Provider:       ProviderColab,
+		AuthMode:       authMode,
+		ConfigPath:     configPath,
+		Stderr:         cfg.Stderr,
+		Quiet:          cfg.Quiet,
+		ProgressStderr: cfg.ProgressStderr,
 	}), nil
 }
 
@@ -184,19 +189,20 @@ func New(cfg Config) *Orchestrator {
 		stderr = io.Discard
 	}
 	return &Orchestrator{
-		Client:        cfg.Client,
-		LeaseStore:    cfg.LeaseStore,
-		RepoPaths:     cfg.RepoPaths,
-		Provider:      provider,
-		RemoteWorkDir: workDir,
-		SSHHost:       strings.TrimSpace(cfg.SSHHost),
-		AuthMode:      authMode,
-		ConfigPath:    cfg.ConfigPath,
-		LocalRunner:   localRunner,
-		BuildLinuxFn:  buildLinux,
-		BuildHostFn:   buildHost,
-		Stderr:        stderr,
-		Quiet:         cfg.Quiet,
+		Client:         cfg.Client,
+		LeaseStore:     cfg.LeaseStore,
+		RepoPaths:      cfg.RepoPaths,
+		Provider:       provider,
+		RemoteWorkDir:  workDir,
+		SSHHost:        strings.TrimSpace(cfg.SSHHost),
+		AuthMode:       authMode,
+		ConfigPath:     cfg.ConfigPath,
+		LocalRunner:    localRunner,
+		BuildLinuxFn:   buildLinux,
+		BuildHostFn:    buildHost,
+		Stderr:         stderr,
+		Quiet:          cfg.Quiet,
+		ProgressStderr: cfg.ProgressStderr,
 	}
 }
 
@@ -276,6 +282,31 @@ func (o *Orchestrator) logf(format string, args ...any) {
 	_, _ = fmt.Fprintf(o.Stderr, format, args...)
 }
 
+func (o *Orchestrator) progressEnabled() bool {
+	return o.Stderr != nil && (!o.Quiet || o.ProgressStderr)
+}
+
+func (o *Orchestrator) emitProgress(phase string, step, total uint64, start time.Time) {
+	if !o.progressEnabled() {
+		return
+	}
+	elapsedMS := uint64(max(int64(0), time.Since(start).Milliseconds()))
+	_, _ = fmt.Fprintf(o.Stderr, "[worker] phase=%s step=%d/%d elapsed=%dms\n", phase, step, total, elapsedMS)
+}
+
+func (o *Orchestrator) relayRemoteWorkerLines(remoteStderr string) {
+	if !o.progressEnabled() || remoteStderr == "" {
+		return
+	}
+	norm := strings.ReplaceAll(remoteStderr, "\r\n", "\n")
+	for line := range strings.SplitSeq(norm, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "[worker] ") {
+			_, _ = fmt.Fprintf(o.Stderr, "%s\n", trimmed)
+		}
+	}
+}
+
 func (o *Orchestrator) warnOrphanSessions(ctx context.Context, excludeSession string) {
 	if o.Client == nil || o.LeaseStore == nil {
 		return
@@ -297,9 +328,15 @@ func (o *Orchestrator) execRemote(ctx context.Context, session string, argv []st
 	if transport != "exec" {
 		res, err := o.Client.RunSSH(ctx, session, argv)
 		if err == nil {
+			if res != nil {
+				o.relayRemoteWorkerLines(res.Stderr)
+			}
 			return res, "ssh", nil
 		}
 		if !errors.Is(err, colabcli.ErrSSHUnavailable) && !errors.Is(err, colabcli.ErrRateLimited) {
+			if res != nil {
+				o.relayRemoteWorkerLines(res.Stderr)
+			}
 			return res, "ssh", err
 		}
 		o.logf("info: SSH unavailable/rate-limited (%v); falling back to colab exec agent\n", err)
@@ -316,6 +353,7 @@ func (o *Orchestrator) execRemote(ctx context.Context, session string, argv []st
 	if stderr == "" && resp.Error != "" {
 		stderr = resp.Error
 	}
+	o.relayRemoteWorkerLines(stderr)
 	return &colabcli.ExecResult{
 		ExitCode: resp.RC,
 		Stdout:   resp.Stdout,

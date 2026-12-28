@@ -65,19 +65,20 @@ func main() {
 		}
 		profile := argAfter(args, "--gpu-profile", "L4")
 		mode := argAfter(args, "--mode", "gpu")
+		provider := argAfter(args, "--provider", "colab")
 		tier := "L4"
 		measured := true
-		burn := 4.82
+		burn := 3.09
 		maxCU := 1.25
 		timeout := "600"
 		regime := "R2"
 		switch strings.ToUpper(profile) {
 		case "L4":
-			tier, measured, burn, maxCU, timeout = "L4", true, 4.82, 1.25, "600"
+			tier, measured, burn, maxCU, timeout = "L4", true, 3.09, 1.25, "600"
 		case "A100-40":
-			tier, measured, burn, maxCU, timeout = "A100", true, 11.77, 2.10, "420"
+			tier, measured, burn, maxCU, timeout = "A100", true, 13.10, 2.10, "420"
 		case "A100-80":
-			tier, measured, burn, maxCU, timeout = "A100", true, 15.00, 2.60, "360"
+			tier, measured, burn, maxCU, timeout = "A100", true, 13.10, 2.60, "360"
 		case "T4":
 			tier, measured, burn, maxCU, timeout = "T4", false, 1.96, 1.80, "1800"
 		case "H100-80":
@@ -89,6 +90,7 @@ func main() {
 		}
 		emit(map[string]any{
 			"n":                   nStr,
+			"provider":            provider,
 			"mode":                mode,
 			"gpu_profile":         profile,
 			"gpu_tier":            tier,
@@ -140,11 +142,36 @@ func main() {
 			os.Exit(2)
 		}
 	default:
-		fmt.Fprintf(os.Stderr, "0 CU E2E stub refuses paid command %q\\n", args[0])
+		fmt.Fprintf(os.Stderr, "0 CU / 0 USD E2E stub refuses paid command %q\\n", args[0])
 		os.Exit(2)
 	}
 }
 `;
+
+function seedSampleCheckpoint(dataDir: string): void {
+  const ckptDir = path.join(dataDir, 'checkpoints', 'ckpt_e2e_seed');
+  fs.mkdirSync(ckptDir, { recursive: true });
+  const manifest = {
+    checkpoint_version: 'fibtitan-ckpt-v1',
+    target_n: 1000000,
+    step_m: 500000,
+    bit_index: 1,
+    state_repr: 'fibc-v1',
+    state_a_sha256: 'a'.repeat(64),
+    state_b_sha256: 'b'.repeat(64),
+    parent_cassini_ok: true,
+    state_a_mod_m1: 12345,
+    state_a_mod_m2: 67890,
+    state_b_mod_m1: 23456,
+    state_b_mod_m2: 78901,
+    manifest_sha256: 'c'.repeat(64),
+    ed25519_pubkey: 'd'.repeat(64),
+    ed25519_sig: 'e'.repeat(128),
+  };
+  fs.writeFileSync(path.join(ckptDir, 'checkpoint.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+  fs.writeFileSync(path.join(ckptDir, 'state_a.fibc'), Buffer.alloc(64, 1));
+  fs.writeFileSync(path.join(ckptDir, 'state_b.fibc'), Buffer.alloc(64, 2));
+}
 
 function runChecked(cmd: string, args: string[], cwd: string, extraEnv?: NodeJS.ProcessEnv): void {
   const res = spawnSync(cmd, args, {
@@ -334,6 +361,7 @@ export async function startCockpitHarness(): Promise<CockpitHarness> {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fibcockpit-e2e-'));
   const dataDir = path.join(tmpRoot, 'data');
   fs.mkdirSync(dataDir, { recursive: true });
+  seedSampleCheckpoint(dataDir);
 
   let child: ChildProcess | null = null;
   try {

@@ -13,9 +13,11 @@ import (
 )
 
 const (
-	defaultSSEHeartbeat = 15 * time.Second
-	sseHistoryLimit     = 256
-	sseSubBuffer        = 64
+	defaultSSEHeartbeat     = 15 * time.Second
+	defaultProgressThrottle = 200 * time.Millisecond
+	sseHistoryLimit         = 256
+	sseSubBuffer            = 64
+	sseProgressKeyCap       = 512
 )
 
 type sseEvent struct {
@@ -24,24 +26,37 @@ type sseEvent struct {
 	Data  []byte
 }
 
+type progressThrottleState struct {
+	lastSent  time.Time
+	lastPhase string
+}
+
 // SSEHub fans out job, progress, log, and Colab status updates to fetch()-streaming
-// SSE clients with Last-Event-ID replay and periodic heartbeats.
+// SSE clients with Last-Event-ID replay, >= 200 ms per-target progress throttling,
+// immediate shutdown closing, and periodic heartbeats.
 type SSEHub struct {
 	mu                sync.Mutex
 	nextID            uint64
 	history           []sseEvent
 	subs              map[uint64]chan sseEvent
 	nextSubID         uint64
+	closed            bool
 	cachedColab       *domain.ColabStatusDTO
 	heartbeatInterval time.Duration
+	progressThrottle  time.Duration
+	lastProgress      map[string]progressThrottleState
+	nowFn             func() time.Time
 }
 
-// NewSSEHub constructs an SSEHub with the default 15-second heartbeat interval.
+// NewSSEHub constructs an SSEHub with the default 15-second heartbeat and 200 ms progress throttle.
 func NewSSEHub() *SSEHub {
 	return &SSEHub{
 		history:           make([]sseEvent, 0, sseHistoryLimit),
 		subs:              make(map[uint64]chan sseEvent),
 		heartbeatInterval: defaultSSEHeartbeat,
+		progressThrottle:  defaultProgressThrottle,
+		lastProgress:      make(map[string]progressThrottleState),
+		nowFn:             time.Now,
 	}
 }
 
@@ -55,14 +70,78 @@ func (h *SSEHub) SetHeartbeatInterval(d time.Duration) {
 	h.mu.Unlock()
 }
 
+// SetProgressThrottle overrides the per-target progress throttling window (useful in tests).
+func (h *SSEHub) SetProgressThrottle(d time.Duration) {
+	if d < 0 {
+		return
+	}
+	h.mu.Lock()
+	h.progressThrottle = d
+	h.mu.Unlock()
+}
+
+// SetClock overrides the wall clock used for progress throttling (useful in tests).
+func (h *SSEHub) SetClock(fn func() time.Time) {
+	if fn == nil {
+		return
+	}
+	h.mu.Lock()
+	h.nowFn = fn
+	h.mu.Unlock()
+}
+
+// Close terminates all active SSE subscriber streams immediately (< 50 ms) so
+// http.Server.Shutdown does not block waiting for heartbeats during CTRL_CLOSE_EVENT.
+func (h *SSEHub) Close() {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return
+	}
+	h.closed = true
+	for subID, ch := range h.subs {
+		delete(h.subs, subID)
+		close(ch)
+	}
+	h.mu.Unlock()
+}
+
 // PublishJob emits a "job.updated" event.
 func (h *SSEHub) PublishJob(job domain.JobDTO) {
 	h.publish("job.updated", job)
 }
 
-// PublishProgress emits a "target.progress" event.
+// PublishProgress emits a "target.progress" event throttled to >= 200 ms (<= 5 Hz)
+// per (job_id, target_id), while immediately forwarding phase transitions and
+// terminal events (step >= total).
 func (h *SSEHub) PublishProgress(p domain.TargetProgressDTO) {
+	if !h.allowProgressPublish(p) {
+		return
+	}
 	h.publish("target.progress", p)
+}
+
+func (h *SSEHub) allowProgressPublish(p domain.TargetProgressDTO) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return false
+	}
+	now := h.nowFn()
+	key := p.JobID + "|" + p.TargetID
+	isTerminal := p.Total > 0 && p.Step >= p.Total
+	prev, exists := h.lastProgress[key]
+	if exists && !isTerminal && prev.lastPhase == p.Phase && h.progressThrottle > 0 && now.Sub(prev.lastSent) < h.progressThrottle {
+		return false
+	}
+	if len(h.lastProgress) >= sseProgressKeyCap && !exists {
+		clear(h.lastProgress)
+	}
+	h.lastProgress[key] = progressThrottleState{
+		lastSent:  now,
+		lastPhase: p.Phase,
+	}
+	return true
 }
 
 // PublishLog emits a "target.log" event.
@@ -85,6 +164,10 @@ func (h *SSEHub) publish(eventName string, payload any) {
 		return
 	}
 	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return
+	}
 	h.nextID++
 	ev := sseEvent{
 		ID:    h.nextID,
@@ -113,7 +196,6 @@ func (h *SSEHub) subscribe(lastEventID uint64) (subID uint64, ch chan sseEvent, 
 	h.nextSubID++
 	subID = h.nextSubID
 	ch = make(chan sseEvent, sseSubBuffer)
-	h.subs[subID] = ch
 	headID = h.nextID
 	if h.cachedColab != nil {
 		cp := *h.cachedColab
@@ -126,6 +208,11 @@ func (h *SSEHub) subscribe(lastEventID uint64) (subID uint64, ch chan sseEvent, 
 			}
 		}
 	}
+	if h.closed {
+		close(ch)
+		return subID, ch, replay, headID, colab
+	}
+	h.subs[subID] = ch
 	return subID, ch, replay, headID, colab
 }
 

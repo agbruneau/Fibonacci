@@ -3,6 +3,7 @@ import { CockpitApiClient } from '../api/client';
 import type {
   ArtifactTicketDTO,
   ArtifactsListDTO,
+  CheckpointListDTO,
   ColabSessionUpResponse,
   ColabSessionUrlResponse,
   ColabStatusDTO,
@@ -300,6 +301,31 @@ export const mockArtifacts: ArtifactsListDTO = {
   ],
 };
 
+export const mockCheckpoints: CheckpointListDTO = {
+  checkpoints: [
+    {
+      id: 'job_20261228_ckpt_wsl',
+      n: '1000000000000',
+      m: '500000000000',
+      bitlen: '694241913630',
+      size_bytes: '4194304',
+      created_at: '2026-12-28T12:00:00Z',
+      location: 'wsl2',
+      signed_ed25519: true,
+    },
+    {
+      id: 'job_20261228_ckpt_win',
+      n: '1000000',
+      m: '500000',
+      bitlen: '694242',
+      size_bytes: '65536',
+      created_at: '2026-12-28T11:30:00Z',
+      location: 'windows',
+      signed_ed25519: false,
+    },
+  ],
+};
+
 export const mockVerifyResponse: VerifyResponseDTO = {
   ok: true,
   verifier: 'fibtitan',
@@ -317,6 +343,18 @@ export const mockVerifyResponse: VerifyResponseDTO = {
   ed25519_verified: true,
   elapsed_ms: '88',
   details: mockCert,
+  merkle_proof: {
+    chunk_index: '0',
+    total_chunks: '4',
+    chunk_bytes: '16777216',
+    leaf_sha256: '1'.repeat(64),
+    root_sha256: 'c'.repeat(64),
+    siblings: [
+      { hash: '2'.repeat(64), side: 'right' },
+      { hash: '3'.repeat(64), side: 'left' },
+    ],
+    verified: true,
+  },
   error_code: 'OK',
 };
 
@@ -383,6 +421,8 @@ export function createMockApiClient(
   vi.spyOn(client, 'colabSessionUrl').mockResolvedValue(mockColabUrl);
   vi.spyOn(client, 'colabStop').mockResolvedValue(mockColabStop);
   vi.spyOn(client, 'listArtifacts').mockResolvedValue(mockArtifacts);
+  vi.spyOn(client, 'listCheckpoints').mockResolvedValue(mockCheckpoints);
+  vi.spyOn(client, 'deleteCheckpoint').mockResolvedValue(undefined);
   vi.spyOn(client, 'verifyArtifact').mockResolvedValue(mockVerifyResponse);
   vi.spyOn(client, 'compareCerts').mockResolvedValue(mockCompareResponse);
   vi.spyOn(client, 'createArtifactTicket').mockResolvedValue(mockTicket);

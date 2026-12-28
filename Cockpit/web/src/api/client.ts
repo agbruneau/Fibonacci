@@ -3,6 +3,7 @@ import type {
   ArtifactTicketDTO,
   ArtifactsListDTO,
   BuildTarget,
+  CheckpointListDTO,
   ColabSessionUpRequest,
   ColabSessionUpResponse,
   ColabSessionUrlRequest,
@@ -79,7 +80,7 @@ export class CockpitApiClient {
   }
 
   private async requestJson<T>(
-    method: 'GET' | 'POST',
+    method: 'GET' | 'POST' | 'DELETE',
     path: string,
     body?: unknown,
     requiresToken = true,
@@ -192,6 +193,17 @@ export class CockpitApiClient {
 
   listArtifacts(): Promise<ArtifactsListDTO> {
     return this.requestJson<ArtifactsListDTO>('GET', '/api/v1/artifacts');
+  }
+
+  listCheckpoints(): Promise<CheckpointListDTO> {
+    return this.requestJson<CheckpointListDTO>('GET', '/api/v1/checkpoints');
+  }
+
+  async deleteCheckpoint(id: string): Promise<void> {
+    await this.requestJson<Record<string, never>>(
+      'DELETE',
+      `/api/v1/checkpoints/${encodeURIComponent(id)}`,
+    );
   }
 
   createArtifactTicket(scope: ArtifactScope, id: string): Promise<ArtifactTicketDTO> {

@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/agbruneau/Fib/CPU/internal/apperrors"
 	"github.com/agbruneau/Fib/CPU/internal/cli"
@@ -67,6 +68,7 @@ func (a *Application) finalizeCryptoAndSave(
 		return code
 	}
 
+	certStart := time.Now()
 	cert, err := cli.BuildTitanCertificate(cli.CertBuildConfig{
 		N:                a.Config.N,
 		Result:           best.Result,
@@ -82,6 +84,9 @@ func (a *Application) finalizeCryptoAndSave(
 	if err != nil {
 		fmt.Fprintf(a.ErrWriter, "Certification failed: %v\n", err)
 		return apperrors.ExitErrorMismatch
+	}
+	if a.Config.ProgressStderr && a.Config.N >= cli.MinStderrProgressIndex {
+		cli.WriteStderrWorkerProgress(a.ErrWriter, "cert", 1, 1, time.Since(certStart))
 	}
 
 	a.printSavedCryptoStatus(outputCfg, rawStdout, cert.FIBCSHA256, out)

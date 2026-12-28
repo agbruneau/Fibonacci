@@ -485,7 +485,38 @@ func TestCLIRunSSHAndCampaignFormatting(t *testing.T) {
 	}
 	out.Reset()
 	printHelp(&out)
-	if !strings.Contains(out.String(), "fibcolab campaign") || !strings.Contains(out.String(), "--yes-spend-usd") {
-		t.Errorf("help text missing campaign or --yes-spend-usd: %s", out.String())
+	if !strings.Contains(out.String(), "fibcolab campaign") || !strings.Contains(out.String(), "--yes-spend-usd") || !strings.Contains(out.String(), "--progress-stderr") {
+		t.Errorf("help text missing campaign, --yes-spend-usd, or --progress-stderr: %s", out.String())
+	}
+}
+
+func TestCLIProgressStderrFlagParsing(t *testing.T) {
+	t.Parallel()
+
+	cmd, err := ParseArgs([]string{"run", "1M", "--gpu", "L4", "--yes-spend-cu", "--progress-stderr", "--json"})
+	if err != nil || !cmd.ProgressStderr || !cmd.JSON || cmd.Quiet {
+		t.Fatalf("ParseArgs --progress-stderr = (%+v, %v)", cmd, err)
+	}
+	cmdQuietProg, err := ParseArgs([]string{"cross-verify", "1M", "--gpu", "L4", "--yes-spend-cu", "-q", "--progress-stderr=true", "--json"})
+	if err != nil || !cmdQuietProg.Quiet || !cmdQuietProg.ProgressStderr {
+		t.Fatalf("ParseArgs -q --progress-stderr=true = (%+v, %v)", cmdQuietProg, err)
+	}
+	cmdOff, err := ParseArgs([]string{"run", "1M", "--gpu", "L4", "--yes-spend-cu", "--progress-stderr=false"})
+	if err != nil || cmdOff.ProgressStderr {
+		t.Fatalf("ParseArgs --progress-stderr=false = (%+v, %v)", cmdOff, err)
+	}
+	if _, bErr := ParseArgs([]string{"run", "1M", "--gpu", "L4", "--progress-stderr=maybe"}); !errors.Is(bErr, ErrUsage) {
+		t.Errorf("ParseArgs --progress-stderr=maybe err = %v, want ErrUsage", bErr)
+	}
+
+	// Verify --progress-stderr with --json never pollutes stdout JSON on offline plan.
+	var out, errBuf bytes.Buffer
+	rc := Run(t.Context(), []string{"plan", "1M", "--progress-stderr", "--json"}, &out, &errBuf)
+	if rc != ExitOK {
+		t.Fatalf("Run(plan 1M --progress-stderr --json) rc=%d err=%s", rc, errBuf.String())
+	}
+	var planRep report.PlanReport
+	if uErr := json.Unmarshal(out.Bytes(), &planRep); uErr != nil || !planRep.Feasible {
+		t.Fatalf("plan JSON polluted or invalid: err=%v out=%q", uErr, out.String())
 	}
 }

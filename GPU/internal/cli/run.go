@@ -98,28 +98,50 @@ type ListJSONReport struct {
 	CertPath      string           `json:"cert_path,omitempty"`
 }
 
+// VerifyMerkleSiblingJSON describes one sibling hash and side ("left"|"right")
+// along an RFC 6962 inclusion proof branch.
+type VerifyMerkleSiblingJSON struct {
+	Hash string `json:"hash"`
+	Side string `json:"side"`
+}
+
+// VerifyMerkleProofJSON is the structured RFC 6962 inclusion proof emitted by
+// `fibtitan verify --verify-merkle-chunk <idx> --json`.
+type VerifyMerkleProofJSON struct {
+	ChunkIndex  uint64                    `json:"chunk_index"`
+	TotalChunks uint64                    `json:"total_chunks"`
+	ChunkBytes  uint64                    `json:"chunk_bytes"`
+	LeafSHA256  string                    `json:"leaf_sha256"`
+	RootSHA256  string                    `json:"root_sha256"`
+	Siblings    []VerifyMerkleSiblingJSON `json:"siblings"`
+	Verified    bool                      `json:"verified"`
+}
+
 // VerifyJSONReport is the structured JSON output emitted by `fibtitan verify --json`.
 // ParentCassiniOK and StepModOK are intentionally omitted on .fibc targets (E-01).
 type VerifyJSONReport struct {
-	Status               string `json:"status"`
-	TargetKind           string `json:"target_kind"`
-	Verified             bool   `json:"verified"`
-	Items                int    `json:"items"`
-	N                    uint64 `json:"n"`
-	Bitlen               uint64 `json:"bitlen"`
-	Limbs                uint64 `json:"limbs"`
-	FIBCSHA256           string `json:"fibc_sha256"`
-	Sci                  string `json:"sci"`
-	CertVersion          string `json:"cert_version,omitempty"`
-	ChallengePrimesCount int    `json:"challenge_primes_count"`
-	ParentCassiniOK      *bool  `json:"parent_cassini_ok,omitempty"`
-	StepModOK            *bool  `json:"step_mod_ok,omitempty"`
-	MerkleRootSHA256     string `json:"merkle_root_sha256,omitempty"`
-	MerkleVerified       bool   `json:"merkle_verified"`
-	Ed25519Verified      bool   `json:"ed25519_verified"`
-	VerifyMS             uint64 `json:"verify_ms"`
-	Notice               string `json:"notice,omitempty"`
+	Status               string                 `json:"status"`
+	TargetKind           string                 `json:"target_kind"`
+	Verified             bool                   `json:"verified"`
+	Items                int                    `json:"items"`
+	N                    uint64                 `json:"n"`
+	Bitlen               uint64                 `json:"bitlen"`
+	Limbs                uint64                 `json:"limbs"`
+	FIBCSHA256           string                 `json:"fibc_sha256"`
+	Sci                  string                 `json:"sci"`
+	CertVersion          string                 `json:"cert_version,omitempty"`
+	ChallengePrimesCount int                    `json:"challenge_primes_count"`
+	ParentCassiniOK      *bool                  `json:"parent_cassini_ok,omitempty"`
+	StepModOK            *bool                  `json:"step_mod_ok,omitempty"`
+	MerkleRootSHA256     string                 `json:"merkle_root_sha256,omitempty"`
+	MerkleVerified       bool                   `json:"merkle_verified"`
+	MerkleProof          *VerifyMerkleProofJSON `json:"merkle_proof,omitempty"`
+	Ed25519Verified      bool                   `json:"ed25519_verified"`
+	VerifyMS             uint64                 `json:"verify_ms"`
+	Notice               string                 `json:"notice,omitempty"`
 }
+
+const minInprocProgressIndex uint64 = 1_000_000
 
 type runner struct {
 	probeFn         func(ctx context.Context, spillDir, workerDir string) (*sysinfo.HostInfo, error)
@@ -306,7 +328,7 @@ func (r *runner) runCalc(ctx context.Context, cmd *Command, stdout, stderr io.Wr
 
 func (r *runner) executeCalcTarget(ctx context.Context, cmd *Command, targetN uint64, stderr io.Writer) (*CalcJSONReport, error) {
 	if cmd.Resume == "" && sysinfo.ShouldUseInproc(cmd.Engine, targetN, cmd.LeafLimbs) {
-		return r.runCalcInproc(ctx, cmd, targetN)
+		return r.runCalcInproc(ctx, cmd, targetN, stderr)
 	}
 	return r.runCalcWorker(ctx, cmd, targetN, stderr)
 }
@@ -324,7 +346,7 @@ func finalizeCalcArtifacts(cmd *Command, privKey ed25519.PrivateKey, succeeded b
 	}
 }
 
-func (r *runner) runCalcInproc(ctx context.Context, cmd *Command, targetN uint64) (*CalcJSONReport, error) {
+func (r *runner) runCalcInproc(ctx context.Context, cmd *Command, targetN uint64, stderr io.Writer) (*CalcJSONReport, error) {
 	maxRAM, err := r.resolveInprocRAMLimit(targetN)
 	if err != nil {
 		return nil, err
@@ -349,6 +371,11 @@ func (r *runner) runCalcInproc(ctx context.Context, cmd *Command, targetN uint64
 		MaxRAMBytes:     maxRAM,
 		EmitV11Stats:    true,
 		WriteFIBC:       selectInprocWriter(cmd.Format == "bin", &binBuf, merkleW),
+	}
+	if !cmd.Quiet && targetN >= minInprocProgressIndex && stderr != nil {
+		fpOpts.OnProgress = func(phase string, step, total, elapsedMS uint64) {
+			_, _ = fmt.Fprintf(stderr, "[worker] phase=%s step=%d/%d elapsed=%dms\n", phase, step, total, elapsedMS)
+		}
 	}
 
 	res, err := fastpath.ComputeSingle(ctx, targetN, fpOpts)

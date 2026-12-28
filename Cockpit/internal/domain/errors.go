@@ -81,22 +81,31 @@ const (
 
 // Shared limits and defaults aligned across CPU/, GPU/, and Colab/.
 const (
-	MaxSupportedIndex      uint64  = 2_500_000_000_000_000_000
-	R0MaxIndex             uint64  = 93
-	R1AutoMaxIndex         uint64  = 50_000_000
-	MaxGPUListExpansion    int     = 64
-	DefaultMerkleChunk     string  = "16M"
-	DefaultPrecision       int     = 7
-	MinPrecision           int     = 1
-	MaxPrecision           int     = 34
-	DefaultChallengePrimes int     = 16
-	MinChallengePrimes     int     = 16
-	MaxChallengePrimes     int     = 32
-	DefaultCalcTimeoutSec  int     = 7200
-	DefaultColabMaxCU      float64 = 10.0
-	DefaultColabProbeMaxCU float64 = 1.0
-	MaxColabMaxCU          float64 = 50.0
-	MaxColabTTLSec         int     = 3000
+	MaxSupportedIndex         uint64  = 2_500_000_000_000_000_000
+	R0MaxIndex                uint64  = 93
+	R1AutoMaxIndex            uint64  = 50_000_000
+	MaxGPUListExpansion       int     = 64
+	DefaultMerkleChunk        string  = "16M"
+	DefaultPrecision          int     = 7
+	MinPrecision              int     = 1
+	MaxPrecision              int     = 34
+	DefaultChallengePrimes    int     = 16
+	MinChallengePrimes        int     = 16
+	MaxChallengePrimes        int     = 32
+	DefaultCalcTimeoutSec     int     = 7200
+	DefaultColabMaxCU         float64 = 10.0
+	DefaultColabProbeMaxCU    float64 = 1.0
+	MaxColabMaxCU             float64 = 50.0
+	MaxColabTTLSec            int     = 3000
+	ProviderColab             string  = "colab"
+	ProviderSSH               string  = "ssh"
+	DefaultSSHPort            int     = 22
+	DefaultRemoteWorkDir      string  = "/var/tmp/fibcolab"
+	DefaultSSHMaxUSD          float64 = 5.0
+	MaxSSHMaxUSD              float64 = 100.0
+	MaxSSHTimeoutSec          int     = 43200
+	CheckpointLocationWindows string  = "windows"
+	CheckpointLocationWSL2    string  = "wsl2"
 )
 
 // Allowlisted local build targets (0 CU).

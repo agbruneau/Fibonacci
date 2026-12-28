@@ -78,12 +78,13 @@ type Config struct {
 }
 
 type managedJob struct {
-	dto          domain.JobDTO
-	computeReq   *domain.CreateJobRequestDTO
-	buildTarget  string
-	cancelFn     context.CancelFunc
-	colabSession string
-	startedAt    time.Time
+	dto                 domain.JobDTO
+	computeReq          *domain.CreateJobRequestDTO
+	buildTarget         string
+	cancelFn            context.CancelFunc
+	colabSession        string
+	startedAt           time.Time
+	persistedOnShutdown bool
 }
 
 // Scheduler coordinates queued and active compute/build jobs with strict
@@ -294,8 +295,10 @@ func (s *Scheduler) Cancel(jobID string) (domain.JobDTO, error) {
 	}
 }
 
-// Shutdown rejects new submissions, cancels all queued and active jobs, waits
-// for worker termination, and triggers the Colab orphan stop safety net.
+// Shutdown rejects new submissions, cancels all queued and active jobs,
+// synchronously flushes CANCELED states for active/queued compute jobs to
+// history/jobs.jsonl (< 500 ms for Windows CTRL_CLOSE_EVENT), waits for worker
+// termination within ctx, and triggers the Colab orphan stop safety net.
 func (s *Scheduler) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
 	if s.closed {
@@ -303,23 +306,18 @@ func (s *Scheduler) Shutdown(ctx context.Context) error {
 		return nil
 	}
 	s.closed = true
-	var cancels []context.CancelFunc
-	for _, mj := range s.jobs {
-		if mj.dto.Status == domain.JobStatusQueued {
-			mj.dto.Status = domain.JobStatusCanceled
-			mj.dto.FinishedAt = s.nowFn().UTC().Format(time.RFC3339)
-			mj.dto.Error = "canceled during server shutdown"
-		}
-		if mj.cancelFn != nil {
-			cancels = append(cancels, mj.cancelFn)
-		}
-	}
+	cancels, flushSnaps := s.collectShutdownWorkLocked()
 	close(s.queue)
 	hadColab := s.colabTouched
 	s.mu.Unlock()
 
 	for _, c := range cancels {
 		c()
+	}
+	if s.cfg.Store != nil {
+		for i := range flushSnaps {
+			_ = s.cfg.Store.Record(flushSnaps[i])
+		}
 	}
 
 	done := make(chan struct{})
@@ -336,11 +334,74 @@ func (s *Scheduler) Shutdown(ctx context.Context) error {
 	}
 
 	if hadColab && s.cfg.Executor != nil {
-		stopCtx, cancel := context.WithTimeout(context.Background(), adapters.ColabGracePeriod)
+		stopCtx, cancel := shutdownColabStopContext(ctx)
 		_ = s.cfg.Executor.ColabStop(stopCtx, domain.ColabStopRequestDTO{Scope: "orphans"})
 		cancel()
 	}
 	return waitErr
+}
+
+func (s *Scheduler) collectShutdownWorkLocked() (cancels []context.CancelFunc, flushSnaps []domain.JobDTO) {
+	now := s.nowFn().UTC()
+	nowStr := now.Format(time.RFC3339)
+	for _, mj := range s.jobs {
+		switch mj.dto.Status {
+		case domain.JobStatusQueued:
+			markJobCanceledLocked(mj, now, nowStr, "canceled during server shutdown")
+			if mj.dto.JobKind == domain.JobKindCompute {
+				mj.persistedOnShutdown = true
+				flushSnaps = append(flushSnaps, cloneJobDTO(mj.dto))
+			}
+		case domain.JobStatusRunning:
+			if mj.cancelFn != nil {
+				cancels = append(cancels, mj.cancelFn)
+			}
+			if mj.dto.JobKind == domain.JobKindCompute {
+				mj.persistedOnShutdown = true
+				flushSnaps = append(flushSnaps, buildShutdownCanceledSnap(mj, now, nowStr))
+			}
+		}
+	}
+	return cancels, flushSnaps
+}
+
+func buildShutdownCanceledSnap(mj *managedJob, now time.Time, nowStr string) domain.JobDTO {
+	canceledSnap := cloneJobDTO(mj.dto)
+	canceledSnap.Status = domain.JobStatusCanceled
+	canceledSnap.FinishedAt = nowStr
+	canceledSnap.ElapsedMS = durationMS(mj.startedAt, now)
+	canceledSnap.Error = "canceled during server shutdown"
+	for i := range canceledSnap.Targets {
+		if canceledSnap.Targets[i].Status == domain.JobStatusQueued || canceledSnap.Targets[i].Status == domain.JobStatusRunning {
+			canceledSnap.Targets[i].Status = domain.JobStatusCanceled
+			canceledSnap.Targets[i].ErrorCode = domain.ErrCodeCanceled
+		}
+	}
+	return canceledSnap
+}
+
+func markJobCanceledLocked(mj *managedJob, now time.Time, nowStr, reason string) {
+	mj.dto.Status = domain.JobStatusCanceled
+	mj.dto.FinishedAt = nowStr
+	mj.dto.ElapsedMS = durationMS(mj.startedAt, now)
+	mj.dto.Error = reason
+	for i := range mj.dto.Targets {
+		if mj.dto.Targets[i].Status == domain.JobStatusQueued || mj.dto.Targets[i].Status == domain.JobStatusRunning {
+			mj.dto.Targets[i].Status = domain.JobStatusCanceled
+			mj.dto.Targets[i].ErrorCode = domain.ErrCodeCanceled
+		}
+	}
+}
+
+func shutdownColabStopContext(parent context.Context) (context.Context, context.CancelFunc) {
+	if deadline, ok := parent.Deadline(); ok {
+		rem := time.Until(deadline)
+		if rem > 0 {
+			return context.WithTimeout(context.Background(), min(rem, adapters.ColabGracePeriod))
+		}
+		return context.WithTimeout(context.Background(), 500*time.Millisecond)
+	}
+	return context.WithTimeout(context.Background(), adapters.ColabGracePeriod)
 }
 
 func (s *Scheduler) dispatchLoop() {
@@ -464,9 +525,14 @@ func (s *Scheduler) runComputeJob(ctx context.Context, jobID string, req domain.
 	mj.dto.ElapsedMS = durationMS(mj.startedAt, now)
 	mj.dto.Status, mj.dto.Error = aggregateTargetStatuses(mj.dto.Targets, ctx.Err())
 	mj.cancelFn = nil
+	alreadyPersisted := mj.persistedOnShutdown
 	snap := cloneJobDTO(mj.dto)
 	s.mu.Unlock()
 
+	if alreadyPersisted {
+		s.publishJob(snap)
+		return
+	}
 	s.recordAndPublish(snap)
 }
 

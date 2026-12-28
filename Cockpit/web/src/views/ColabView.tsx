@@ -7,9 +7,11 @@ import { collectJobLogs, useCockpit } from '../context/CockpitContext';
 import { formatUint64Grouped, parseIndexBigInt } from '../lib/bigint';
 import {
   COLAB_PROFILES,
+  MAX_SSH_TIMEOUT_SEC,
   MERKLE_CHUNK_OPTIONS,
   UNMEASURED_COLAB_TIERS,
   validateColabBudget,
+  validateSSHBudget,
 } from '../lib/validators';
 import type {
   CPUAlgo,
@@ -17,8 +19,10 @@ import type {
   ColabProfileID,
   ColabSessionUpRequest,
   CreateJobRequest,
+  GPUCheckpointPolicy,
   JobTargetRequest,
   PlanResponseDTO,
+  RemoteProvider,
 } from '../types/api';
 
 type ColabActionMode = 'probe' | 'run-gpu' | 'run-cpu' | 'cross-verify';
@@ -32,6 +36,7 @@ export function ColabView(): ReactElement {
     api,
     colabStatus,
     jobs,
+    progressMap,
     logsByJob,
     refreshColabStatus,
     submitJob,
@@ -40,11 +45,23 @@ export function ColabView(): ReactElement {
     announce,
   } = useCockpit();
 
+  const [provider, setProvider] = useState<RemoteProvider>('colab');
   const [nValue, setNValue] = useState<string>('1000000000');
   const [profile, setProfile] = useState<ColabProfileID>('L4');
   const [actionMode, setActionMode] = useState<ColabActionMode>('run-gpu');
   const [maxCu, setMaxCu] = useState<number>(10.0);
   const [burnRate, setBurnRate] = useState<string>('');
+  const [sshHost, setSshHost] = useState<string>('');
+  const [sshPort, setSshPort] = useState<number>(22);
+  const [sshUser, setSshUser] = useState<string>('ubuntu');
+  const [sshKey, setSshKey] = useState<string>('');
+  const [sshKnownHosts, setSshKnownHosts] = useState<string>('');
+  const [remoteWorkDir, setRemoteWorkDir] = useState<string>('/var/tmp/fibcolab');
+  const [hourlyRateUsd, setHourlyRateUsd] = useState<string>('1.50');
+  const [maxUsd, setMaxUsd] = useState<number>(5.0);
+  const [sshTimeoutSec, setSshTimeoutSec] = useState<number>(3600);
+  const [sshCheckpointPolicy, setSshCheckpointPolicy] = useState<GPUCheckpointPolicy>('auto');
+  const [sshResume, setSshResume] = useState<boolean>(false);
   const [fallbackTier, setFallbackTier] = useState<boolean>(false);
   const [fallbackCpu, setFallbackCpu] = useState<boolean>(false);
   const [highMem, setHighMem] = useState<boolean>(false);
@@ -81,6 +98,23 @@ export function ColabView(): ReactElement {
     burnRate: parsedBurnRate,
     allowUnmeasured,
   });
+
+  const parsedHourlyUsd = hourlyRateUsd.trim() ? Number(hourlyRateUsd) : undefined;
+  const sshCheck = validateSSHBudget({
+    sshHost,
+    sshPort,
+    sshUser,
+    sshKey,
+    sshKnownHosts,
+    remoteWorkDir,
+    hourlyRateUsd: parsedHourlyUsd,
+    maxUsd,
+    timeoutSec: sshTimeoutSec,
+  });
+
+  const isSSH = provider === 'ssh';
+  const activeBudgetValid = isSSH ? sshCheck.valid : budgetCheck.valid;
+  const activeBudgetError = isSSH ? sshCheck.error : budgetCheck.error;
 
   const parsedN = parseIndexBigInt(nValue);
   const sessions = colabStatus?.sessions ?? [];
@@ -151,7 +185,7 @@ export function ColabView(): ReactElement {
   };
 
   const openJobConfirmModal = (): void => {
-    if (!parsedN.ok || !budgetCheck.valid) {
+    if (!parsedN.ok || !activeBudgetValid) {
       return;
     }
     const targetId =
@@ -163,8 +197,69 @@ export function ColabView(): ReactElement {
             ? 'colab:cross-verify'
             : 'colab:gpu';
 
+    if (isSSH) {
+      const target: JobTargetRequest = {
+        target_id: targetId,
+        provider: 'ssh',
+        ssh_host: sshHost.trim(),
+        ssh_port: sshPort,
+        ssh_user: sshUser.trim(),
+        ssh_key: sshKey.trim(),
+        remote_work_dir: remoteWorkDir.trim() || '/var/tmp/fibcolab',
+        max_usd: maxUsd,
+        confirm_spend: true,
+        cpu_algo: cpuAlgo,
+        fallback_cpu: fallbackCpu,
+        remote_fibc_verify: remoteFibcVerify,
+        checkpoint_policy: sshCheckpointPolicy,
+      };
+      if (parsedHourlyUsd !== undefined && Number.isFinite(parsedHourlyUsd) && parsedHourlyUsd > 0) {
+        target.hourly_rate_usd = parsedHourlyUsd;
+      }
+      if (sshKnownHosts.trim()) {
+        target.ssh_known_hosts = sshKnownHosts.trim();
+      }
+      if (sshResume) {
+        target.resume = 'latest';
+      }
+      if (leaseFile.trim()) {
+        target.lease_file = leaseFile.trim();
+      }
+
+      const request: CreateJobRequest = {
+        n: parsedN.canonical,
+        targets: [target],
+        merkle_chunk: merkleChunk,
+        precision,
+        challenge_primes: challengePrimes,
+        timeout_sec: sshTimeoutSec,
+      };
+
+      const summary: ColabConfirmSummary = {
+        actionLabel: `${targetId} (SSH ${sshHost.trim()})`,
+        gpuTier: 'ssh',
+        estimatedMaxCu: maxUsd,
+        currency: 'USD',
+        provider: 'ssh',
+        sshHost: `${sshUser.trim()}@${sshHost.trim()}:${sshPort}`,
+        estimatedMaxUsd: maxUsd,
+        derivedTimeoutSec: sshTimeoutSec,
+      };
+      if (parsedHourlyUsd !== undefined) {
+        summary.hourlyRateUsd = parsedHourlyUsd;
+      }
+      if (sshCheck.estimatedWorstCaseUsd !== null) {
+        summary.extraNote = `Pire cas calculé sur ${sshTimeoutSec} s (+45 s provision) : ${sshCheck.estimatedWorstCaseUsd.toFixed(2)} USD.`;
+      }
+
+      setPendingAction({ kind: 'job', request });
+      setModalSummary(summary);
+      return;
+    }
+
     const target: JobTargetRequest = {
       target_id: targetId,
+      provider: 'colab',
       gpu_tier: effectiveTier,
       confirm_spend_cu: true,
       max_cu: maxCu,
@@ -200,6 +295,8 @@ export function ColabView(): ReactElement {
       actionLabel: `${targetId} (${profile})`,
       gpuTier: effectiveTier,
       estimatedMaxCu: maxCu,
+      currency: 'CU',
+      provider: 'colab',
     };
     if (plan?.colab?.derived_timeout_sec !== undefined) {
       summary.derivedTimeoutSec = plan.colab.derived_timeout_sec;
@@ -431,87 +528,285 @@ export function ColabView(): ReactElement {
       <section className="card" aria-label="Exécution Colab opt-in CU">
         <div className="card-header">
           <div>
-            <h2 className="card-title">Lancement opt-in CU (double barrière &lt;dialog&gt; + backend 400)</h2>
+            <div className="flex-row gap-2 flex-wrap">
+              <h2 className="card-title">
+                {isSSH
+                  ? 'Lancement opt-in VM SSH (USD/h, ≤ 12 h)'
+                  : 'Lancement opt-in CU (double barrière <dialog> + backend 400)'}
+              </h2>
+              <span className={isSSH ? 'badge badge-warn mono' : 'badge badge-accent mono'}>
+                {isSSH ? 'USD · SSH VM' : 'CU · Colab'}
+              </span>
+            </div>
             <p className="card-subtitle">
-              Toutes les actions payantes ouvrent la confirmation native <code>ColabConfirmModal</code>.
+              {isSSH
+                ? 'Transport OpenSSH durci (--provider ssh) : garde FinOps USD/h, reprise OOC et notice de résiliation manuelle.'
+                : 'Toutes les actions payantes ouvrent la confirmation native ColabConfirmModal.'}
             </p>
           </div>
-          <div className="tab-bar" role="tablist" aria-label="Action Colab">
-            {(
-              [
-                ['probe', 'probe (1,0 CU)'],
-                ['run-gpu', 'run GPU'],
-                ['run-cpu', 'run CPU'],
-                ['cross-verify', 'cross-verify'],
-              ] as const
-            ).map(([id, label]) => (
+          <div className="flex-row gap-2 flex-wrap">
+            <div className="tab-bar" role="tablist" aria-label="Fournisseur distant">
               <button
-                key={id}
                 type="button"
                 role="tab"
-                aria-selected={actionMode === id}
-                className={`tab-btn${actionMode === id ? ' tab-btn-active' : ''}`}
-                onClick={() => handleActionModeChange(id)}
+                aria-selected={provider === 'colab'}
+                className={`tab-btn${provider === 'colab' ? ' tab-btn-active' : ''}`}
+                onClick={() => setProvider('colab')}
               >
-                {label}
+                Colab (CU)
               </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="form-grid-3">
-          <div className="field">
-            <label className="field-label" htmlFor="colab-max-cu">
-              <span>--max-cu (0..50, défaut 10.0, probe 1.0)</span>
-            </label>
-            <input
-              id="colab-max-cu"
-              type="number"
-              step="0.5"
-              min={0.1}
-              max={50}
-              className="input mono tabular-nums"
-              value={maxCu}
-              onChange={(e) => setMaxCu(Number(e.target.value))}
-            />
-          </div>
-
-          <div className="field">
-            <label className="field-label" htmlFor="colab-burn-rate">
-              <span>
-                --burn-rate (CU/h){budgetCheck.needsBurnRate ? ' *' : ''}
-              </span>
-            </label>
-            <input
-              id="colab-burn-rate"
-              type="number"
-              step="0.1"
-              min={0.1}
-              className={`input mono tabular-nums${!budgetCheck.valid && budgetCheck.needsBurnRate ? ' input-invalid' : ''}`}
-              value={burnRate}
-              onChange={(e) => setBurnRate(e.target.value)}
-              placeholder={selectedSpec.measured ? 'Optionnel (tier mesuré)' : `Ex. ${selectedSpec.suggestedBurnRate}`}
-            />
-          </div>
-
-          <div className="field">
-            <label className="field-label" htmlFor="colab-merkle">
-              <span>--merkle-chunk</span>
-            </label>
-            <select
-              id="colab-merkle"
-              className="select mono"
-              value={merkleChunk}
-              onChange={(e) => setMerkleChunk(e.target.value)}
-            >
-              {MERKLE_CHUNK_OPTIONS.map((opt) => (
-                <option key={opt} value={opt}>
-                  {opt}
-                </option>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={provider === 'ssh'}
+                className={`tab-btn${provider === 'ssh' ? ' tab-btn-active' : ''}`}
+                onClick={() => setProvider('ssh')}
+              >
+                SSH VM (USD/h)
+              </button>
+            </div>
+            <div className="tab-bar" role="tablist" aria-label="Action Colab">
+              {(
+                [
+                  ['probe', isSSH ? 'probe' : 'probe (1,0 CU)'],
+                  ['run-gpu', 'run GPU'],
+                  ['run-cpu', 'run CPU'],
+                  ['cross-verify', 'cross-verify'],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={actionMode === id}
+                  className={`tab-btn${actionMode === id ? ' tab-btn-active' : ''}`}
+                  onClick={() => handleActionModeChange(id)}
+                >
+                  {label}
+                </button>
               ))}
-            </select>
+            </div>
           </div>
         </div>
+
+        {isSSH ? (
+          <>
+            <div className="form-grid-3">
+              <div className="field">
+                <label className="field-label" htmlFor="colab-ssh-host">
+                  <span>--ssh-host (hôte ou IP) *</span>
+                </label>
+                <input
+                  id="colab-ssh-host"
+                  type="text"
+                  className="input mono"
+                  value={sshHost}
+                  onChange={(e) => setSshHost(e.target.value)}
+                  placeholder="gpu-nvme-01.example.com"
+                />
+              </div>
+              <div className="field">
+                <label className="field-label" htmlFor="colab-ssh-port">
+                  <span>--ssh-port (1..65535)</span>
+                </label>
+                <input
+                  id="colab-ssh-port"
+                  type="number"
+                  min={1}
+                  max={65535}
+                  className="input mono tabular-nums"
+                  value={sshPort}
+                  onChange={(e) => setSshPort(Number(e.target.value))}
+                />
+              </div>
+              <div className="field">
+                <label className="field-label" htmlFor="colab-ssh-user">
+                  <span>--ssh-user (POSIX) *</span>
+                </label>
+                <input
+                  id="colab-ssh-user"
+                  type="text"
+                  className="input mono"
+                  value={sshUser}
+                  onChange={(e) => setSshUser(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="form-grid-3">
+              <div className="field">
+                <label className="field-label" htmlFor="colab-ssh-key">
+                  <span>--ssh-key (chemin absolu 0600) *</span>
+                </label>
+                <input
+                  id="colab-ssh-key"
+                  type="text"
+                  className="input mono"
+                  value={sshKey}
+                  onChange={(e) => setSshKey(e.target.value)}
+                  placeholder="/home/user/.ssh/id_ed25519"
+                />
+              </div>
+              <div className="field">
+                <label className="field-label" htmlFor="colab-ssh-known-hosts">
+                  <span>--ssh-known-hosts (optionnel)</span>
+                </label>
+                <input
+                  id="colab-ssh-known-hosts"
+                  type="text"
+                  className="input mono"
+                  value={sshKnownHosts}
+                  onChange={(e) => setSshKnownHosts(e.target.value)}
+                  placeholder="StrictHostKeyChecking=yes"
+                />
+              </div>
+              <div className="field">
+                <label className="field-label" htmlFor="colab-ssh-workdir">
+                  <span>--remote-work-dir (hors /tmp)</span>
+                </label>
+                <input
+                  id="colab-ssh-workdir"
+                  type="text"
+                  className="input mono"
+                  value={remoteWorkDir}
+                  onChange={(e) => setRemoteWorkDir(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="form-grid-3">
+              <div className="field">
+                <label className="field-label" htmlFor="colab-hourly-usd">
+                  <span>--hourly-rate-usd (USD/h) *</span>
+                </label>
+                <input
+                  id="colab-hourly-usd"
+                  type="number"
+                  step="0.05"
+                  min={0.01}
+                  className="input mono tabular-nums"
+                  value={hourlyRateUsd}
+                  onChange={(e) => setHourlyRateUsd(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label className="field-label" htmlFor="colab-max-usd">
+                  <span>--max-usd (0..100, défaut 5.00)</span>
+                </label>
+                <input
+                  id="colab-max-usd"
+                  type="number"
+                  step="0.5"
+                  min={0.1}
+                  max={100}
+                  className="input mono tabular-nums"
+                  value={maxUsd}
+                  onChange={(e) => setMaxUsd(Number(e.target.value))}
+                />
+              </div>
+              <div className="field">
+                <label className="field-label" htmlFor="colab-ssh-timeout">
+                  <span>--timeout SSH (s, ≤ {MAX_SSH_TIMEOUT_SEC} = 12 h)</span>
+                </label>
+                <input
+                  id="colab-ssh-timeout"
+                  type="number"
+                  min={60}
+                  max={MAX_SSH_TIMEOUT_SEC}
+                  className="input mono tabular-nums"
+                  value={sshTimeoutSec}
+                  onChange={(e) => setSshTimeoutSec(Number(e.target.value))}
+                />
+              </div>
+            </div>
+
+            <div className="form-grid-2">
+              <div className="field">
+                <label className="field-label" htmlFor="colab-ssh-ckpt-policy">
+                  <span>--checkpoint-policy (OOC SSH)</span>
+                </label>
+                <select
+                  id="colab-ssh-ckpt-policy"
+                  className="select mono"
+                  value={sshCheckpointPolicy}
+                  onChange={(e) => setSshCheckpointPolicy(e.target.value as GPUCheckpointPolicy)}
+                >
+                  <option value="auto">auto</option>
+                  <option value="half">half</option>
+                  <option value="quarter">quarter</option>
+                  <option value="all">all</option>
+                  <option value="off">off</option>
+                </select>
+              </div>
+              <div className="field">
+                <span className="field-label">Reprise OOC distante</span>
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    className="checkbox-input"
+                    checked={sshResume}
+                    onChange={(e) => setSshResume(e.target.checked)}
+                  />
+                  <span>--resume depuis &lt;remote-work-dir&gt;/&lt;run_id&gt;/ckpt</span>
+                </label>
+              </div>
+            </div>
+          </>
+        ) : (
+          <div className="form-grid-3">
+            <div className="field">
+              <label className="field-label" htmlFor="colab-max-cu">
+                <span>--max-cu (0..50, défaut 10.0, probe 1.0)</span>
+              </label>
+              <input
+                id="colab-max-cu"
+                type="number"
+                step="0.5"
+                min={0.1}
+                max={50}
+                className="input mono tabular-nums"
+                value={maxCu}
+                onChange={(e) => setMaxCu(Number(e.target.value))}
+              />
+            </div>
+
+            <div className="field">
+              <label className="field-label" htmlFor="colab-burn-rate">
+                <span>
+                  --burn-rate (CU/h){budgetCheck.needsBurnRate ? ' *' : ''}
+                </span>
+              </label>
+              <input
+                id="colab-burn-rate"
+                type="number"
+                step="0.1"
+                min={0.1}
+                className={`input mono tabular-nums${!budgetCheck.valid && budgetCheck.needsBurnRate ? ' input-invalid' : ''}`}
+                value={burnRate}
+                onChange={(e) => setBurnRate(e.target.value)}
+                placeholder={selectedSpec.measured ? 'Optionnel (tier mesuré)' : `Ex. ${selectedSpec.suggestedBurnRate}`}
+              />
+            </div>
+
+            <div className="field">
+              <label className="field-label" htmlFor="colab-merkle">
+                <span>--merkle-chunk</span>
+              </label>
+              <select
+                id="colab-merkle"
+                className="select mono"
+                value={merkleChunk}
+                onChange={(e) => setMerkleChunk(e.target.value)}
+              >
+                {MERKLE_CHUNK_OPTIONS.map((opt) => (
+                  <option key={opt} value={opt}>
+                    {opt}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        )}
 
         <div className="form-grid-2">
           <div className="field">
@@ -624,42 +919,81 @@ export function ColabView(): ReactElement {
           </label>
         </div>
 
-        {!budgetCheck.valid && <p className="field-error">{budgetCheck.error}</p>}
+        {!activeBudgetValid && <p className="field-error">{activeBudgetError}</p>}
 
         <div className="flex-between flex-wrap gap-3">
-          <div className="flex-row gap-2 flex-wrap">
-            <label className="text-xs text-muted nowrap" htmlFor="colab-session-ttl">
-              TTL session up (s, ≤ 3000) :
-            </label>
-            <input
-              id="colab-session-ttl"
-              type="number"
-              min={60}
-              max={3000}
-              className="input input-compact mono tabular-nums"
-              value={sessionTtlSec}
-              onChange={(e) => setSessionTtlSec(Number(e.target.value))}
-            />
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={openSessionUpModal}
-              disabled={busy || !budgetCheck.valid}
-            >
-              Démarrer session (up)
-            </button>
-          </div>
+          {!isSSH ? (
+            <div className="flex-row gap-2 flex-wrap">
+              <label className="text-xs text-muted nowrap" htmlFor="colab-session-ttl">
+                TTL session up (s, ≤ 3000) :
+              </label>
+              <input
+                id="colab-session-ttl"
+                type="number"
+                min={60}
+                max={3000}
+                className="input input-compact mono tabular-nums"
+                value={sessionTtlSec}
+                onChange={(e) => setSessionTtlSec(Number(e.target.value))}
+              />
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={openSessionUpModal}
+                disabled={busy || !budgetCheck.valid}
+              >
+                Démarrer session (up)
+              </button>
+            </div>
+          ) : (
+            <span className="text-xs text-muted mono tabular-nums">
+              {sshCheck.estimatedWorstCaseUsd !== null
+                ? `Pire cas SSH estimé : ${sshCheck.estimatedWorstCaseUsd.toFixed(2)} USD / plafond ${maxUsd.toFixed(2)} USD`
+                : 'Renseignez les champs SSH et le tarif horaire USD/h.'}
+            </span>
+          )}
 
           <button
             type="button"
             className="btn btn-primary"
             onClick={openJobConfirmModal}
-            disabled={busy || !parsedN.ok || !budgetCheck.valid}
+            disabled={busy || !parsedN.ok || !activeBudgetValid}
           >
-            Exécuter {actionMode} (confirmation CU)
+            {isSSH ? `Exécuter ${actionMode} (confirmation USD)` : `Exécuter ${actionMode} (confirmation CU)`}
           </button>
         </div>
       </section>
+
+      {latestColabJob && latestColabJob.targets.some((t) => t.status === 'running') && (
+        <section className="card" aria-label="Progression distante SSE">
+          <div className="card-header">
+            <h2 className="card-title">
+              Progression distante · <code className="mono">{latestColabJob.job_id}</code>
+            </h2>
+            <StatusBadge status={latestColabJob.status} />
+          </div>
+          {latestColabJob.targets.map((t) => {
+            const prog = progressMap[`${latestColabJob.job_id}:${t.target_id}`];
+            return (
+              <div key={t.target_id} className="progress-wrap">
+                <div className="progress-meta">
+                  <span className="mono">{t.target_id}</span>
+                  <span className="tabular-nums">
+                    {prog
+                      ? `${prog.phase} · étape ${formatUint64Grouped(prog.step)} / ${formatUint64Grouped(prog.total)} (${prog.percent.toFixed(1)} %)`
+                      : 'En attente de progression distante…'}
+                  </span>
+                </div>
+                {prog ? (
+                  <progress className="progress-bar" value={Math.max(0, Math.min(100, prog.percent))} max={100} />
+                ) : (
+                  <progress className="progress-bar" />
+                )}
+              </div>
+            );
+          })}
+        </section>
+      )}
 
       <section className="card" aria-label="Gestionnaire de sessions Google Colab">
         <div className="card-header">

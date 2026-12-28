@@ -1103,10 +1103,10 @@ func TestCLIMerkleAndEd25519ErrorPathsAndEdgeCases(t *testing.T) {
 	}
 
 	// verifyFIBCChunkInclusion error on missing path / missing file.
-	if vErr := verifyFIBCChunkInclusion(filepath.Join(tmpDir, "no_such_dir", "missing.fibc"), fibc.MinMerkleChunkBytes, 0, [32]byte{}); !errors.Is(vErr, errVerifyIntegrity) {
+	if _, vErr := verifyFIBCChunkInclusion(filepath.Join(tmpDir, "no_such_dir", "missing.fibc"), fibc.MinMerkleChunkBytes, 0, [32]byte{}); !errors.Is(vErr, errVerifyIntegrity) {
 		t.Errorf("verifyFIBCChunkInclusion missing dir err = %v", vErr)
 	}
-	if vErr := verifyFIBCChunkInclusion(filepath.Join(tmpDir, "missing.fibc"), fibc.MinMerkleChunkBytes, 0, [32]byte{}); !errors.Is(vErr, errVerifyIntegrity) {
+	if _, vErr := verifyFIBCChunkInclusion(filepath.Join(tmpDir, "missing.fibc"), fibc.MinMerkleChunkBytes, 0, [32]byte{}); !errors.Is(vErr, errVerifyIntegrity) {
 		t.Errorf("verifyFIBCChunkInclusion missing file err = %v", vErr)
 	}
 
@@ -1676,5 +1676,115 @@ func TestRunCalcWorkerPropagatesDiskTelemetry(t *testing.T) {
 	}
 	if repZero.SustainedIOGBs != 0 {
 		t.Errorf("elapsed=0 SustainedIOGBs = %f, want 0", repZero.SustainedIOGBs)
+	}
+}
+
+func TestInprocProgressStderrAndStructuredMerkleProof(t *testing.T) {
+	t.Parallel()
+
+	// 1. Inproc N >= 1M emits [worker] inproc_doubling + inproc_cert on stderr with clean JSON stdout.
+	var out1M, err1M bytes.Buffer
+	if code := Run(context.Background(), []string{"calc", "1M", "--json"}, &out1M, &err1M); code != ExitOK {
+		t.Fatalf("calc 1M --json failed: code=%d stderr=%s", code, err1M.String())
+	}
+	var calc1M CalcJSONReport
+	if uErr := json.Unmarshal(out1M.Bytes(), &calc1M); uErr != nil {
+		t.Fatalf("stdout must stay pure JSON: %v\nraw=%s", uErr, out1M.String())
+	}
+	if !strings.Contains(err1M.String(), "[worker] phase=inproc_doubling step=") ||
+		!strings.Contains(err1M.String(), "[worker] phase=inproc_cert step=1/1 elapsed=") {
+		t.Errorf("missing expected [worker] inproc lines on stderr:\n%s", err1M.String())
+	}
+
+	// Quiet mode and N < 1M suppress inproc stderr progress lines.
+	var errQuiet bytes.Buffer
+	if code := Run(context.Background(), []string{"calc", "1M", "--quiet", "--json"}, &bytes.Buffer{}, &errQuiet); code != ExitOK {
+		t.Fatalf("calc 1M --quiet failed: code=%d", code)
+	}
+	if strings.Contains(errQuiet.String(), "[worker]") {
+		t.Errorf("--quiet must suppress [worker] stderr lines: %q", errQuiet.String())
+	}
+	var errSmall bytes.Buffer
+	if code := Run(context.Background(), []string{"calc", "94", "--json"}, &bytes.Buffer{}, &errSmall); code != ExitOK {
+		t.Fatalf("calc 94 failed: code=%d", code)
+	}
+	if strings.Contains(errSmall.String(), "[worker]") {
+		t.Errorf("N < 1M must not emit [worker] stderr lines: %q", errSmall.String())
+	}
+
+	// 2. Single-chunk FIBC structured merkle_proof JSON (siblings must serialize as [] not null).
+	tmpDir := t.TempDir()
+	singlePath := filepath.Join(tmpDir, "f1m.fibc")
+	if code := Run(context.Background(), []string{"calc", "1M", "-o", singlePath, "--json"}, &bytes.Buffer{}, &bytes.Buffer{}); code != ExitOK {
+		t.Fatalf("calc 1M -o failed: code=%d", code)
+	}
+	var verSingleOut bytes.Buffer
+	if code := Run(context.Background(), []string{
+		"verify", singlePath, "--merkle-chunk", "16M", "--verify-merkle-chunk", "0", "--json",
+	}, &verSingleOut, &bytes.Buffer{}); code != ExitOK {
+		t.Fatalf("verify single-chunk merkle proof failed: code=%d", code)
+	}
+	if !strings.Contains(verSingleOut.String(), `"siblings": []`) {
+		t.Errorf("single-chunk merkle_proof.siblings must serialize as [], got:\n%s", verSingleOut.String())
+	}
+	var singleRep VerifyJSONReport
+	if uErr := json.Unmarshal(verSingleOut.Bytes(), &singleRep); uErr != nil {
+		t.Fatalf("unmarshal singleRep: %v", uErr)
+	}
+	if singleRep.MerkleProof == nil || singleRep.MerkleProof.ChunkIndex != 0 ||
+		singleRep.MerkleProof.TotalChunks != 1 || singleRep.MerkleProof.ChunkBytes != fibc.DefaultMerkleChunkBytes ||
+		len(singleRep.MerkleProof.LeafSHA256) != 64 || singleRep.MerkleProof.LeafSHA256 != singleRep.MerkleProof.RootSHA256 ||
+		!singleRep.MerkleProof.Verified || len(singleRep.MerkleProof.Siblings) != 0 {
+		t.Errorf("unexpected single-chunk merkle_proof: %+v", singleRep.MerkleProof)
+	}
+
+	// 3. Multi-chunk FIBC (F(15M) ~1.30 MiB -> 2 chunks at 1 MiB) verifies sides ("right" / "left") + negative witnesses.
+	multiPath := filepath.Join(tmpDir, "f15m.fibc")
+	if code := Run(context.Background(), []string{"calc", "15M", "-o", multiPath, "--merkle-chunk", "1M", "--json"}, &bytes.Buffer{}, &bytes.Buffer{}); code != ExitOK {
+		t.Fatalf("calc 15M -o failed: code=%d", code)
+	}
+	for _, tc := range []struct {
+		idx      string
+		wantSide string
+	}{
+		{"0", "right"},
+		{"1", "left"},
+	} {
+		var vOut bytes.Buffer
+		if code := Run(context.Background(), []string{
+			"verify", multiPath, "--merkle-chunk", "1M", "--verify-merkle-chunk", tc.idx, "--json",
+		}, &vOut, &bytes.Buffer{}); code != ExitOK {
+			t.Fatalf("verify multi-chunk idx=%s failed: code=%d", tc.idx, code)
+		}
+		var rep VerifyJSONReport
+		if uErr := json.Unmarshal(vOut.Bytes(), &rep); uErr != nil {
+			t.Fatalf("unmarshal multi rep: %v", uErr)
+		}
+		if rep.MerkleProof == nil || rep.MerkleProof.TotalChunks != 2 || !rep.MerkleProof.Verified ||
+			len(rep.MerkleProof.Siblings) != 1 || rep.MerkleProof.Siblings[0].Side != tc.wantSide ||
+			len(rep.MerkleProof.Siblings[0].Hash) != 64 || rep.MerkleProof.RootSHA256 != rep.MerkleRootSHA256 {
+			t.Errorf("multi-chunk idx=%s unexpected merkle_proof: %+v", tc.idx, rep.MerkleProof)
+		}
+	}
+
+	// PROTO-04 negative witnesses: out-of-range chunk index and 1-byte tampered FIBC -> ExitVerifyFail (3).
+	if code := Run(context.Background(), []string{
+		"verify", multiPath, "--merkle-chunk", "1M", "--verify-merkle-chunk", "2", "--json",
+	}, &bytes.Buffer{}, &bytes.Buffer{}); code != ExitVerifyFail {
+		t.Errorf("oob chunk index exit = %d, want %d", code, ExitVerifyFail)
+	}
+	tampered, rErr := os.ReadFile(multiPath)
+	if rErr != nil {
+		t.Fatalf("read multiPath: %v", rErr)
+	}
+	tampered[len(tampered)-1] ^= 0x01
+	tamperedPath := filepath.Join(tmpDir, "f15m_tampered.fibc")
+	if wErr := os.WriteFile(tamperedPath, tampered, 0o600); wErr != nil {
+		t.Fatalf("write tamperedPath: %v", wErr)
+	}
+	if code := Run(context.Background(), []string{
+		"verify", tamperedPath, "--merkle-chunk", "1M", "--verify-merkle-chunk", "0", "--json",
+	}, &bytes.Buffer{}, &bytes.Buffer{}); code != ExitVerifyFail {
+		t.Errorf("tampered fibc verify exit = %d, want %d", code, ExitVerifyFail)
 	}
 }

@@ -92,6 +92,7 @@ var envOverrides = []envOverride{
 	override("DETAILS", flagsOf("d", "details"), func(c *AppConfig) *bool { return &c.Details }, parseBoolEnv),
 	override("QUIET", flagsOf("quiet", "q"), func(c *AppConfig) *bool { return &c.Quiet }, parseBoolEnv),
 	override("MACHINE_OUTPUT", flagsOf("machine"), func(c *AppConfig) *bool { return &c.MachineOutput }, parseBoolEnv),
+	override("PROGRESS_STDERR", flagsOf("progress-stderr"), func(c *AppConfig) *bool { return &c.ProgressStderr }, parseBoolEnv),
 	override("CALIBRATE", flagsOf("calibrate"), func(c *AppConfig) *bool { return &c.Calibrate }, parseBoolEnv),
 	override("AUTO_CALIBRATE", flagsOf("auto-calibrate"), func(c *AppConfig) *bool { return &c.AutoCalibrate }, parseBoolEnv),
 	override("CALCULATE", flagsOf("calculate", "c"), func(c *AppConfig) *bool { return &c.ShowValue }, parseBoolEnv),
@@ -148,8 +149,8 @@ func markExplicitThresholds(config *AppConfig, fs *flag.FlagSet) {
 // Supported environment variables (all prefixed with FIBCALC_):
 //   - N, ALGO, FORMAT, PRECISION, LIST, RANGE, TIMEOUT, THRESHOLD,
 //     FFT_THRESHOLD, STRASSEN_THRESHOLD, VERBOSE, DETAILS, QUIET,
-//     MACHINE_OUTPUT, CALIBRATE, AUTO_CALIBRATE, CALCULATE, OUTPUT,
-//     CALIBRATION_PROFILE, MEMORY_LIMIT, GC_CONTROL, LOG_LEVEL,
+//     MACHINE_OUTPUT, PROGRESS_STDERR, CALIBRATE, AUTO_CALIBRATE, CALCULATE,
+//     OUTPUT, CALIBRATION_PROFILE, MEMORY_LIMIT, GC_CONTROL, LOG_LEVEL,
 //     PROFILE_MAX_AGE, TUI
 //   - FIBCALC_TUI_THEME: TUI palette, e.g. high-contrast
 //

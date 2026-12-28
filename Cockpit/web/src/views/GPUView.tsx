@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react';
 import { IndexInput } from '../components/IndexInput';
 import { LogViewer } from '../components/LogViewer';
 import { ProofBadge } from '../components/ProofBadge';
@@ -7,6 +7,7 @@ import { collectJobLogs, useCockpit } from '../context/CockpitContext';
 import { formatBytes, formatDurationMs, formatUint64Grouped, parseIndexBigInt } from '../lib/bigint';
 import { MERKLE_CHUNK_OPTIONS, validateIndexList } from '../lib/validators';
 import type {
+  CheckpointItemDTO,
   CreateJobRequest,
   GPUCheckpointPolicy,
   GPUCompactMode,
@@ -42,6 +43,51 @@ export function GPUView(): ReactElement {
   const [plan, setPlan] = useState<PlanResponseDTO | null>(null);
   const [planning, setPlanning] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
+  const [checkpoints, setCheckpoints] = useState<CheckpointItemDTO[]>([]);
+  const [loadingCheckpoints, setLoadingCheckpoints] = useState<boolean>(false);
+  const [deletingCheckpointId, setDeletingCheckpointId] = useState<string | null>(null);
+
+  const loadCheckpoints = useCallback(async () => {
+    setLoadingCheckpoints(true);
+    try {
+      const res = await api.listCheckpoints();
+      setCheckpoints(res.checkpoints ?? []);
+    } catch (err) {
+      reportError(err, 'Impossible de lister les checkpoints OOC.');
+    } finally {
+      setLoadingCheckpoints(false);
+    }
+  }, [api, reportError]);
+
+  useEffect(() => {
+    void loadCheckpoints();
+  }, [loadCheckpoints]);
+
+  const handleSelectCheckpointResume = (ckpt: CheckpointItemDTO): void => {
+    setMode('calc');
+    setNValue(ckpt.n);
+    setResumeJobId(ckpt.id);
+    if (ckpt.location === 'wsl2' && gpuEngine === 'inproc') {
+      setGpuEngine('cuda');
+    }
+    announce(`Checkpoint ${ckpt.id} sélectionné pour reprise (--resume).`);
+  };
+
+  const handleDeleteCheckpoint = async (ckpt: CheckpointItemDTO): Promise<void> => {
+    setDeletingCheckpointId(ckpt.id);
+    try {
+      await api.deleteCheckpoint(ckpt.id);
+      setCheckpoints((prev) => prev.filter((item) => item.id !== ckpt.id));
+      if (resumeJobId.trim() === ckpt.id) {
+        setResumeJobId('');
+      }
+      announce(`Checkpoint ${ckpt.id} purgé (D-08).`);
+    } catch (err) {
+      reportError(err, `Échec de suppression du checkpoint ${ckpt.id}.`);
+    } finally {
+      setDeletingCheckpointId(null);
+    }
+  };
 
   const inputError = useMemo(() => {
     if (mode === 'calc') {
@@ -107,6 +153,7 @@ export function GPUView(): ReactElement {
     };
     if (resumeJobId.trim()) {
       target.resume = resumeJobId.trim();
+      target.resume_checkpoint_id = resumeJobId.trim();
     }
     if (leafLimbs.trim()) {
       target.leaf_limbs = leafLimbs.trim();
@@ -533,6 +580,87 @@ export function GPUView(): ReactElement {
           )}
         </section>
       )}
+
+      <section className="card" aria-label="Checkpoints OOC fibtitan-ckpt-v1">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title">
+              Checkpoints OOC (<code>fibtitan-ckpt-v1</code>) · {checkpoints.length}
+            </h2>
+            <p className="card-subtitle">
+              Inventaire confiné Windows (<code>os.OpenRoot</code>) + WSL2 (<code>/var/tmp/fibcockpit/checkpoints/</code>) avec reprise <code>--resume</code> et purge <code>D-08</code>.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => void loadCheckpoints()}
+            disabled={loadingCheckpoints}
+          >
+            {loadingCheckpoints ? 'Actualisation…' : 'Actualiser checkpoints'}
+          </button>
+        </div>
+
+        {checkpoints.length === 0 ? (
+          <div className="empty-state">
+            Aucun checkpoint OOC conservé (activez <code>--keep-checkpoints</code> lors d&apos;un calcul OOC pour reprendre plus tard).
+          </div>
+        ) : (
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>ID checkpoint</th>
+                  <th>Cible N / Étape M</th>
+                  <th>Taille</th>
+                  <th>Emplacement</th>
+                  <th>Ed25519</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {checkpoints.map((ckpt) => (
+                  <tr key={`${ckpt.location}:${ckpt.id}`}>
+                    <td className="mono text-xs">{ckpt.id}</td>
+                    <td className="mono text-xs tabular-nums">
+                      N={formatUint64Grouped(ckpt.n)} · M={formatUint64Grouped(ckpt.m)}
+                    </td>
+                    <td className="mono text-xs tabular-nums">{formatBytes(ckpt.size_bytes)}</td>
+                    <td>
+                      <span className="badge badge-info mono">{ckpt.location}</span>
+                    </td>
+                    <td>
+                      <StatusBadge
+                        status={ckpt.signed_ed25519 ? 'ok' : 'warning'}
+                        label={ckpt.signed_ed25519 ? 'Signé' : 'Non signé'}
+                      />
+                    </td>
+                    <td>
+                      <div className="flex-row gap-2 flex-wrap">
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => handleSelectCheckpointResume(ckpt)}
+                        >
+                          Reprendre (--resume)
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-danger-outline btn-sm"
+                          onClick={() => void handleDeleteCheckpoint(ckpt)}
+                          disabled={deletingCheckpointId === ckpt.id}
+                        >
+                          {deletingCheckpointId === ckpt.id ? 'Purge…' : 'Supprimer (D-08)'}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       {latestGpuJob && (
         <section className="card" aria-label="Dernier job GPU">

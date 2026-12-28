@@ -718,3 +718,189 @@ func TestRunnerErrorBranchesAndEdgeCases(t *testing.T) {
 		t.Error("expected OnLog callback invocations")
 	}
 }
+
+func TestJ5UniversalProgressMerkleProofCheckpointsAndSSHArgs(t *testing.T) {
+	t.Parallel()
+
+	tmpRepo := t.TempDir()
+	art, err := artifacts.Open(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = art.Close() })
+
+	// 1. CPU BuildFibCalcArgs includes -progress-stderr iff !isListOrRange && N >= 1M.
+	args1M := adapters.BuildFibCalcArgs(domain.CreateJobRequestDTO{N: "1M"}, domain.TargetSpecDTO{TargetID: domain.TargetCPUFibCalc}, 1_000_000, "", "")
+	if !slices.Contains(args1M, "-progress-stderr") {
+		t.Errorf("expected -progress-stderr for N=1M, got %v", args1M)
+	}
+	argsSmall := adapters.BuildFibCalcArgs(domain.CreateJobRequestDTO{N: "100"}, domain.TargetSpecDTO{TargetID: domain.TargetCPUFibCalc}, 100, "", "")
+	if slices.Contains(argsSmall, "-progress-stderr") {
+		t.Errorf("did not expect -progress-stderr for N=100, got %v", argsSmall)
+	}
+	argsList := adapters.BuildFibCalcArgs(domain.CreateJobRequestDTO{List: "1000000,2000000"}, domain.TargetSpecDTO{TargetID: domain.TargetCPUFibCalc}, 0, "", "")
+	if slices.Contains(argsList, "-progress-stderr") {
+		t.Errorf("did not expect -progress-stderr for -list mode, got %v", argsList)
+	}
+
+	// 2. Universal [worker] progress emission across CPU, GPU, and Colab/SSH targets.
+	var progressEvents []domain.TargetProgressDTO
+	rProg := adapters.New(tmpRepo, art).WithTestConfig("linux", func(_ context.Context, spec adapters.ProcessSpec) adapters.ProcessResult {
+		if spec.OnStderrLine != nil {
+			spec.OnStderrLine("[worker] phase=doubling step=10/20 elapsed=123ms")
+		}
+		if slices.Contains(spec.Args, "calc") {
+			return adapters.ProcessResult{Stdout: []byte(`{"n":1000000,"regime":"R1","engine":"inproc","bitlen":694242,"limbs":10848,"fibc_sha256":"aa","sci":"1.95e+208987","sci_precision":7,"disk_released":true,"certificate":{"cert_version":"1.1"}}`)}
+		}
+		if slices.Contains(spec.Args, "--provider") {
+			return adapters.ProcessResult{Stdout: []byte(`{"command":"run","mode":"gpu","bitlen":"694242","limbs":"10848","sci":"1.95e+208987","sci_precision":7,"fibc_sha256":"aa","proof_status":"REMOTE_CERT_CONSISTENT","ed25519_verified":true,"elapsed_ms":"200","remote_purged":true,"ok":true}`)}
+		}
+		return adapters.ProcessResult{Stdout: []byte("1.953282e+208987\n")}
+	}, adapters.BinaryOverrides{})
+
+	cb := adapters.ExecutionCallbacks{
+		OnProgress: func(p domain.TargetProgressDTO) {
+			progressEvents = append(progressEvents, p)
+		},
+	}
+	_ = rProg.ExecuteTarget(t.Context(), "j_prog_cpu", domain.CreateJobRequestDTO{N: "1000000"}, domain.TargetSpecDTO{TargetID: domain.TargetCPUFibCalc}, cb)
+	_ = rProg.ExecuteTarget(t.Context(), "j_prog_gpu", domain.CreateJobRequestDTO{N: "1000000"}, domain.TargetSpecDTO{TargetID: domain.TargetGPUInproc}, cb)
+	rate := 1.75
+	maxUSD := 10.0
+	sshRes := rProg.ExecuteTarget(t.Context(), "j_prog_ssh", domain.CreateJobRequestDTO{N: "1000000", TimeoutSec: 7200}, domain.TargetSpecDTO{
+		TargetID:         domain.TargetColabGPU,
+		Provider:         domain.ProviderSSH,
+		SSHHost:          "10.0.0.42",
+		SSHPort:          2222,
+		SSHUser:          "ubuntu",
+		SSHKey:           "/home/ubuntu/.ssh/id_ed25519",
+		SSHKnownHosts:    "/home/ubuntu/.ssh/known_hosts",
+		RemoteWorkDir:    "/var/tmp/fibcolab",
+		HourlyRateUSD:    &rate,
+		MaxUSD:           &maxUSD,
+		ConfirmSpend:     true,
+		GPUTier:          "A100",
+		CheckpointPolicy: "auto",
+		Resume:           "prev_run",
+		FallbackCPU:      true,
+		LeaseFile:        "/tmp/leases.json",
+	}, cb)
+	if sshRes.Status != domain.JobStatusCompleted || !strings.HasPrefix(sshRes.Engine, "ssh-") {
+		t.Fatalf("SSH executeColab failed: %+v", sshRes)
+	}
+	if len(progressEvents) != 3 {
+		t.Fatalf("expected 3 universal progress events (CPU, GPU, SSH), got %d: %+v", len(progressEvents), progressEvents)
+	}
+
+	// Reject SSH execution without confirm_spend=true.
+	sshNoConsent := rProg.ExecuteTarget(t.Context(), "j_ssh_no", domain.CreateJobRequestDTO{N: "100"}, domain.TargetSpecDTO{
+		TargetID: domain.TargetColabGPU,
+		Provider: domain.ProviderSSH,
+		SSHHost:  "10.0.0.42",
+	}, adapters.ExecutionCallbacks{})
+	if sshNoConsent.ErrorCode != domain.ErrCodeUsage {
+		t.Errorf("SSH without confirm_spend expected ERR_USAGE, got %+v", sshNoConsent)
+	}
+
+	// BuildFibColabArgs for SSH emits --provider ssh, --yes-spend-usd, --timeout <= 43200s, and omits --yes-spend-cu.
+	sshArgs := adapters.BuildFibColabArgs(domain.CreateJobRequestDTO{N: "1M", TimeoutSec: 90000}, domain.TargetSpecDTO{
+		TargetID:         domain.TargetColabCrossVerify,
+		Provider:         domain.ProviderSSH,
+		SSHHost:          "10.0.0.42",
+		SSHPort:          2222,
+		SSHUser:          "ubuntu",
+		SSHKey:           "/id",
+		SSHKnownHosts:    "/kh",
+		RemoteWorkDir:    "/mnt/nvme/fib",
+		HourlyRateUSD:    &rate,
+		MaxUSD:           &maxUSD,
+		ConfirmSpend:     true,
+		GPUTier:          "L4",
+		CheckpointPolicy: "auto",
+		Resume:           "ckpt1",
+		FallbackCPU:      true,
+		LeaseFile:        "/leases.json",
+	}, 1_000_000, "fc-ssh-1", "/out.cert.json")
+	for _, want := range []string{"cross-verify", "--provider", "ssh", "--ssh-host", "10.0.0.42", "--yes-spend-usd", "--timeout", "43200s", "--checkpoint-policy", "auto", "--resume"} {
+		if !slices.Contains(sshArgs, want) {
+			t.Errorf("BuildFibColabArgs(SSH) missing %q in %v", want, sshArgs)
+		}
+	}
+	if slices.Contains(sshArgs, "--yes-spend-cu") {
+		t.Errorf("BuildFibColabArgs(SSH) must not emit --yes-spend-cu: %v", sshArgs)
+	}
+
+	// 3. VerifyArtifact decodes merkle_proof into VerifyResponseDTO.MerkleProof.
+	if wErr := art.WriteExport("sample.fibc", []byte("FIBC-stub")); wErr != nil {
+		t.Fatal(wErr)
+	}
+	rVer := adapters.New(tmpRepo, art).WithTestConfig("linux", func(_ context.Context, _ adapters.ProcessSpec) adapters.ProcessResult {
+		return adapters.ProcessResult{Stdout: []byte(`{"status":"VERIFIED_END_TO_END","verified":true,"n":94,"bitlen":65,"limbs":2,"fibc_sha256":"aa","sci":"1.97e+19","merkle_root_sha256":"bb","merkle_verified":true,"ed25519_verified":false,"verify_ms":5,"merkle_proof":{"chunk_index":0,"total_chunks":2,"chunk_bytes":1048576,"leaf_sha256":"11","root_sha256":"bb","siblings":[{"hash":"22","side":"right"}],"verified":true}}`)}
+	}, adapters.BinaryOverrides{})
+	idx0 := uint64(0)
+	vResp := rVer.VerifyArtifact(t.Context(), domain.VerifyRequestDTO{
+		Scope:             domain.ScopeExports,
+		ID:                "sample.fibc",
+		Verifier:          "fibtitan",
+		MerkleChunk:       "1M",
+		VerifyMerkleChunk: &idx0,
+	})
+	if !vResp.OK || vResp.MerkleProof == nil || !vResp.MerkleProof.Verified || len(vResp.MerkleProof.Siblings) != 1 || vResp.MerkleProof.Siblings[0].Side != "right" {
+		t.Fatalf("VerifyArtifact merkle_proof decode failed: %+v", vResp)
+	}
+
+	// 4. Local + WSL2 checkpoint inventory, resume_checkpoint_id wiring, and deletion.
+	localCPDir, err := art.CreateCheckpointDir("ckpt_win_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"checkpoint_version":"fibtitan-ckpt-v1","target_n":1000000,"step_m":500000,"bit_index":18,"state_repr":"raw","state_a_sha256":"a","state_b_sha256":"b","parent_cassini_ok":true,"state_a_mod_m1":1,"state_a_mod_m2":2,"state_b_mod_m1":3,"state_b_mod_m2":4,"manifest_sha256":"m"}`
+	if wErr := os.WriteFile(filepath.Join(localCPDir, "checkpoint.json"), []byte(manifest), 0o600); wErr != nil {
+		t.Fatal(wErr)
+	}
+
+	var sawResumeArg string
+	rCkpt := adapters.New(tmpRepo, art).WithTestConfig("windows", func(_ context.Context, spec adapters.ProcessSpec) adapters.ProcessResult {
+		if slices.Contains(spec.Args, "--list-checkpoints") {
+			return adapters.ProcessResult{Stdout: []byte(`[{"id":"ckpt_wsl_1","target_n":2000000000000,"step_m":1000000000000,"size_bytes":4096,"created_at":"2026-12-28T13:00:00Z","signed_ed25519":true}]`)}
+		}
+		if slices.Contains(spec.Args, "--cleanup-only") {
+			if slices.Contains(spec.Args, "/var/tmp/fibcockpit/checkpoints/ckpt_wsl_1") {
+				return adapters.ProcessResult{Stdout: []byte(`{"deleted":true}`)}
+			}
+			return adapters.ProcessResult{Stdout: []byte(`{"deleted":false}`)}
+		}
+		for i := 0; i < len(spec.Args)-1; i++ {
+			if spec.Args[i] == "--resume" {
+				sawResumeArg = spec.Args[i+1]
+			}
+		}
+		return adapters.ProcessResult{Stdout: []byte(`{"n":1000000,"regime":"R1","engine":"inproc","bitlen":694242,"limbs":10848,"fibc_sha256":"aa","sci":"1.95e+208987","sci_precision":7,"disk_released":true,"certificate":{"cert_version":"1.1"}}`)}
+	}, adapters.BinaryOverrides{WSLBin: "wsl.exe"})
+
+	listed, lErr := rCkpt.ListCheckpoints(t.Context())
+	if lErr != nil || len(listed.Checkpoints) != 2 {
+		t.Fatalf("ListCheckpoints merged = (%+v, %v), want 2", listed, lErr)
+	}
+	// Resume via resume_checkpoint_id on local inproc target passes local checkpoint path.
+	_ = rCkpt.ExecuteTarget(t.Context(), "j_res_loc", domain.CreateJobRequestDTO{N: "1000000"}, domain.TargetSpecDTO{
+		TargetID:           domain.TargetGPUInproc,
+		ResumeCheckpointID: "ckpt_win_1",
+	}, adapters.ExecutionCallbacks{})
+	if sawResumeArg != localCPDir {
+		t.Errorf("expected local --resume %q, got %q", localCPDir, sawResumeArg)
+	}
+	// Delete WSL checkpoint, then local checkpoint, then verify ErrNotFound + ErrInvalidID.
+	if dErr := rCkpt.DeleteCheckpoint(t.Context(), "ckpt_wsl_1"); dErr != nil {
+		t.Errorf("DeleteCheckpoint(ckpt_wsl_1) = %v", dErr)
+	}
+	if dErr := rCkpt.DeleteCheckpoint(t.Context(), "ckpt_win_1"); dErr != nil {
+		t.Errorf("DeleteCheckpoint(ckpt_win_1) = %v", dErr)
+	}
+	if dErr := rCkpt.DeleteCheckpoint(t.Context(), "missing_id"); !errors.Is(dErr, artifacts.ErrNotFound) {
+		t.Errorf("DeleteCheckpoint(missing) = %v, want ErrNotFound", dErr)
+	}
+	if dErr := rCkpt.DeleteCheckpoint(t.Context(), "../bad"); !errors.Is(dErr, artifacts.ErrInvalidID) {
+		t.Errorf("DeleteCheckpoint(../bad) = %v, want ErrInvalidID", dErr)
+	}
+}

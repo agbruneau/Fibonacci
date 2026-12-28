@@ -4,14 +4,17 @@
 package artifacts
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -23,6 +26,8 @@ import (
 const (
 	// MaxCertPreviewBytes caps .cert.json reads when building artifact previews.
 	MaxCertPreviewBytes = 64 * 1024
+	// MaxCheckpointManifestBytes caps fibtitan-ckpt-v1 checkpoint.json reads.
+	MaxCheckpointManifestBytes = 8192
 	// DefaultTicketTTL is the validity window of a single-use download ticket.
 	DefaultTicketTTL = 30 * time.Second
 	// WSLSpillBaseDir is the native ext4 root used for WSL2 spill (never /mnt/c).
@@ -30,6 +35,24 @@ const (
 	// WSLCheckpointBaseDir is the native ext4 root used for WSL2 checkpoints.
 	WSLCheckpointBaseDir = "/var/tmp/fibcockpit/checkpoints"
 )
+
+type checkpointManifestV1 struct {
+	CheckpointVersion string `json:"checkpoint_version"`
+	TargetN           uint64 `json:"target_n"`
+	StepM             uint64 `json:"step_m"`
+	BitIndex          uint64 `json:"bit_index"`
+	StateRepr         string `json:"state_repr"`
+	StateASHA256      string `json:"state_a_sha256"`
+	StateBSHA256      string `json:"state_b_sha256"`
+	ParentCassiniOK   bool   `json:"parent_cassini_ok"`
+	StateAModM1       uint64 `json:"state_a_mod_m1"`
+	StateAModM2       uint64 `json:"state_a_mod_m2"`
+	StateBModM1       uint64 `json:"state_b_mod_m1"`
+	StateBModM2       uint64 `json:"state_b_mod_m2"`
+	ManifestSHA256    string `json:"manifest_sha256"`
+	Ed25519Pubkey     string `json:"ed25519_pubkey,omitempty"`
+	Ed25519Sig        string `json:"ed25519_sig,omitempty"`
+}
 
 // Sentinel errors returned by Manager.
 var (
@@ -324,6 +347,24 @@ func (m *Manager) CreateCheckpointDir(jobID string) (string, error) {
 	return filepath.Join(m.dataDir, "checkpoints", jobID), nil
 }
 
+// CheckpointPath returns the confined local filesystem path for an existing checkpoint ID.
+func (m *Manager) CheckpointPath(id string) (string, error) {
+	if err := domain.ValidateArtifactID(id); err != nil {
+		return "", fmt.Errorf("%w: %w", ErrInvalidID, err)
+	}
+	if m.checkpointsRoot == nil {
+		return "", errors.New("artifacts: checkpoints root is closed")
+	}
+	info, err := m.checkpointsRoot.Lstat(id)
+	if err != nil {
+		return "", wrapRootLookupErr("checkpoints", id, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return "", fmt.Errorf("%w: checkpoints/%s", ErrNotFound, id)
+	}
+	return filepath.Join(m.dataDir, "checkpoints", id), nil
+}
+
 // PurgeCheckpointDir removes a per-job checkpoint directory strictly via checkpointsRoot.RemoveAll.
 func (m *Manager) PurgeCheckpointDir(jobID string) error {
 	if err := domain.ValidateArtifactID(jobID); err != nil {
@@ -333,6 +374,132 @@ func (m *Manager) PurgeCheckpointDir(jobID string) error {
 		return errors.New("artifacts: checkpoints root is closed")
 	}
 	return m.checkpointsRoot.RemoveAll(jobID)
+}
+
+// DeleteCheckpoint verifies that id exists as a non-symlink directory inside checkpointsRoot
+// and purges it completely (D-08, SEC-P2-01).
+func (m *Manager) DeleteCheckpoint(id string) error {
+	if err := domain.ValidateArtifactID(id); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidID, err)
+	}
+	if m.checkpointsRoot == nil {
+		return errors.New("artifacts: checkpoints root is closed")
+	}
+	info, err := m.checkpointsRoot.Lstat(id)
+	if err != nil {
+		return wrapRootLookupErr("checkpoints", id, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("%w: checkpoints/%s", ErrNotFound, id)
+	}
+	return m.checkpointsRoot.RemoveAll(id)
+}
+
+// ListCheckpoints enumerates valid fibtitan-ckpt-v1 checkpoint directories inside
+// the confined checkpointsRoot (os.Root), ignoring corrupted entries or symlinks.
+func (m *Manager) ListCheckpoints() ([]domain.CheckpointItemDTO, error) {
+	if m.checkpointsRoot == nil {
+		return []domain.CheckpointItemDTO{}, nil
+	}
+	entries, err := fs.ReadDir(m.checkpointsRoot.FS(), ".")
+	if err != nil {
+		return nil, fmt.Errorf("artifacts: list checkpoints: %w", err)
+	}
+	location := localCheckpointLocation()
+	items := make([]domain.CheckpointItemDTO, 0, len(entries))
+	for _, entry := range entries {
+		name := entry.Name()
+		if domain.ValidateArtifactID(name) != nil {
+			continue
+		}
+		info, lErr := m.checkpointsRoot.Lstat(name)
+		if lErr != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			continue
+		}
+		item, ok := m.inspectCheckpointDir(name, location)
+		if !ok {
+			continue
+		}
+		items = append(items, item)
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].CreatedAt != items[j].CreatedAt {
+			return items[i].CreatedAt > items[j].CreatedAt
+		}
+		return items[i].ID < items[j].ID
+	})
+	return items, nil
+}
+
+func (m *Manager) inspectCheckpointDir(id, location string) (domain.CheckpointItemDTO, bool) {
+	manifestPath := id + "/checkpoint.json"
+	f, err := m.checkpointsRoot.Open(manifestPath)
+	if err != nil {
+		return domain.CheckpointItemDTO{}, false
+	}
+	defer func() { _ = f.Close() }()
+
+	stat, statErr := f.Stat()
+	if statErr != nil || stat.IsDir() {
+		return domain.CheckpointItemDTO{}, false
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(f, MaxCheckpointManifestBytes+1))
+	if readErr != nil || len(raw) == 0 || len(raw) > MaxCheckpointManifestBytes {
+		return domain.CheckpointItemDTO{}, false
+	}
+
+	var manifest checkpointManifestV1
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if decErr := dec.Decode(&manifest); decErr != nil {
+		return domain.CheckpointItemDTO{}, false
+	}
+	if manifest.CheckpointVersion != "fibtitan-ckpt-v1" {
+		return domain.CheckpointItemDTO{}, false
+	}
+
+	totalSize := sumCheckpointDirBytes(m.checkpointsRoot, id)
+	return domain.CheckpointItemDTO{
+		ID:            id,
+		N:             manifest.TargetN,
+		M:             manifest.StepM,
+		Bitlen:        domain.EstimateBitlenExact(manifest.TargetN),
+		SizeBytes:     totalSize,
+		CreatedAt:     stat.ModTime().UTC().Format(time.RFC3339),
+		Location:      location,
+		SignedEd25519: manifest.Ed25519Pubkey != "" && manifest.Ed25519Sig != "",
+	}, true
+}
+
+func sumCheckpointDirBytes(root *os.Root, id string) uint64 {
+	entries, err := fs.ReadDir(root.FS(), id)
+	if err != nil {
+		return 0
+	}
+	var total uint64
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		info, iErr := e.Info()
+		if iErr != nil || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		if sz := info.Size(); sz > 0 {
+			total += uint64(sz)
+		}
+	}
+	return total
+}
+
+func localCheckpointLocation() string {
+	locByOS := map[string]string{
+		"windows": domain.CheckpointLocationWindows,
+	}
+	if loc, ok := locByOS[runtime.GOOS]; ok {
+		return loc
+	}
+	return domain.CheckpointLocationWSL2
 }
 
 // WSLSpillDir returns the strictly confined native ext4 WSL2 spill directory

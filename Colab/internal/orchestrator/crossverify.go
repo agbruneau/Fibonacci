@@ -92,6 +92,9 @@ func (o *Orchestrator) CrossVerify(ctx context.Context, req CrossVerifyRequest) 
 	if err != nil {
 		return nil, WithExitCode(ExitRuntimeIO, err)
 	}
+	if !sshMode {
+		o.emitProgress("bundle", 1, 7, start)
+	}
 
 	kp, err := generateEphemeralKeypair(localStage)
 	if err != nil {
@@ -120,9 +123,17 @@ func (o *Orchestrator) CrossVerify(ctx context.Context, req CrossVerifyRequest) 
 	if err != nil {
 		return nil, err
 	}
+	if sshMode {
+		o.emitProgress("provision", 1, 7, start)
+	} else {
+		o.emitProgress("provision", 2, 7, start)
+	}
+	lease.OnTeardown = func() {
+		o.emitProgress("teardown", 7, 7, start)
+	}
 
 	rep := newRunReport("cross-verify", "cross-verify", norm.N, offPlan, lease, norm.Precision, norm.ExportNotebookPath, bOut)
-	execErr := o.executeCrossVerifyInLease(runCtx, lease, norm, linuxArts, hostArts, kp, localStage, sshMode, workDir, rep)
+	execErr := o.executeCrossVerifyInLease(runCtx, lease, norm, linuxArts, hostArts, kp, localStage, sshMode, workDir, start, rep)
 	rep.SessionStopped = lease.Stopped
 	rep.RemotePurged = lease.Purged
 	rep.ElapsedMS = uint64(max(int64(0), time.Since(start).Milliseconds()))
@@ -223,6 +234,7 @@ func (o *Orchestrator) executeCrossVerifyInLease(
 	localStage string,
 	sshMode bool,
 	workDir string,
+	start time.Time,
 	rep *report.RunReport,
 ) error {
 	defer lease.Release()
@@ -232,12 +244,16 @@ func (o *Orchestrator) executeCrossVerifyInLease(
 	if err != nil {
 		return err
 	}
+	if sshMode {
+		o.emitProgress("bundle", 2, 7, start)
+	}
 
 	spillDir := lease.RemoteTmpDir + "/spill"
 	dp, vm, err := o.prepareRemoteCrossVerifyEnv(ctx, lease, req, linuxArts, spillDir, sshMode, workDir)
 	if err != nil {
 		return err
 	}
+	o.emitProgress("remote_build", 3, 7, start)
 	o.recordSSHRuntimeMeta(sshMode, vm, &rep.IOBackendMode, &rep.RemoteArch)
 
 	remoteSeed := lease.RemoteShmDir + "/ed25519.seed"
@@ -246,7 +262,7 @@ func (o *Orchestrator) executeCrossVerifyInLease(
 	if err := o.writeRemoteSecret(ctx, lease.SessionName, remoteSeed, kp.Seed); err != nil {
 		return err
 	}
-	if err := o.runTwoPassCrossVerify(ctx, lease, dp, vm, req, spillDir, remoteSeed, remoteCPUCert, remoteGPUCert); err != nil {
+	if err := o.runTwoPassCrossVerify(ctx, lease, dp, vm, req, spillDir, remoteSeed, remoteCPUCert, remoteGPUCert, start); err != nil {
 		o.handleSSHRemoteFailure(ctx, lease, sshMode, req.Checkpoint || req.Resume || req.CheckpointPolicy != "", workDir)
 		return err
 	}
@@ -260,7 +276,11 @@ func (o *Orchestrator) executeCrossVerifyInLease(
 	if req.PullFIBCPath != "" {
 		rep.PulledFIBCPath = req.PullFIBCPath
 	}
-	return o.finalizeCrossVerifyLocal(ctx, hostArts, localCPUCert, localGPUCert, kp.PubPath, req, rep)
+	if err := o.finalizeCrossVerifyLocal(ctx, hostArts, localCPUCert, localGPUCert, kp.PubPath, req, rep); err != nil {
+		return err
+	}
+	o.emitProgress("verify", 6, 7, start)
+	return nil
 }
 
 func (o *Orchestrator) ensureCrossVerifyLinuxArtifacts(
@@ -361,6 +381,7 @@ func (o *Orchestrator) runTwoPassCrossVerify(
 	vm *remoteprobe.VMInfo,
 	req CrossVerifyRequest,
 	spillDir, remoteSeed, remoteCPUCert, remoteGPUCert string,
+	start time.Time,
 ) error {
 	// Pass 1: CPU (fibcalc).
 	remoteCPUFIBC := ""
@@ -379,6 +400,7 @@ func (o *Orchestrator) runTwoPassCrossVerify(
 	if err := o.invokeRemoteFibcalc(ctx, lease, dp, vm, cpuRunReq, remoteCPUCert, remoteSeed, remoteCPUFIBC); err != nil {
 		return err
 	}
+	o.emitProgress("remote_cpu", 4, 7, start)
 
 	var cpuFIBCSha string
 	if req.RemoteFIBCVerify {
@@ -408,6 +430,7 @@ func (o *Orchestrator) runTwoPassCrossVerify(
 	if err := o.invokeRemoteFibtitan(ctx, lease, dp, gpuRunReq, spillDir, remoteGPUCert, remoteSeed, remoteGPUFIBC); err != nil {
 		return err
 	}
+	o.emitProgress("remote_gpu", 5, 7, start)
 
 	if req.RemoteFIBCVerify {
 		gpuFIBCSha, vErr := o.verifyRemoteFIBCAndUnlink(ctx, lease.SessionName, dp, remoteGPUFIBC, req.ChallengePrimes, req.MerkleChunk, false)

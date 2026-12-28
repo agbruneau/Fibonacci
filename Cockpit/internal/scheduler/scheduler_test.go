@@ -472,3 +472,62 @@ func TestSchedulerQueueFullQueuedCancelAndShutdownQueued(t *testing.T) {
 	}
 	_ = j1
 }
+
+func TestSchedulerShutdownSyncFlushesActiveAndQueuedComputeJobs(t *testing.T) {
+	t.Parallel()
+
+	started := make(chan struct{}, 1)
+	exec := &fakeExecutor{
+		fn: func(ctx context.Context, _ string, _ domain.CreateJobRequestDTO, spec domain.TargetSpecDTO, _ adapters.ExecutionCallbacks) domain.TargetResultDTO {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-ctx.Done()
+			time.Sleep(40 * time.Millisecond)
+			return domain.TargetResultDTO{TargetID: spec.TargetID, Engine: "cpu", Status: domain.JobStatusCanceled, ErrorCode: domain.ErrCodeCanceled}
+		},
+	}
+
+	hist := &fakeHistory{}
+	s := scheduler.New(scheduler.Config{
+		Executor:   exec,
+		Store:      hist,
+		MaxWorkers: 1,
+		MaxQueued:  4,
+	})
+
+	jRun, err := s.SubmitCompute(domain.CreateJobRequestDTO{N: "100", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	jQueue, err := s.SubmitCompute(domain.CreateJobRequestDTO{N: "200", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	shStart := time.Now()
+	shCtx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if shErr := s.Shutdown(shCtx); shErr != nil {
+		t.Fatalf("Shutdown failed: %v", shErr)
+	}
+	if elapsed := time.Since(shStart); elapsed > 500*time.Millisecond {
+		t.Errorf("Shutdown took %v, want < 500 ms", elapsed)
+	}
+
+	hist.mu.Lock()
+	recorded := append([]domain.JobDTO(nil), hist.jobs...)
+	hist.mu.Unlock()
+	if len(recorded) != 2 {
+		t.Fatalf("expected exactly 2 synchronously flushed CANCELED jobs (no duplicates), got %d: %+v", len(recorded), recorded)
+	}
+	seen := map[string]string{}
+	for _, j := range recorded {
+		seen[j.JobID] = j.Status
+	}
+	if seen[jRun.JobID] != domain.JobStatusCanceled || seen[jQueue.JobID] != domain.JobStatusCanceled {
+		t.Errorf("expected both running and queued jobs flushed as canceled, got %v", seen)
+	}
+}

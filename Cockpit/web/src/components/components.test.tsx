@@ -132,6 +132,41 @@ describe('UI Components', () => {
 
     await user.click(screen.getByRole('button', { name: /Confirmer la dépense/i }));
     expect(onConfirm).toHaveBeenCalledTimes(1);
+
+    // Unified USD / SSH mode displays USD currency and manual teardown warning.
+    rerender(
+      <ColabConfirmModal
+        open={false}
+        summary={null}
+        onConfirm={onConfirm}
+        onCancel={onCancel}
+      />,
+    );
+    rerender(
+      <ColabConfirmModal
+        open
+        summary={{
+          actionLabel: 'colab:gpu (SSH 10.0.0.42)',
+          gpuTier: 'ssh',
+          estimatedMaxCu: 15,
+          currency: 'USD',
+          provider: 'ssh',
+          sshHost: 'ubuntu@10.0.0.42:22',
+          hourlyRateUsd: 2.25,
+          estimatedMaxUsd: 15.0,
+          derivedTimeoutSec: 7200,
+        }}
+        onConfirm={onConfirm}
+        onCancel={onCancel}
+      />,
+    );
+    expect(screen.getByText(/Confirmation de dépense VM SSH \(USD\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/--yes-spend-usd/i)).toBeInTheDocument();
+    expect(screen.getByText(/2\.25 USD\/h/i)).toBeInTheDocument();
+    expect(screen.getByText(/résiliez manuellement/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /≤ 15\.00 USD/i })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Annuler' }));
+    expect(onCancel).toHaveBeenCalledTimes(2);
   });
 
   it('renders JobsDrawer with running progress, cancel, and inspect actions', async () => {

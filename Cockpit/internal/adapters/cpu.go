@@ -47,6 +47,9 @@ func BuildFibCalcArgs(req domain.CreateJobRequestDTO, spec domain.TargetSpecDTO,
 		args = append(args, "-format", "sci")
 	}
 	args = append(args, "-machine", "-q")
+	if !isListOrRange && n >= 1_000_000 {
+		args = append(args, "-progress-stderr")
+	}
 	args = appendFibCalcTuningArgs(args, req, spec)
 	if !isListOrRange && certOutPath != "" {
 		args = append(args, "-cert-out", certOutPath, "-merkle-chunk", merkleChunk)
@@ -175,7 +178,7 @@ func (r *Runner) executeCPU(
 		CaptureStdout: true,
 		WSLBinary:     r.wslBin(),
 		OnStdoutLine:  makeStreamLogger(cb.OnLog, "stdout"),
-		OnStderrLine:  makeStreamLogger(cb.OnLog, "stderr"),
+		OnStderrLine:  buildWorkerProgressStderrHandler(jobID, spec.TargetID, cb),
 	})
 
 	res.Logs = procRes.Logs

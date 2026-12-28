@@ -417,3 +417,54 @@ func TestComputeDAGErrorCases(t *testing.T) {
 		t.Fatalf("odd-length reduceBigWordsModM1 = %d, want %d", got, want)
 	}
 }
+
+func TestComputeSingleOnProgressCallback(t *testing.T) {
+	t.Parallel()
+
+	type progEvent struct {
+		phase     string
+		step      uint64
+		total     uint64
+		elapsedMS uint64
+	}
+	var events []progEvent
+	res, err := ComputeSingle(context.Background(), 1_000_000, Options{
+		SciPrecision:    7,
+		ChallengePrimes: 16,
+		EmitV11Stats:    true,
+		OnProgress: func(phase string, step, total, elapsedMS uint64) {
+			events = append(events, progEvent{phase: phase, step: step, total: total, elapsedMS: elapsedMS})
+		},
+	})
+	if err != nil || res == nil || res.Regime != "R1" {
+		t.Fatalf("ComputeSingle(1M) failed: res=%+v err=%v", res, err)
+	}
+	if len(events) < 2 {
+		t.Fatalf("expected >= 2 progress events (inproc_doubling + inproc_cert), got %+v", events)
+	}
+
+	var prevDoublingStep uint64
+	var sawDoublingFinal, sawCert bool
+	for _, ev := range events {
+		switch ev.phase {
+		case "inproc_doubling":
+			if ev.step <= prevDoublingStep || ev.step > ev.total || ev.total == 0 {
+				t.Errorf("invalid inproc_doubling progression: %+v (prev=%d)", ev, prevDoublingStep)
+			}
+			prevDoublingStep = ev.step
+			if ev.step == ev.total {
+				sawDoublingFinal = true
+			}
+		case "inproc_cert":
+			if ev.step != 1 || ev.total != 1 {
+				t.Errorf("invalid inproc_cert event: %+v", ev)
+			}
+			sawCert = true
+		default:
+			t.Errorf("unexpected phase %q", ev.phase)
+		}
+	}
+	if !sawDoublingFinal || !sawCert {
+		t.Errorf("missing terminal events: sawDoublingFinal=%v sawCert=%v events=%+v", sawDoublingFinal, sawCert, events)
+	}
+}

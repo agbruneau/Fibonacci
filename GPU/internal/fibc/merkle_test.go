@@ -214,6 +214,27 @@ func TestMerkleInclusionProofAllChunks(t *testing.T) {
 			if vErr := VerifyMerkleInclusion(chunk, proof, wantRoot); vErr != nil {
 				t.Fatalf("numChunks=%d idx=%d VerifyMerkleInclusion error: %v", numChunks, idx, vErr)
 			}
+			if proof.LeafHash != hashMerkleLeaf(idx, chunk) {
+				t.Fatalf("numChunks=%d idx=%d LeafHash mismatch", numChunks, idx)
+			}
+			if proof.Siblings == nil || proof.SiblingSides == nil || len(proof.Siblings) != len(proof.SiblingSides) {
+				t.Fatalf("numChunks=%d idx=%d non-nil/length mismatch: sibs=%d sides=%d", numChunks, idx, len(proof.Siblings), len(proof.SiblingSides))
+			}
+			// Verify bottom-up reconstruction using LeafHash + Siblings + SiblingSides.
+			acc := proof.LeafHash
+			for sIdx, sib := range proof.Siblings {
+				switch proof.SiblingSides[sIdx] {
+				case "right":
+					acc = hashMerkleNode(acc, sib)
+				case "left":
+					acc = hashMerkleNode(sib, acc)
+				default:
+					t.Fatalf("numChunks=%d idx=%d invalid sibling side %q", numChunks, idx, proof.SiblingSides[sIdx])
+				}
+			}
+			if acc != wantRoot {
+				t.Fatalf("numChunks=%d idx=%d bottom-up side reconstruction mismatch", numChunks, idx)
+			}
 
 			// 1-bit corruption in chunk data must fail.
 			badChunk := append([]byte(nil), chunk...)
