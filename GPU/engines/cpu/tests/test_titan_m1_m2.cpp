@@ -1611,6 +1611,8 @@ void test_r3_ooc_f1m_three_io_backends_and_jsonl_done() {
             opts.leaf_mul_hook = make_cpu_leaf_mul_hook(pool);
 
             u64 peak_disk = 0ULL;
+            u64 total_read = 0ULL;
+            u64 total_write = 0ULL;
             std::string reported_backend;
             TitanCommittedItem committed;
             std::vector<u64> proof_res;
@@ -1621,11 +1623,13 @@ void test_r3_ooc_f1m_three_io_backends_and_jsonl_done() {
                     return primes;
                 },
                 [&](int, const std::vector<u64>& res) { proof_res = res; },
-                &peak_disk, &reported_backend);
+                &peak_disk, &reported_backend, &total_read, &total_write);
 
             TITAN_REQUIRE(committed.fibc_sha256 == want_sha);
             TITAN_REQUIRE(committed.sci == want_sci);
             TITAN_REQUIRE(peak_disk > 0ULL);
+            TITAN_REQUIRE(total_read > 0ULL);
+            TITAN_REQUIRE(total_write > 0ULL);
             TITAN_REQUIRE(!reported_backend.empty());
             if (bc.force_buf) {
                 TITAN_REQUIRE(reported_backend == "buffered_fadvise");
@@ -1682,6 +1686,10 @@ void test_r3_ooc_f1m_three_io_backends_and_jsonl_done() {
                 const std::string& mode = it->second.as_string();
                 TITAN_REQUIRE(mode == "io_uring_direct" || mode == "pread_pool_direct" ||
                               mode == "buffered_fadvise");
+                const auto it_r = obj.find("total_read_bytes");
+                const auto it_w = obj.find("total_write_bytes");
+                TITAN_REQUIRE(it_r != obj.end() && it_r->second.as_u64() > 0ULL);
+                TITAN_REQUIRE(it_w != obj.end() && it_w->second.as_u64() > 0ULL);
                 saw_done_with_backend = true;
             }
         }

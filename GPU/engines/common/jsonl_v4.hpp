@@ -390,11 +390,19 @@ inline void emit_done(std::ostream& out,
                       size_t items_completed,
                       u64 peak_disk_bytes,
                       u64 ram_peak_bytes,
-                      std::string_view io_backend_mode = {}) {
+                      std::string_view io_backend_mode = {},
+                      u64 total_read_bytes = 0ULL,
+                      u64 total_write_bytes = 0ULL) {
     out << "{\"type\":\"DONE\",\"protocol_version\":4,\"items_completed\":" << items_completed
         << ",\"peak_disk_bytes\":" << peak_disk_bytes << ",\"ram_peak_bytes\":" << ram_peak_bytes;
     if (!io_backend_mode.empty()) {
         out << ",\"io_backend_mode\":" << escape_json_string(io_backend_mode);
+    }
+    if (total_read_bytes > 0ULL) {
+        out << ",\"total_read_bytes\":" << total_read_bytes;
+    }
+    if (total_write_bytes > 0ULL) {
+        out << ",\"total_write_bytes\":" << total_write_bytes;
     }
     out << "}\n" << std::flush;
 }
@@ -624,6 +632,8 @@ inline int run_worker_stdio_v4(
         };
 
         u64 peak_disk_bytes = 0ULL;
+        u64 total_read_bytes = 0ULL;
+        u64 total_write_bytes = 0ULL;
         std::string io_backend_mode;
         execute_dag_session(
             targets, parsed_dag.get(), opts, pool,
@@ -666,11 +676,13 @@ inline int run_worker_stdio_v4(
                 jsonl::emit_proof_item(out, idx, residues);
             },
             &peak_disk_bytes,
-            &io_backend_mode);
+            &io_backend_mode,
+            &total_read_bytes,
+            &total_write_bytes);
 
         tmp_guard.armed = false;  // Hand off committed .fibc.tmp to Go verifier for atomic rename.
         jsonl::emit_done(out, targets.size(), peak_disk_bytes, detail::read_vm_hwm_bytes(),
-                         io_backend_mode);
+                         io_backend_mode, total_read_bytes, total_write_bytes);
         return 0;
     } catch (const std::exception& ex) {
         jsonl::emit_error(out, ex.what());

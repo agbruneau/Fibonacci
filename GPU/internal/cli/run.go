@@ -58,23 +58,27 @@ type DoctorJSONReport struct {
 
 // CalcJSONReport is the structured JSON output emitted by `fibtitan calc --json`.
 type CalcJSONReport struct {
-	N              uint64                  `json:"n"`
-	Regime         string                  `json:"regime"`
-	Engine         string                  `json:"engine"`
-	Bitlen         uint64                  `json:"bitlen"`
-	Limbs          uint64                  `json:"limbs"`
-	FIBCSHA256     string                  `json:"fibc_sha256"`
-	BoundarySHA256 string                  `json:"boundary_sha256"`
-	Sci            string                  `json:"sci"`
-	SciPrecision   int                     `json:"sci_precision"`
-	PeakDiskBytes  uint64                  `json:"peak_disk_bytes"`
-	RAMPeakBytes   uint64                  `json:"ram_peak_bytes"`
-	ElapsedMS      uint64                  `json:"elapsed_ms"`
-	LocalCUCost    uint64                  `json:"local_cu_cost"`
-	DiskReleased   bool                    `json:"disk_released"`
-	OutputPath     string                  `json:"output_path,omitempty"`
-	CertPath       string                  `json:"cert_path,omitempty"`
-	Certificate    oracle.TitanCertificate `json:"certificate"`
+	N               uint64                  `json:"n"`
+	Regime          string                  `json:"regime"`
+	Engine          string                  `json:"engine"`
+	Bitlen          uint64                  `json:"bitlen"`
+	Limbs           uint64                  `json:"limbs"`
+	FIBCSHA256      string                  `json:"fibc_sha256"`
+	BoundarySHA256  string                  `json:"boundary_sha256"`
+	Sci             string                  `json:"sci"`
+	SciPrecision    int                     `json:"sci_precision"`
+	PeakDiskBytes   uint64                  `json:"peak_disk_bytes"`
+	RAMPeakBytes    uint64                  `json:"ram_peak_bytes"`
+	TotalReadBytes  uint64                  `json:"total_read_bytes,omitempty"`
+	TotalWriteBytes uint64                  `json:"total_write_bytes,omitempty"`
+	SustainedIOGBs  float64                 `json:"sustained_io_gbs,omitempty"`
+	IOBackendMode   string                  `json:"io_backend_mode,omitempty"`
+	ElapsedMS       uint64                  `json:"elapsed_ms"`
+	LocalCUCost     uint64                  `json:"local_cu_cost"`
+	DiskReleased    bool                    `json:"disk_released"`
+	OutputPath      string                  `json:"output_path,omitempty"`
+	CertPath        string                  `json:"cert_path,omitempty"`
+	Certificate     oracle.TitanCertificate `json:"certificate"`
 }
 
 // ListJSONReport is the structured JSON output emitted by `fibtitan list --json`.
@@ -118,9 +122,11 @@ type VerifyJSONReport struct {
 }
 
 type runner struct {
-	probeFn     func(ctx context.Context, spillDir, workerDir string) (*sysinfo.HostInfo, error)
-	probeRAMFn  func() (uint64, uint64, error)
-	runWorkerFn func(ctx context.Context, cfg protocol.SessionConfig) (*protocol.SessionResult, error)
+	probeFn         func(ctx context.Context, spillDir, workerDir string) (*sysinfo.HostInfo, error)
+	probeRAMFn      func() (uint64, uint64, error)
+	runWorkerFn     func(ctx context.Context, cfg protocol.SessionConfig) (*protocol.SessionResult, error)
+	binE2ETargetN   uint64
+	afterStepHookFn func(stepN uint64, spillDir, ckptDir string)
 }
 
 func defaultRunner() *runner {
@@ -150,7 +156,7 @@ func (r *runner) run(ctx context.Context, args []string, stdout, stderr io.Write
 		return ExitUsage
 	}
 
-	if cmd.Timeout > 0 {
+	if cmd.Timeout > 0 && cmd.Subcommand != "campaign" {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, cmd.Timeout)
 		defer cancel()
@@ -185,6 +191,8 @@ func (r *runner) dispatch(ctx context.Context, cmd *Command, stdout, stderr io.W
 		return r.runList(ctx, cmd, stdout, stderr)
 	case "verify":
 		return r.runVerify(cmd, stdout)
+	case "campaign":
+		return r.runCampaign(ctx, cmd, stdout, stderr)
 	default:
 		return fmt.Errorf("%w: unsupported subcommand %q", ErrUsage, cmd.Subcommand)
 	}
@@ -372,22 +380,26 @@ func (r *runner) runCalcWorker(ctx context.Context, cmd *Command, targetN uint64
 	}
 	item := sessRes.Items[0]
 	return &CalcJSONReport{
-		N:              item.N,
-		Regime:         item.Regime,
-		Engine:         item.Engine,
-		Bitlen:         item.Bitlen,
-		Limbs:          item.Limbs,
-		FIBCSHA256:     item.FIBCSHA256,
-		BoundarySHA256: item.BoundarySHA256,
-		Sci:            item.Sci,
-		SciPrecision:   cmd.Precision,
-		PeakDiskBytes:  sessRes.PeakDiskBytes,
-		RAMPeakBytes:   sessRes.RAMPeakBytes,
-		ElapsedMS:      sessRes.ElapsedMS,
-		LocalCUCost:    0,
-		DiskReleased:   true,
-		OutputPath:     cmd.Output,
-		Certificate:    item.Certificate,
+		N:               item.N,
+		Regime:          item.Regime,
+		Engine:          item.Engine,
+		Bitlen:          item.Bitlen,
+		Limbs:           item.Limbs,
+		FIBCSHA256:      item.FIBCSHA256,
+		BoundarySHA256:  item.BoundarySHA256,
+		Sci:             item.Sci,
+		SciPrecision:    cmd.Precision,
+		PeakDiskBytes:   sessRes.PeakDiskBytes,
+		RAMPeakBytes:    sessRes.RAMPeakBytes,
+		TotalReadBytes:  sessRes.TotalReadBytes,
+		TotalWriteBytes: sessRes.TotalWriteBytes,
+		SustainedIOGBs:  computeSustainedIOGBs(sessRes.TotalReadBytes, sessRes.TotalWriteBytes, sessRes.ElapsedMS),
+		IOBackendMode:   sessRes.IOBackendMode,
+		ElapsedMS:       sessRes.ElapsedMS,
+		LocalCUCost:     0,
+		DiskReleased:    true,
+		OutputPath:      cmd.Output,
+		Certificate:     item.Certificate,
 	}, nil
 }
 
@@ -520,25 +532,30 @@ func (r *runner) runListWorker(ctx context.Context, cmd *Command, dagPlan *dag.P
 		return nil, err
 	}
 	items := make([]CalcJSONReport, len(sessRes.Items))
+	sustained := computeSustainedIOGBs(sessRes.TotalReadBytes, sessRes.TotalWriteBytes, sessRes.ElapsedMS)
 	for i := range sessRes.Items {
 		it := &sessRes.Items[i]
 		items[i] = CalcJSONReport{
-			N:              it.N,
-			Regime:         it.Regime,
-			Engine:         it.Engine,
-			Bitlen:         it.Bitlen,
-			Limbs:          it.Limbs,
-			FIBCSHA256:     it.FIBCSHA256,
-			BoundarySHA256: it.BoundarySHA256,
-			Sci:            it.Sci,
-			SciPrecision:   cmd.Precision,
-			PeakDiskBytes:  sessRes.PeakDiskBytes,
-			RAMPeakBytes:   sessRes.RAMPeakBytes,
-			ElapsedMS:      sessRes.ElapsedMS,
-			LocalCUCost:    0,
-			DiskReleased:   true,
-			OutputPath:     cmd.Output,
-			Certificate:    it.Certificate,
+			N:               it.N,
+			Regime:          it.Regime,
+			Engine:          it.Engine,
+			Bitlen:          it.Bitlen,
+			Limbs:           it.Limbs,
+			FIBCSHA256:      it.FIBCSHA256,
+			BoundarySHA256:  it.BoundarySHA256,
+			Sci:             it.Sci,
+			SciPrecision:    cmd.Precision,
+			PeakDiskBytes:   sessRes.PeakDiskBytes,
+			RAMPeakBytes:    sessRes.RAMPeakBytes,
+			TotalReadBytes:  sessRes.TotalReadBytes,
+			TotalWriteBytes: sessRes.TotalWriteBytes,
+			SustainedIOGBs:  sustained,
+			IOBackendMode:   sessRes.IOBackendMode,
+			ElapsedMS:       sessRes.ElapsedMS,
+			LocalCUCost:     0,
+			DiskReleased:    true,
+			OutputPath:      cmd.Output,
+			Certificate:     it.Certificate,
 		}
 	}
 	return &ListJSONReport{
@@ -754,6 +771,7 @@ Usage:
   fibtitan verify <path> [flags]
   fibtitan plan <N> [flags]
   fibtitan doctor [flags]
+  fibtitan campaign [flags]
   fibtitan version | -v | --version
   fibtitan help | -h | --help
 
@@ -783,8 +801,24 @@ Flags:
   --timeout <duration>                     Global timeout (default: 120m for calc/list; exit 5 on expiration)
   --json                                   Emit structured JSON output on stdout
   -q, --quiet                              Suppress progress and non-essential output
+
+Campaign flags (fibtitan campaign):
+  --profile <A|B>                          Disk campaign profile (default: A)
+  --steps <N1,N2,...>                      Override default ordered campaign milestones
+  --dry-run                                Run doctor + plan pre-flight only (0 bytes written)
+  --max-tbw-gib <uint>                     Fail-closed cumulative TBW ceiling in GiB (default: 2500)
+  --min-nvme-gbs <float>                   Minimum sustained I/O on 500B in GB/s (default: 3.0)
+  --out-dir <dir>                          Directory for archived TitanCerts and campaign reports
+  --include-1t-bin-e2e                     Opt-in F(1T) bin + Merkle 16M verify + immediate delete
 `
 	_, _ = io.WriteString(w, helpText)
+}
+
+func computeSustainedIOGBs(readBytes, writeBytes, elapsedMS uint64) float64 {
+	if elapsedMS == 0 || (readBytes == 0 && writeBytes == 0) {
+		return 0.0
+	}
+	return (float64(readBytes) + float64(writeBytes)) / (float64(elapsedMS) * 1e6)
 }
 
 func durationToUint64MS(d time.Duration) uint64 {

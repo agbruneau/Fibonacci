@@ -83,17 +83,50 @@ test -z "$(ls -A "$SPILL_TMP")" && test -z "$(ls -A "$CKPT_TMP")"
 rmdir "$SPILL_TMP" "$CKPT_TMP"
 ```
 
-## 5. Protocole Exécutable de Campagne Locale Profil A (`C:` `~412 Gio`, `0 CU`) & Profil B
+## 5. Harnais Automatisé de Campagne Trans-Téra (`fibtitan campaign` & `scripts/campaign-win.ps1`, `0 CU`)
 
 > [!IMPORTANT]
-> **Garde TBW (`R-04`)** : ne jamais engager `F(1T)..F(2,42T)` avant fermeture complète des tests M2 (`E-15`, `E-16`, `io_uring`, GPU-Garner, `SHA-NI`) et validation `0 o` résiduel sur `--leaf-limbs 64`.
+> **Garde TBW (`R-04`, `SEC-P3-01..04`)** : `fibtitan campaign` remplace le protocole manuel en 7 étapes par une exécution automatisée *fail-closed* : contrôle pré-vol `doctor` + `plan` sur tous les paliers avant le 1er tir, garde TBW cumulée (`--max-tbw-gib 2500` défaut, alimentée par `SlabDiskTracker::total_write_bytes` via JSONL v4 `DONE`), débit soutenu `F(500B) >= 3,0 Go/s` (`--min-nvme-gbs`), vérification post-palier `0 o` résiduel (`D-08`) et rapport atomique `campaign_report.json` (`fibtitan-campaign-v1`) + `campaign_report.md` (`[MESURÉ]`).
 
-### Étape 0 — Pré-vol, `SparseFile` & Compteur SMART (`R-01`, `R-04`)
+### Commandes rapides `fibtitan campaign` (`0 CU`)
 
-1. Sous WSL2, vérifier `./build/fibtitan doctor --json` : confirmer `"local_cu_cost": 0`, `wsl_mnt_c_free_bytes >= 447 Gio`, `disk_usable_bytes >= 412 Gio`, `"disk_profile": "A"`, `spill_fs_safe: true` et présence de `fibtitan-cuda`.
-2. Sous PowerShell Windows, relever `(Get-PSDrive C).Free`, confirmer `SparseFile` actif via `fsutil sparse queryflag <chemin-ext4.vhdx>`, noter la taille allouée initiale (`VHDX_Phys_avant`) et le compteur SMART `Data Units Written`.
-3. Créer les dossiers de travail dédiés : `mkdir -p /var/tmp/fibtitan_spill ~/fibtitan_ckpt ~/fibtitan_certs`.
-4. Note sur le délai : `calc` et `list` appliquent désormais un délai par défaut de **`120m` (`7 200 s`)** sans drapeau requis (les commandes ci-dessous explicitent `--timeout 120m` à titre documentaire ; toute autre durée `--timeout <durée>` le surcharge).
+```bash
+cd /mnt/c/Github/Fib/GPU
+
+# 1. Pré-vol --dry-run Profil A (250B..2420B, 0 octet écrit sur disque)
+./build/fibtitan campaign --profile A --dry-run --json
+
+# 2. Validation déterministe OOC R3 sur F(1M) (--leaf-limbs 64, 0 o résiduel D-08)
+./build/fibtitan campaign --profile A --steps 1M --leaf-limbs 64 \
+  --spill-dir /var/tmp/fibtitan_ci_test --out-dir /tmp/fibtitan_camp_1m --json
+
+# 3. Campagne Profil B sur volume NVMe dédié >= 1 To (Linux autonome, sans dépendance Windows)
+./build/fibtitan campaign --profile B --max-tbw-gib 5000 \
+  --spill-dir /mnt/nvme0/fibtitan_spill --checkpoint-dir /mnt/nvme0/fibtitan_ckpt \
+  --out-dir ./campaign_profile_b --json
+```
+
+```powershell
+# 4. Wrapper hôte Windows PowerShell 5.1 : contrôle VHDX SparseFile, métrologie VHDX_Phys_avant/pic/apres (t+5s, reclaim_ratio >= 0,90) et SMART smartctl facultatif
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\campaign-win.ps1 -Profile A -DryRun
+
+# 5. Tir opt-in station locale RTX 5080 Profil A (0 CU, hors CI — clôture ISS-01 & ASM-05)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\campaign-win.ps1 `
+  -Profile A -MaxTbwGib 2500 -MinNvmeGbs 3.0 -Include1TBinE2E -OutDir .\campaign_profile_a
+```
+
+### Paliers par défaut & Coupe-circuits *fail-closed*
+
+| Profil | Paliers par défaut | Compact / `p` / `primes` | Coupe-circuits automatiques (`ExitRuntimeIO = 4`) |
+|---|---|---|---|
+| **Profil A** (`C:` local, `0 CU`) | `250B` → `500B` → `1T` → `1500B` → `2T` → `2420B` | `off` (`250B..2T`), `sb2` + `p=34` + `primes=32` (`2420B`) | `min(statfs(spill), statfs("/mnt/c")) >= peak + 35 Gio`, `ProjectedTBWGiB <= 2500`, débit `500B >= 3,0 Go/s`, `reclaim_ratio >= 0,90` à `t + 5 s` après `1T`, `0 o` résiduel `D-08` |
+| **Profil B** (NVMe `>= 1 To`) | `3210B` → `4T` → `4390B` | `off` (`3210B`, `4390B`), `sb2` (`4T`) | `disk_profile == "B"` (`>= 515 Gio` libres) + garde par palier `peak + 35 Gio` (`~863 Gio` pour `4390B`), relèvement explicite `--max-tbw-gib`, `0 o` résiduel `D-08` |
+
+### Étape 0 — Pré-vol manuel de référence (`R-01`, `R-04`)
+
+1. Sous WSL2, vérifier `./build/fibtitan doctor --json` : confirmer `"local_cu_cost": 0`, `"io_backend_mode": "io_uring_direct"` (ou `"pread_pool_direct"` sous `seccomp`), `wsl_mnt_c_free_bytes >= 447 Gio`, `disk_usable_bytes >= 412 Gio`, `spill_fs_safe: true` et présence de `fibtitan-cuda`.
+2. Sous PowerShell Windows, confirmer `SparseFile` actif via `fsutil sparse queryflag <chemin-ext4.vhdx>` (contrôlé automatiquement *fail-closed* par `scripts/campaign-win.ps1`).
+3. Le délai par palier est dérivé automatiquement par `max(120m, 2 * estimated_cost_sec)` et surchargeable par `--timeout <durée>`. Opt-in `--include-1t-bin-e2e` produit `fib_1T_e2e.fibc` (`--merkle-chunk 16M`), vérifie `VERIFIED_END_TO_END` + `merkle_verified: true`, puis supprime immédiatement `.fibc` (`D-08`).
 
 ### Étape 1 — `F(250B)` (`<= 4 min`, `peak <= 45 Gio`)
 

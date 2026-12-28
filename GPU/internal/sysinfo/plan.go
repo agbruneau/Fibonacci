@@ -22,28 +22,31 @@ type PlanOptions struct {
 
 // ExecutionPlan is the deterministic pre-flight plan emitted by plan and consumed by calc/list.
 type ExecutionPlan struct {
-	N               uint64 `json:"n"`
-	Regime          string `json:"regime"`
-	Engine          string `json:"engine"`
-	Strategy        string `json:"strategy"`
-	Bitlen          uint64 `json:"bitlen"`
-	Limbs           uint64 `json:"limbs"`
-	ResultBytes     uint64 `json:"result_bytes"`
-	LeafLimbs       uint64 `json:"leaf_limbs"`
-	LeafNTTLen      uint64 `json:"leaf_ntt_len"`
-	ToomChain       []int  `json:"toom_chain,omitempty"`
-	CompactRoot     int    `json:"compact_root"`
-	RAMMode         string `json:"ram_mode,omitempty"`
-	PeakRAMBytes    uint64 `json:"peak_ram_bytes"`
-	PeakDiskBytes   uint64 `json:"peak_disk_bytes"`
-	RAMAvailBytes   uint64 `json:"ram_avail_bytes"`
-	DiskFreeBytes   uint64 `json:"disk_free_bytes"`
-	DiskUsableBytes uint64 `json:"disk_usable_bytes"`
-	DiskProfile     string `json:"disk_profile,omitempty"`
-	ProbeInvoked    bool   `json:"probe_invoked"`
-	LocalCUCost     uint64 `json:"local_cu_cost"`
-	OK              bool   `json:"ok"`
-	Reason          string `json:"reason,omitempty"`
+	N                 uint64  `json:"n"`
+	Regime            string  `json:"regime"`
+	Engine            string  `json:"engine"`
+	Strategy          string  `json:"strategy"`
+	Bitlen            uint64  `json:"bitlen"`
+	Limbs             uint64  `json:"limbs"`
+	ResultBytes       uint64  `json:"result_bytes"`
+	LeafLimbs         uint64  `json:"leaf_limbs"`
+	LeafNTTLen        uint64  `json:"leaf_ntt_len"`
+	ToomChain         []int   `json:"toom_chain,omitempty"`
+	CompactRoot       int     `json:"compact_root"`
+	RAMMode           string  `json:"ram_mode,omitempty"`
+	PeakRAMBytes      uint64  `json:"peak_ram_bytes"`
+	PeakDiskBytes     uint64  `json:"peak_disk_bytes"`
+	EstimatedCostSec  float64 `json:"estimated_cost_sec,omitempty"`
+	EstimatedRWFactor float64 `json:"estimated_rw_factor,omitempty"`
+	EstimatedTBWGiB   float64 `json:"estimated_tbw_gib,omitempty"`
+	RAMAvailBytes     uint64  `json:"ram_avail_bytes"`
+	DiskFreeBytes     uint64  `json:"disk_free_bytes"`
+	DiskUsableBytes   uint64  `json:"disk_usable_bytes"`
+	DiskProfile       string  `json:"disk_profile,omitempty"`
+	ProbeInvoked      bool    `json:"probe_invoked"`
+	LocalCUCost       uint64  `json:"local_cu_cost"`
+	OK                bool    `json:"ok"`
+	Reason            string  `json:"reason,omitempty"`
 }
 
 // Next15SmoothLen returns the smallest M = r0 * 2^k (r0 in {1,3,5,15}, 0 <= k <= 32)
@@ -246,6 +249,9 @@ func planR3OOC(opts PlanOptions, engine string, parentLimbs, leafLimbs uint64, h
 	plan.RAMMode = toomPlan.RAMMode
 	plan.PeakRAMBytes = toomPlan.PeakRAMBytes
 	plan.PeakDiskBytes = satAdd64(toomPlan.PeakDiskBytes, toomPlan.CheckpointBytes)
+	plan.EstimatedCostSec = toomPlan.EstimatedCostSec
+	plan.EstimatedRWFactor = toomPlan.EstimatedRWFactor
+	plan.EstimatedTBWGiB = estimateStepTBWGiB(plan.PeakDiskBytes, toomPlan.EstimatedRWFactor, opts.Format == "bin", plan.ResultBytes)
 	switch {
 	case toomPlan.RAMMode == "100%_RAM":
 		plan.Strategy = "ooc-toom-ram"
@@ -358,4 +364,21 @@ func scaleRatioCeil(val, num, den uint64) uint64 {
 		return satAdd64(q, 1)
 	}
 	return q
+}
+
+// estimateStepTBWGiB projects write volume in GiB from PeakDiskBytes and EstimatedRWFactor
+// (plus FIBC result size when opt-in bin output is enabled).
+func estimateStepTBWGiB(peakDiskBytes uint64, rwFactor float64, includeBin bool, resultBytes uint64) float64 {
+	var writeBytes float64
+	if peakDiskBytes > 0 {
+		writeMult := 1.0 + math.Min(1.0, max(0.0, rwFactor)/60.0)
+		writeBytes += float64(peakDiskBytes) * writeMult
+	}
+	if includeBin && resultBytes > 0 {
+		writeBytes += float64(resultBytes)
+	}
+	if writeBytes <= 0 {
+		return 0
+	}
+	return writeBytes / float64(giBBytes)
 }

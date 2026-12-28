@@ -1593,3 +1593,88 @@ func TestDefaultCalcListTimeout120mAndOverride(t *testing.T) {
 		t.Errorf("help text missing 'default: 120m': %s", helpOut.String())
 	}
 }
+
+func TestRunCalcWorkerPropagatesDiskTelemetry(t *testing.T) {
+	t.Parallel()
+
+	var baselineOut bytes.Buffer
+	if code := Run(context.Background(), []string{"calc", "1000", "--json"}, &baselineOut, &bytes.Buffer{}); code != ExitOK {
+		t.Fatalf("baseline calc 1000 failed: code=%d", code)
+	}
+	var baseline CalcJSONReport
+	if err := json.Unmarshal(baselineOut.Bytes(), &baseline); err != nil {
+		t.Fatalf("unmarshal baseline: %v", err)
+	}
+
+	mockHost := &sysinfo.HostInfo{
+		OS:              runtime.GOOS,
+		Arch:            runtime.GOARCH,
+		CPUCores:        8,
+		RAMTotalBytes:   64 << 30,
+		RAMAvailBytes:   50 << 30,
+		SpillDir:        t.TempDir(),
+		SpillFS:         "ext4",
+		SpillFSSafe:     true,
+		DiskFreeBytes:   500 << 30,
+		DiskUsableBytes: 465 << 30,
+		DiskProfile:     sysinfo.DiskProfileA,
+		CPUWorkerPath:   "/mock/fibtitan-cpu",
+		IOBackendMode:   sysinfo.IOBackendPreadPoolDirect,
+	}
+
+	makeRunner := func(elapsedMS uint64) *runner {
+		return &runner{
+			probeFn:    func(context.Context, string, string) (*sysinfo.HostInfo, error) { return mockHost, nil },
+			probeRAMFn: func() (uint64, uint64, error) { return 64 << 30, 50 << 30, nil },
+			runWorkerFn: func(_ context.Context, cfg protocol.SessionConfig) (*protocol.SessionResult, error) {
+				return &protocol.SessionResult{
+					PeakDiskBytes:   2 << 20,
+					RAMPeakBytes:    32 << 20,
+					TotalReadBytes:  3_000_000_000,
+					TotalWriteBytes: 1_500_000_000,
+					IOBackendMode:   sysinfo.IOBackendPreadPoolDirect,
+					ElapsedMS:       elapsedMS,
+					Items: []protocol.CommittedResult{{
+						N:              1000,
+						Engine:         "cpu",
+						Regime:         cfg.Init.Regime,
+						Bitlen:         baseline.Bitlen,
+						Limbs:          baseline.Limbs,
+						FIBCSHA256:     baseline.FIBCSHA256,
+						BoundarySHA256: baseline.BoundarySHA256,
+						Sci:            baseline.Sci,
+						Certificate:    baseline.Certificate,
+					}},
+				}, nil
+			},
+		}
+	}
+
+	var out bytes.Buffer
+	if code := makeRunner(1000).run(context.Background(), []string{"calc", "1000", "--engine", "cpu", "--json"}, &out, &bytes.Buffer{}); code != ExitOK {
+		t.Fatalf("worker calc failed: code=%d", code)
+	}
+	var rep CalcJSONReport
+	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+		t.Fatalf("unmarshal worker calc JSON: %v", err)
+	}
+	if rep.TotalReadBytes != 3_000_000_000 || rep.TotalWriteBytes != 1_500_000_000 || rep.IOBackendMode != sysinfo.IOBackendPreadPoolDirect {
+		t.Errorf("telemetry mismatch: %+v", rep)
+	}
+	if rep.SustainedIOGBs < 4.49 || rep.SustainedIOGBs > 4.51 {
+		t.Errorf("SustainedIOGBs = %f, want 4.5", rep.SustainedIOGBs)
+	}
+
+	// elapsed_ms == 0 -> sustained_io_gbs == 0.0 (no Inf/NaN).
+	var outZero bytes.Buffer
+	if code := makeRunner(0).run(context.Background(), []string{"calc", "1000", "--engine", "cpu", "--json"}, &outZero, &bytes.Buffer{}); code != ExitOK {
+		t.Fatalf("worker calc elapsed=0 failed: code=%d", code)
+	}
+	var repZero CalcJSONReport
+	if err := json.Unmarshal(outZero.Bytes(), &repZero); err != nil {
+		t.Fatalf("unmarshal worker calc zero JSON: %v", err)
+	}
+	if repZero.SustainedIOGBs != 0 {
+		t.Errorf("elapsed=0 SustainedIOGBs = %f, want 0", repZero.SustainedIOGBs)
+	}
+}

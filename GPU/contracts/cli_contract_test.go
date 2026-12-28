@@ -453,3 +453,110 @@ func TestContractListMultiTargetAndClosedStderr(t *testing.T) {
 		t.Fatalf("--version emitted CR bytes: %q", string(out))
 	}
 }
+
+type campaignStepResp struct {
+	N               uint64  `json:"n,string"`
+	Regime          string  `json:"regime"`
+	Status          string  `json:"status"`
+	TotalReadBytes  uint64  `json:"total_read_bytes,string"`
+	TotalWriteBytes uint64  `json:"total_write_bytes,string"`
+	SustainedIOGBs  float64 `json:"sustained_io_gbs"`
+	ResidualBytes   uint64  `json:"residual_bytes,string"`
+	Verified        bool    `json:"verified"`
+	Feasible        bool    `json:"feasible"`
+}
+
+type campaignResp struct {
+	SchemaVersion string             `json:"schema_version"`
+	Profile       string             `json:"profile"`
+	DryRun        bool               `json:"dry_run"`
+	LocalCUCost   uint64             `json:"local_cu_cost"`
+	Steps         []campaignStepResp `json:"steps"`
+	OverallStatus string             `json:"overall_status"`
+}
+
+func findNativeCPUWorkerDir() string {
+	workerName := "fibtitan-cpu"
+	if runtime.GOOS == "windows" {
+		workerName = "fibtitan-cpu.exe"
+	}
+	candidates := []string{
+		filepath.Dir(resolvedBinPath),
+		filepath.Join("..", "build"),
+	}
+	for _, dir := range candidates {
+		if st, err := os.Stat(filepath.Join(dir, workerName)); err == nil && !st.IsDir() {
+			return dir
+		}
+	}
+	return ""
+}
+
+func assertDirEmpty(t *testing.T, label, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read %s (%s): %v", label, dir, err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("%s expected 0 residual files (D-08), got %d", label, len(entries))
+	}
+}
+
+func TestContractCampaignDryRunAndDeterministic1M(t *testing.T) {
+	t.Parallel()
+
+	// 1. Cross-OS --dry-run check: zero files written to spillDir or outDir.
+	drySpill := t.TempDir()
+	dryOut := t.TempDir()
+	stdout, stderr, code := runCLI(t, "campaign", "--profile", "A", "--steps", "1M", "--leaf-limbs", "64",
+		"--dry-run", "--spill-dir", drySpill, "--out-dir", dryOut, "--json")
+	if code != 0 {
+		t.Fatalf("campaign --dry-run failed (%d): %s", code, stderr)
+	}
+	var dryRep campaignResp
+	if err := json.Unmarshal([]byte(stdout), &dryRep); err != nil {
+		t.Fatalf("unmarshal dry-run campaign JSON: %v", err)
+	}
+	if dryRep.SchemaVersion != "fibtitan-campaign-v1" || !dryRep.DryRun || dryRep.OverallStatus != "PASS" || dryRep.LocalCUCost != 0 {
+		t.Fatalf("unexpected dry-run campaign report: %+v", dryRep)
+	}
+	if len(dryRep.Steps) != 1 || dryRep.Steps[0].N != 1_000_000 || !dryRep.Steps[0].Feasible {
+		t.Fatalf("unexpected dry-run step: %+v", dryRep.Steps)
+	}
+	assertDirEmpty(t, "dry-run spillDir", drySpill)
+	assertDirEmpty(t, "dry-run outDir", dryOut)
+
+	// 2. Deterministic live execution at F(1M) (native R3 OOC when fibtitan-cpu is present, else inproc).
+	liveSpill := t.TempDir()
+	liveOut := t.TempDir()
+	args := []string{"campaign", "--profile", "A", "--steps", "1M", "--spill-dir", liveSpill, "--out-dir", liveOut, "--json"}
+	workerDir := findNativeCPUWorkerDir()
+	if workerDir != "" {
+		args = append(args, "--leaf-limbs", "64", "--worker-dir", workerDir)
+	}
+	stdout, stderr, code = runCLI(t, args...)
+	if code != 0 {
+		t.Fatalf("campaign live 1M failed (%d): %s", code, stderr)
+	}
+	var liveRep campaignResp
+	if err := json.Unmarshal([]byte(stdout), &liveRep); err != nil {
+		t.Fatalf("unmarshal live campaign JSON: %v", err)
+	}
+	if liveRep.SchemaVersion != "fibtitan-campaign-v1" || liveRep.DryRun || liveRep.OverallStatus != "PASS" || liveRep.LocalCUCost != 0 {
+		t.Fatalf("unexpected live campaign report: %+v", liveRep)
+	}
+	if len(liveRep.Steps) != 1 || !liveRep.Steps[0].Verified || liveRep.Steps[0].ResidualBytes != 0 {
+		t.Fatalf("unexpected live campaign step: %+v", liveRep.Steps)
+	}
+	if workerDir != "" && (liveRep.Steps[0].TotalWriteBytes == 0 || liveRep.Steps[0].TotalReadBytes == 0) {
+		t.Errorf("expected R3 OOC disk telemetry > 0 with fibtitan-cpu, got read=%d write=%d",
+			liveRep.Steps[0].TotalReadBytes, liveRep.Steps[0].TotalWriteBytes)
+	}
+	assertDirEmpty(t, "live spillDir (D-08)", liveSpill)
+	for _, name := range []string{"campaign_report.json", "campaign_report.md", "fib_1000000.cert.json"} {
+		if _, err := os.Stat(filepath.Join(liveOut, name)); err != nil {
+			t.Errorf("expected campaign artifact %s: %v", name, err)
+		}
+	}
+}

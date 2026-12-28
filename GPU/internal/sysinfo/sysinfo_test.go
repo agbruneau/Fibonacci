@@ -1066,3 +1066,98 @@ func TestIOBackendModeClassificationAndProbe(t *testing.T) {
 		t.Errorf("probeIOBackendOS(\"\") = %q, want %q", emptyMode, IOBackendBufferedFadvise)
 	}
 }
+
+func TestExecutionPlanTBWAndCostProjections(t *testing.T) {
+	t.Parallel()
+
+	// R0/R1/R2 plans have zero projected TBW.
+	for _, n := range []uint64{10, 1000} {
+		p, err := PlanExecution(PlanOptions{TargetN: n, Engine: "inproc"}, nil)
+		if err != nil {
+			t.Fatalf("PlanExecution(%d) failed: %v", n, err)
+		}
+		if p.EstimatedTBWGiB != 0 || p.EstimatedRWFactor != 0 {
+			t.Errorf("R0/R1 N=%d expected 0 TBW/RW, got tbw=%.2f rw=%.2f", n, p.EstimatedTBWGiB, p.EstimatedRWFactor)
+		}
+	}
+
+	hostA := &HostInfo{
+		RAMAvailBytes:     5098 * giB / 100,
+		DiskFreeBytes:     447 * giB,
+		DiskUsableBytes:   412 * giB,
+		DiskProfile:       DiskProfileA,
+		SpillDir:          "/var/tmp/fibtitan_spill",
+		SpillFS:           "ext4",
+		HasGPU:            true,
+		GPUVRAMTotalBytes: 16 * giB,
+	}
+	// R2 direct: F(10B) fits in single leaf -> 0 TBW.
+	pR2, err := PlanExecution(PlanOptions{TargetN: 10_000_000_000, Engine: "cuda", Format: "sci"}, hostA)
+	if err != nil || pR2.Regime != "R2" || pR2.EstimatedTBWGiB != 0 {
+		t.Fatalf("R2 F(10B) = (%+v, %v), want R2 with 0 TBW", pR2, err)
+	}
+
+	// Profil A (250B..2420B): positive cost/RW/TBW and cumulative sum <= 2500 GiB.
+	var sumA float64
+	for _, tc := range []struct {
+		n       uint64
+		compact string
+	}{
+		{250_000_000_000, "off"},
+		{500_000_000_000, "off"},
+		{1_000_000_000_000, "off"},
+		{1_500_000_000_000, "off"},
+		{2_000_000_000_000, "off"},
+		{2_420_000_000_000, "sb2"},
+	} {
+		p, pErr := PlanExecution(PlanOptions{TargetN: tc.n, Engine: "cuda", Format: "sci", CompactMode: tc.compact}, hostA)
+		if pErr != nil {
+			t.Fatalf("Profil A N=%d failed: %v", tc.n, pErr)
+		}
+		if p.EstimatedCostSec <= 0 || p.EstimatedRWFactor <= 0 || p.EstimatedTBWGiB <= 0 {
+			t.Errorf("Profil A N=%d expected positive projections, got cost=%.2f rw=%.2f tbw=%.2f",
+				tc.n, p.EstimatedCostSec, p.EstimatedRWFactor, p.EstimatedTBWGiB)
+		}
+		sumA += p.EstimatedTBWGiB
+	}
+	if sumA <= 0 || sumA > 2500.0 {
+		t.Errorf("Profil A cumulative TBW = %.2f GiB, want in (0, 2500]", sumA)
+	}
+
+	// Opt-in bin output adds FIBC result size to EstimatedTBWGiB.
+	p1TSci, err := PlanExecution(PlanOptions{TargetN: 1_000_000_000_000, Engine: "cuda", Format: "sci", CompactMode: "off"}, hostA)
+	if err != nil {
+		t.Fatalf("F(1T) sci failed: %v", err)
+	}
+	p1TBin, err := PlanExecution(PlanOptions{TargetN: 1_000_000_000_000, Engine: "cuda", Format: "bin", CompactMode: "off"}, hostA)
+	if err != nil {
+		t.Fatalf("F(1T) bin failed: %v", err)
+	}
+	if p1TBin.EstimatedTBWGiB <= p1TSci.EstimatedTBWGiB {
+		t.Errorf("F(1T) bin TBW (%.2f) must exceed sci TBW (%.2f)", p1TBin.EstimatedTBWGiB, p1TSci.EstimatedTBWGiB)
+	}
+
+	// Profil B (3210B..4390B): requires >= 1000 GiB free and cumulative TBW > 2500 GiB.
+	hostB := *hostA
+	hostB.DiskFreeBytes = 1000 * giB
+	hostB.DiskUsableBytes = 965 * giB
+	hostB.DiskProfile = DiskProfileB
+	var sumB float64
+	for _, tc := range []struct {
+		n       uint64
+		compact string
+	}{
+		{3_210_000_000_000, "off"},
+		{4_000_000_000_000, "sb2"},
+		{4_390_000_000_000, "off"},
+	} {
+		p, pErr := PlanExecution(PlanOptions{TargetN: tc.n, Engine: "cuda", Format: "sci", CompactMode: tc.compact}, &hostB)
+		if pErr != nil {
+			t.Fatalf("Profil B N=%d failed: %v", tc.n, pErr)
+		}
+		sumB += p.EstimatedTBWGiB
+	}
+	if sumB <= 2500.0 {
+		t.Errorf("Profil B cumulative TBW = %.2f GiB, expected > 2500 GiB requiring explicit raise", sumB)
+	}
+}

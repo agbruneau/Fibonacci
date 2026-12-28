@@ -19,7 +19,7 @@ Monorepo réunissant quatre modules complémentaires autour du calcul exact des 
 | **Algorithmes et régimes** | `fast` (Takahashi adaptatif `math/big` $\to$ `bigfft`), `matrix` (symétrie + Strassen-Winograd), `fft` (`bigfft` forcé), `gmp`, listes/plages (`ComputeRange`, `ComputeIndices`) | `R0` (`0..93` `uint64`), `R1` (`94..50M` Go `math/big` Takahashi + Lucas + Milestone DAG), `R2` (feuille unique NTT `3×64` `15-smooth` CPU/CUDA), `R3` (Out-of-Core `Toom-2..6`, `SB2x2`/`SB3x3`, `io_uring`) | Délégation boîte noire aux moteurs `CPU/` et `GPU/`; garde budgétaire (`--yes-spend-cu`, `--max-cu 10.0` défaut, `--timeout <= 50m`, `--fallback-tier`, `--fallback-cpu`), auto-test `F(1M)` post-build CUDA, `leases.json` anti-orphelins | Délégation boîte noire aux `3` moteurs (`0` calcul Fibonacci réimplémenté); ordonnanceur FIFO (`gpuLocalMu`, `heavyLocalMu`, `colabMu`, `engineBuildMu`), `--merkle-chunk 16M` synchronisé, double barrière `0 CU` (`confirm_spend_cu` + `<dialog>` `ColabConfirmModal`) |
 | **Vérification et oracle** | Oracle indépendant [`generate-golden`](CPU/cmd/generate-golden/main.go) (26 vecteurs `0..200 000`), 6 empreintes canoniques `FIBC` v1 (`0..94`), attestation cryptographique `TitanCert v1/v1.1` (`16..32` premiers 63 bits, `ExactBitlen` 128 bits, Binet 832 bits, `M1`/`M2`, `BoundarySHA256`, Merkle RFC 6962, Ed25519 opt-in, `CompareCerts`), `-algo all`, 7 cibles `Fuzz*`, tests e2e | Protocole Commit-Then-Challenge (`16..32` premiers 63 bits CSPRNG), `ExactBitlen` 128 bits, Binet 832 bits, témoins `M1`/`M2`, `BoundarySHA256`, Merkle RFC 6962, `TitanCert` ($\le 4\text{ KiB}$, Ed25519 opt-in), 6 vecteurs dorés `.fibc`, 2 cibles `Fuzz*` | Signature Ed25519 éphémère en `/dev/shm` (`0600` + shred), `TitanCert v1.1` + Merkle `16 MiB`, `fibcalc -compare-cert` + `fibtitan verify`, `--remote-fibc-verify` opt-in en 2 passes, E2E local réel `0 CU` (`F(0)`, `F(93)`, `F(94)`, `F(100 000)`), fumée distante opt-in (`FIBCOLAB_LIVE_CU=1`) | Délégation à `fibtitan verify` et `fibcalc -verify` / `-compare-cert -machine`, inspecteur `TitanCert v1.1` (`BigInt`), tickets de téléchargement `30s` à usage unique, `5` statuts de preuve honnêtes, E2E Playwright sur `cockpit.exe` embarqué (`0 CU`, `0` requête externe) |
 | **Couverture & invariants** | `93,8 %` Win / `93,8 %` WSL2 (plancher `>= 90 %`; `internal/fibc` `95,6 %`, `internal/oracle` `95,6–95,7 %`; 24 paquets / 49 arêtes; `0` lien Markdown brisé) | Go `94,9 %` Win / `95,1 %` WSL2 (`> 90,0 %` global, `fibc` `95,5 %`, `oracle` `97,0–97,2 %`; 10 paquets / 11 arêtes / 4 feuilles; `0` lien Markdown brisé); C++20 `93,82 %` (`45` tests ASan/UBSan + TSan); CUDA host `91,48 %` (`compute-sanitizer` `0` erreur) | Go `91,1 %` Win / `91,0 %` WSL2 (`> 90,0 %` global, `internal/budget` `98,7 %`, `internal/remoteprobe` `99,7 %`; 9 paquets / 10 arêtes / 5 feuilles; `0` lien Markdown brisé; `py_compile` sur `remote_agent.py`; **`0 CU`** en tests/CI) | Go `91,2 %` Win / `91,0 %` WSL2 (`> 90,0 %` global, `domain` `98,7 %`, `artifacts` `95,5 %`, `scheduler` `96,8 %`; DAG `10` paquets / `22` arêtes / `2` feuilles; `0` lien Markdown brisé; `py_compile` sur `wsl_supervisor.py`); Web `typecheck`/`lint` `0`, Vitest `32/32` (`95,53 %`), Playwright E2E `6/6` PASS; **`0 CU`** |
-| **Interface (UI / CLI)** | CLI complet à flags (incluant `-cert-out`, `-verify`, `-compare-cert`) + 25 variables `FIBCALC_*`, complétion (`bash`/`zsh`/`fish`/`powershell`), mode `-q`/`-machine`, TUI Bubble Tea (`-tui`) | CLI à 7 sous-commandes (`calc`, `list`, `verify`, `plan`, `doctor`, `version`, `help`), parseur manuel sans `flag`, suffixes `k`/`m`/`b`/`g`/`t`, `--json`, `-q` | CLI à parseur manuel sans `flag` (`auth-check`, `plan`, `probe`, `run`, `cross-verify`, `session`, `stop`, `version`, `help`), `--json`, `-q`; notebook compagnon [`fibcolab_ondemand.ipynb`](Colab/notebooks/fibcolab_ondemand.ipynb) | Interface Web locale **Black Dark Orange Brûlé** (`dark` + `high-contrast`, `7` vues : `#dashboard`, `#studio`, `#cpu`, `#gpu`, `#colab`, `#verify`, `#history`), `fetch()` streaming SSE (`X-Cockpit-Token`, `0` `EventSource`); CLI `cockpit` (`--addr`, `--repo-root`, `--data-dir`, `--open`, `--version`) |
+| **Interface (UI / CLI)** | CLI complet à flags (incluant `-cert-out`, `-verify`, `-compare-cert`) + 25 variables `FIBCALC_*`, complétion (`bash`/`zsh`/`fish`/`powershell`), mode `-q`/`-machine`, TUI Bubble Tea (`-tui`) | CLI à 8 sous-commandes (`calc`, `list`, `verify`, `plan`, `doctor`, `campaign`, `version`, `help`), parseur manuel sans `flag`, suffixes `k`/`m`/`b`/`g`/`t`, `--json`, `-q` | CLI à parseur manuel sans `flag` (`auth-check`, `plan`, `probe`, `run`, `cross-verify`, `session`, `stop`, `version`, `help`), `--json`, `-q`; notebook compagnon [`fibcolab_ondemand.ipynb`](Colab/notebooks/fibcolab_ondemand.ipynb) | Interface Web locale **Black Dark Orange Brûlé** (`dark` + `high-contrast`, `7` vues : `#dashboard`, `#studio`, `#cpu`, `#gpu`, `#colab`, `#verify`, `#history`), `fetch()` streaming SSE (`X-Cockpit-Token`, `0` `EventSource`); CLI `cockpit` (`--addr`, `--repo-root`, `--data-dir`, `--open`, `--version`) |
 | **Plateformes** | Linux, Windows, macOS (`amd64`, `arm64`, cross-build `386`/`arm`/`purego`), Docker distroless | Orchestrateur Go Linux/WSL2 et Windows (`R0`/`R1`); workers natifs `fibtitan-cpu` et `fibtitan-cuda` sous Linux/WSL2 | Orchestrateur Go Windows (via pont `wsl.exe` sans shell) et Linux/WSL2; cible d'exécution VM Google Colab Ubuntu 24.04 (`linux/amd64`) | Windows 11 (`amd64`, binaire autonome `cockpit.exe` + pont WSL2) et Linux / WSL2 (`127.0.0.1` strict) |
 | **Licence** | Apache-2.0 ([`CPU/LICENSE`](CPU/LICENSE)) + attributions BSD-3-Clause ([`CPU/NOTICE`](CPU/NOTICE)) | Apache-2.0 ([`GPU/LICENSE`](GPU/LICENSE)) | Apache-2.0 ([`LICENSE`](LICENSE) racine) | Apache-2.0 ([`LICENSE`](LICENSE) racine) |
 
@@ -70,18 +70,22 @@ Vérifications croisées sur les 3 voies (toutes code de sortie `0`, `proof_stat
 
 ```text
 Fib/
-├── .github/workflows/ci.yml          # CI GitHub Actions unifiée (10 jobs : CPU, GPU, Colab 0 CU, Cockpit 0 CU, interop)
+├── .github/workflows/ci.yml          # CI GitHub Actions unifiée (12 jobs : CPU + ARM64, GPU + ARM64, Colab 0 CU, Cockpit 0 CU, interop)
 ├── .gitattributes                    # Normalisation LF (*.py, *.ipynb inclus) et règles binaires monorepo
 ├── .gitignore                        # Exclusions monorepo (go.work, secrets, builds, coverage)
 ├── LICENSE                           # Licence Apache-2.0 (racine)
 ├── NOTICE                            # Attributions Apache-2.0 + BSD-3-Clause (CPU/internal/bigfft/)
 ├── Makefile                          # Orchestration POSIX/WSL (check, check-cpu, check-gpu, check-colab, check-cockpit, test-interop, build, clean)
+├── PRD.md                            # Spécification produit & ingénierie programme unifié (Fib v2.0)
+├── PLAN.md                           # Plan d'implémentation atomique programme unifié (J1–J7)
 ├── README.md                         # Guide du monorepo
 ├── scripts/
-│   ├── check.ps1                     # Porte qualité racine Windows (PS 5.1 / pwsh, sync tools.env 4 voies)
-│   ├── check.sh                      # Porte qualité racine Linux / WSL / macOS (sync tools.env 4 voies)
+│   ├── campaign-win.ps1              # Wrapper hôte Windows PS 5.1 pour campagnes OOC (VHDX sparse + SMART smartctl, 0 CU)
+│   ├── check.ps1                     # Porte qualité racine Windows (PS 5.1 / pwsh, sync tools.env 4 voies + verify_docs)
+│   ├── check.sh                      # Porte qualité racine Linux / WSL / macOS (sync tools.env 4 voies + verify_docs)
 │   ├── test-interop.ps1              # Suite d'interopérabilité croisée FIBC v1 + sci (Windows)
-│   └── test-interop.sh               # Suite d'interopérabilité croisée FIBC v1 + sci (POSIX/WSL)
+│   ├── test-interop.sh               # Suite d'interopérabilité croisée FIBC v1 + sci (POSIX/WSL)
+│   └── verify_docs.go                # Garde mécanique doc<->code Go stdlib 0-dep (--self-test 6/6)
 ├── CPU/                              # FibCalc (module github.com/agbruneau/Fib/CPU, go 1.26.1)
 │   ├── cmd/
 │   │   ├── fibcalc/                  # CLI/TUI principal + profil PGO default.pgo
@@ -105,7 +109,7 @@ Fib/
 ├── GPU/                              # FibTitan (module github.com/agbruneau/Fib/GPU, go 1.26.1)
 │   ├── cmd/fibtitan/                 # Point d'entrée CLI Go (0 dépendance tierce)
 │   ├── internal/
-│   │   ├── cli/                      # Parseur manuel, 7 sous-commandes (run, verify, artifacts, checkpoint)
+│   │   ├── cli/                      # Parseur manuel, 8 sous-commandes (run, verify, artifacts, checkpoint, campaign)
 │   │   ├── dag/                      # Planificateur Milestone DAG pour list
 │   │   ├── fastpath/                 # Régimes in-process R0 (uint64) et R1 (Takahashi+Lucas)
 │   │   ├── fibc/                     # Codec FIBC v1, sci61, arbre de Merkle RFC 6962
@@ -175,26 +179,29 @@ bash scripts/check.sh --root-only   # Vérifie uniquement la sync tools.env (4 v
 ```powershell
 # Windows PowerShell 5.1 / 7+ (depuis la racine Fib\)
 powershell -ExecutionPolicy Bypass -File scripts\check.ps1             # Porte complète (racine + CPU/ + GPU/ + Colab/ 0 CU + Cockpit/ 0 CU + interop)
-powershell -ExecutionPolicy Bypass -File scripts\check.ps1 -RootOnly   # Sync tools.env (4 voies) + liens Markdown racine uniquement
+powershell -ExecutionPolicy Bypass -File scripts\check.ps1 -RootOnly   # Sync tools.env (4 voies) + liens Markdown racine + verify_docs (6/6)
 powershell -ExecutionPolicy Bypass -File scripts\test-interop.ps1      # Interopérabilité croisée FIBC v1, sci, TitanCert & Merkle (binaires temporaires nettoyés)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\campaign-win.ps1 -Profile A -DryRun  # Pré-vol campagne OOC Profil A (0 CU, 0 o écrit)
 ```
 
 ### CI GitHub Actions unifiée ([`.github/workflows/ci.yml`](.github/workflows/ci.yml))
 
-Le workflow racine exécute 10 jobs sur `push` / `pull_request` vers `main` (plus `schedule` hebdomadaire et `workflow_dispatch`) :
+Le workflow racine exécute 12 jobs sur `push` / `pull_request` vers `main` (plus `schedule` hebdomadaire et `workflow_dispatch`) :
 
 | Job | Plateforme | Périmètre |
 | --- | --- | --- |
-| `cpu-gate` | `ubuntu-latest`, `windows-latest` | `gofmt`, `go mod tidy -diff`, `CPU/scripts/check.{sh,ps1}` (`-race`, lint, `>= 90 %`, `govulncheck`) |
+| `cpu-gate` | `ubuntu-latest`, `windows-latest` | `gofmt`, `go mod tidy -diff`, `CPU/scripts/check.{sh,ps1}` (`-race`, garde `0 zmm`, lint, `>= 90 %`, `govulncheck`) |
 | `cpu-gmp` | `ubuntu-latest` | `libgmp-dev`, `-tags gmp -race`, validation 4 algos `-algo all`, benchmark GMP |
 | `cpu-cross-build` | `ubuntu-latest` | Cross-compile `386` (+ `vet` tests), `arm`, `arm64`, `windows`/`darwin`, `-tags purego -race` |
+| `cpu-arm64` | `ubuntu-24.04-arm` | Build/vet natif `arm64`, `-race` sur noyaux ASM `arm64` + `-tags purego`, parité `FIBC`/`sci`/`TitanCert` jusqu'à `F(10M)` |
 | `cpu-docker` | `ubuntu-latest` | Build multi-étages `./CPU/Dockerfile`, vérification des symboles de version et smoke test |
 | `cpu-fuzz` | `ubuntu-latest` (hebdo / manuel) | Mutation fuzzing 120 s sur les 7 cibles `Fuzz*` de `CPU/` |
-| `gpu-go-gate` | `ubuntu-latest`, `windows-latest` | `gofmt`, `0` dépendance / `0` `go.sum`, `vet` linux+windows, `-race`, invariants, 6 vecteurs `.fibc`, lint, couverture (`> 90 %` global, `>= 95 %` `fibc`/`oracle`), `govulncheck` |
-| `gpu-native-gate` | `ubuntu-latest` | Compilation `fibtitan-cpu`, `GPU/scripts/check.sh` (Go + C++20 ASan/UBSan/TSan/gcov + CUDA host tests/gcov) |
+| `gpu-go-gate` | `ubuntu-latest`, `windows-latest` | `gofmt`, `0` dépendance / `0` `go.sum`, `vet` linux+windows, `-race` (dont `fibtitan campaign`), invariants, 6 vecteurs `.fibc`, lint, couverture (`> 90 %` global, `>= 95 %` `fibc`/`oracle`), `govulncheck` |
+| `gpu-native-gate` | `ubuntu-latest` | Compilation `fibtitan-cpu`, `GPU/scripts/check.sh` (Go + C++20 ASan/UBSan/TSan/gcov dont `DirectPreadPoolEngine` + `readelf -d` + CUDA host tests/gcov) |
+| `gpu-native-arm64` | `ubuntu-24.04-arm` | Compilation `fibtitan-cpu` `-march=armv8.2-a` (`readelf -d`, `ARMv8.2 +crypto`), C++20 ASan/TSan/`gcov > 90 %`, tests Go `GPU/` `-race` et `doctor --json` (`io_backend_mode`) |
 | `colab-gate` | `ubuntu-latest`, `windows-latest` | `gofmt`, `Colab/scripts/check.{sh,ps1}` (**`0 CU`** : `0` dep / `0` `go.sum`, `vet` linux+windows, `py_compile` sous Linux, `-race`, arch+invariants, lint, `> 90 %` global / `>= 95 %` `budget` & `remoteprobe`, `govulncheck`) |
 | `cockpit-gate` | `ubuntu-latest`, `windows-latest` | `gofmt`, Node `22` + `pnpm` + Playwright Chromium, `Cockpit/scripts/check.{sh,ps1}` (**`0 CU`** : `0` dep / `0` `go.sum`, `vet` linux+windows, `py_compile` sous Linux, `-race`, DAG `10/22/2` + invariants, lint, `> 90 %` global / `>= 95 %` `domain` & `artifacts` & `scheduler`, `govulncheck`, web `typecheck`/`lint`/Vitest `> 90 %`/`build`, `-tags embed_web`, Playwright E2E) |
-| `interop-fibc` | `ubuntu-latest`, `windows-latest` | Sync 4 voies `tools.env` + liens Markdown (`check.sh --root-only` / `check.ps1 -RootOnly`) + `scripts/test-interop.{sh,ps1}` (`fibcalc` $\leftrightarrow$ `fibtitan`) |
+| `interop-fibc` | `ubuntu-latest`, `windows-latest` | Sync 4 voies `tools.env` + liens Markdown + `verify_docs.go` (`--self-test` `6/6`) (`check.sh --root-only` / `check.ps1 -RootOnly`) + `scripts/test-interop.{sh,ps1}` (`fibcalc` $\leftrightarrow$ `fibtitan`) |
 
 ## `CPU/` — FibCalc (`fibcalc`)
 
@@ -281,6 +288,7 @@ make build-cuda                                       # Worker CUDA C++20 -> bui
 ./build/fibtitan calc 1M --json                       # Calcul exact (--engine auto, --format sci, -p 7)
 ./build/fibtitan calc 10000 -o f10k.fibc --cert-out f10k.cert.json
 ./build/fibtitan verify f10k.fibc                     # Retourne VERIFIED_END_TO_END
+./build/fibtitan campaign --profile A --dry-run --json # Pré-vol campagne OOC Profil A (0 CU, 0 o écrit)
 ```
 
 **Windows PowerShell (orchestrateur natif `R0`/`R1`) :**
@@ -295,7 +303,8 @@ go build -trimpath -o build\fibtitan.exe ./cmd/fibtitan
 
 ### Essentiel CLI et vérification
 
-- **7 sous-commandes** ([`GPU/internal/cli/parse.go`](GPU/internal/cli/parse.go)) : `calc <N>`, `list <N1,N2,...>`, `verify <path>`, `plan <N>`, `doctor`, `version` (`-v`/`--version`), `help` (`-h`/`--help`).
+- **8 sous-commandes** ([`GPU/internal/cli/parse.go`](GPU/internal/cli/parse.go)) : `calc <N>`, `list <N1,N2,...>`, `verify <path>`, `plan <N>`, `doctor`, `campaign`, `version` (`-v`/`--version`), `help` (`-h`/`--help`).
+- **Campagne OOC automatisée (`fibtitan campaign` & `scripts/campaign-win.ps1`)** : exécution séquentielle Profil A (`250B..2420B`) ou Profil B (`3210B..4390B`) avec pré-vol `--dry-run`, rapport canonique `fibtitan-campaign-v1`, télémétrie `SlabDiskTracker` (`total_read_bytes`, `total_write_bytes`, `sustained_io_gbs` dans JSONL v4 `DONE`), coupe-circuits *fail-closed* (`--max-tbw-gib` `2500`, débit `500B < 3,0 Go/s`, `reclaim_ratio >= 0,90`, `0 o` résiduel `D-08`) et wrapper hôte Windows PowerShell 5.1 `scripts/campaign-win.ps1` (`fsutil sparse queryflag`, métrologie VHDX `t + 5 s`, `smartctl -j -A` facultatif ; tir opt-in local Profil A à `0 CU`).
 - **Indices** : décimal strict avec séparateurs `_` optionnels et suffixes `k`/`K`, `m`/`M`, `b`/`B`/`g`/`G` ($10^9$), `t`/`T` ($10^{12}$), jusqu'à `2_500_000_000_000_000_000`.
 - **Défauts et drapeaux clés** : `--engine <auto|inproc|cpu|cuda>` (défaut `auto`; `inproc` pour `R0`/`R1` jusqu'à `50M`), `--format <sci|bin|none>` (défaut `sci`), `-p`/`--precision <1..34>` (défaut `7`), `--challenge-primes <16..32>` (défaut `16`), `--timeout <dur>` (défaut `120m` sur `calc`/`list`), `-o`/`--output <path>`, `--cert-out <path>`, `--merkle-chunk <0|1M..64M>`, `--merkle-root <64-hex>`, `--verify-merkle-chunk <idx>`, `--sign-key`/`--verify-pubkey`/`--require-ed25519`, `--spill-dir`, `--compact <auto|off|sb2|sb3>`, `--punch-hole`/`--no-punch-hole`, `--checkpoint-dir`, `--checkpoint-policy <auto|half|quarter|all|off>`, `--keep-checkpoints`, `--resume`, `--worker-dir`, `-t`/`--threads`, `--json`, `-q`/`--quiet`.
 - **Sémantique honnête de `verify`** ([`GPU/internal/cli/verify.go`](GPU/internal/cli/verify.go)) : distingue explicitement `VERIFIED_END_TO_END` (validation complète d'une trame `.fibc` ou d'un flux multi-trames) de `CERT_CONSISTENT_NOT_E2E_PROOF` (cohérence d'un certificat `.cert.json` seul).
@@ -406,7 +415,7 @@ Autres cibles de [`Cockpit/Makefile`](Cockpit/Makefile) : `build-web`, `build`, 
 - **Guides généraux** : [`CPU/README.md`](CPU/README.md) · [`CPU/CONTRIBUTING.md`](CPU/CONTRIBUTING.md) · [`CPU/CHANGELOG.md`](CPU/CHANGELOG.md) · [`CPU/Audit.md`](CPU/Audit.md)
 - **Référence technique** : [`ARCH.md`](CPU/docs/ARCH.md) · [`BUILD.md`](CPU/docs/BUILD.md) · [`CALIBRATION.md`](CPU/docs/CALIBRATION.md) · [`PERFORMANCE.md`](CPU/docs/PERFORMANCE.md) · [`PORTABILITY.md`](CPU/docs/PORTABILITY.md) · [`REFERENCES.md`](CPU/docs/REFERENCES.md) · [`TESTING.md`](CPU/docs/TESTING.md) · [`TUI_GUIDE.md`](CPU/docs/TUI_GUIDE.md)
 - **Algorithmes et architecture** : [`COMPARISON.md`](CPU/docs/algorithms/COMPARISON.md) · [`FAST_DOUBLING.md`](CPU/docs/algorithms/FAST_DOUBLING.md) · [`BIGFFT.md`](CPU/docs/algorithms/BIGFFT.md) · [`architecture/README.md`](CPU/docs/architecture/README.md) · [`dependency-graph.md`](CPU/docs/architecture/dependency-graph.md)
-- **Décisions et audits** : [`CPU/docs/adr/`](CPU/docs/adr/) (`0001`–`0017`) · [`CPU/docs/audits/INDEX.md`](CPU/docs/audits/INDEX.md)
+- **Décisions et audits** : [`CPU/docs/adr/`](CPU/docs/adr/) (`0001`–`0018`) · [`CPU/docs/audits/INDEX.md`](CPU/docs/audits/INDEX.md)
 
 ### `GPU/` (FibTitan)
 
@@ -427,7 +436,7 @@ Autres cibles de [`Cockpit/Makefile`](Cockpit/Makefile) : `build-web`, `build`, 
 L'unification du monorepo `github.com/agbruneau/Fib` est complétée sur ses 4 modules :
 
 - **Modules Go unifiés et alignés** : `github.com/agbruneau/Fib/CPU`, `github.com/agbruneau/Fib/GPU`, `github.com/agbruneau/Fib/Colab` et `github.com/agbruneau/Fib/Cockpit` déclarent tous `go 1.26.1` avec isolation mutuelle bidirectionnelle vérifiée par AST (`NoNeighborInternalImports` / `NoNeighborModuleImports`) et outils épinglés synchronisés à 4 voies (`tools.env`).
-- **CI et orchestration racine actives** : [`.github/workflows/ci.yml`](.github/workflows/ci.yml) consolide les 10 jobs CI (`CPU/`, `GPU/`, `Colab/` `0 CU`, `Cockpit/` `0 CU` et interopérabilité croisée), tandis que [`Makefile`](Makefile), [`scripts/check.ps1`](scripts/check.ps1) et [`scripts/check.sh`](scripts/check.sh) fournissent un point d'entrée local unique (`0 CU`).
+- **CI et orchestration racine actives** : [`.github/workflows/ci.yml`](.github/workflows/ci.yml) consolide les 12 jobs CI (`CPU/` + ARM64, `GPU/` + ARM64, `Colab/` `0 CU`, `Cockpit/` `0 CU` et interopérabilité croisée), tandis que [`Makefile`](Makefile), [`scripts/check.ps1`](scripts/check.ps1), [`scripts/check.sh`](scripts/check.sh) et [`scripts/verify_docs.go`](scripts/verify_docs.go) fournissent une porte locale unique (`0 CU`).
 - **Documentation et liens vérifiés** : zéro lien Markdown relatif brisé à la racine (`scripts/check.{ps1,sh}`), dans `CPU/`, dans `GPU/`, dans `Colab/` et dans `Cockpit/` (`MarkdownLinksValid`).
 
 ## Licence et attributions tierces

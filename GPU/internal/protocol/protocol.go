@@ -146,6 +146,8 @@ type DoneMessage struct {
 	PeakDiskBytes   uint64 `json:"peak_disk_bytes"`
 	RAMPeakBytes    uint64 `json:"ram_peak_bytes,omitempty"`
 	IOBackendMode   string `json:"io_backend_mode,omitempty"`
+	TotalReadBytes  uint64 `json:"total_read_bytes,omitempty"`
+	TotalWriteBytes uint64 `json:"total_write_bytes,omitempty"`
 }
 
 // ErrorMessage reports a fatal worker-side failure.
@@ -187,12 +189,14 @@ type SessionConfig struct {
 
 // SessionResult aggregates all verified items and session telemetry after DONE.
 type SessionResult struct {
-	Items         []CommittedResult
-	PeakDiskBytes uint64
-	RAMPeakBytes  uint64
-	IOBackendMode string
-	ElapsedMS     uint64
-	StderrTail    string
+	Items           []CommittedResult
+	PeakDiskBytes   uint64
+	RAMPeakBytes    uint64
+	IOBackendMode   string
+	TotalReadBytes  uint64
+	TotalWriteBytes uint64
+	ElapsedMS       uint64
+	StderrTail      string
 }
 
 type controlEnvelope struct {
@@ -316,11 +320,13 @@ func RunSessionStreams(ctx context.Context, stdin io.Writer, stdout io.Reader, c
 	}
 
 	return &SessionResult{
-		Items:         items,
-		PeakDiskBytes: doneMsg.PeakDiskBytes,
-		RAMPeakBytes:  doneMsg.RAMPeakBytes,
-		IOBackendMode: doneMsg.IOBackendMode,
-		ElapsedMS:     elapsedMS,
+		Items:           items,
+		PeakDiskBytes:   doneMsg.PeakDiskBytes,
+		RAMPeakBytes:    doneMsg.RAMPeakBytes,
+		IOBackendMode:   doneMsg.IOBackendMode,
+		TotalReadBytes:  doneMsg.TotalReadBytes,
+		TotalWriteBytes: doneMsg.TotalWriteBytes,
+		ElapsedMS:       elapsedMS,
 	}, nil
 }
 

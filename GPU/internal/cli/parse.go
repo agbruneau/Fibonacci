@@ -70,6 +70,17 @@ type Command struct {
 	Timeout              time.Duration
 	JSON                 bool
 	Quiet                bool
+	Profile              string
+	CampaignSteps        []uint64
+	CampaignStepsSet     bool
+	DryRun               bool
+	MaxTBWGiB            uint64
+	MinNVMeGBs           float64
+	OutDir               string
+	Include1TBinE2E      bool
+	CompactExplicit      bool
+	PrecisionExplicit    bool
+	PrimesExplicit       bool
 }
 
 // ParseIndex parses a strict ENG-ALL-01 Fibonacci index literal: "0" or [1-9](_?[0-9])*[kKmMbBgGtT]?.
@@ -166,6 +177,9 @@ func ParseArgs(args []string) (*Command, error) {
 		PunchHole:        true,
 		Compact:          "auto",
 		CheckpointPolicy: "auto",
+		Profile:          sysinfo.DiskProfileA,
+		MaxTBWGiB:        DefaultMaxTBWGiB,
+		MinNVMeGBs:       DefaultMinNVMeGBs,
 	}
 	if sub == "version" || sub == "help" {
 		if len(args) > 1 {
@@ -193,7 +207,7 @@ func ParseArgs(args []string) (*Command, error) {
 
 func normalizeSubcommand(tok string) (string, bool) {
 	switch tok {
-	case "calc", "list", "verify", "plan", "doctor":
+	case "calc", "list", "verify", "plan", "doctor", "campaign":
 		return tok, true
 	case "version", "-v", "--version":
 		return "version", true
@@ -237,6 +251,9 @@ func applyFlag(cmd *Command, name, eqVal string, hasEq bool, rest []string, idx 
 	if handled, sErr := applyStringFlag(cmd, name, val); handled {
 		return consumedNext, sErr
 	}
+	if handled, cErr := applyCampaignFlag(cmd, name, val); handled {
+		return consumedNext, cErr
+	}
 	if handled, nErr := applyNumericFlag(cmd, name, val); handled {
 		return consumedNext, nErr
 	}
@@ -260,6 +277,10 @@ func applyBoolFlag(cmd *Command, name, eqVal string, hasEq bool) (bool, error) {
 		target = &cmd.KeepCheckpoints
 	case "--require-ed25519":
 		target = &cmd.RequireEd25519
+	case "--dry-run":
+		target = &cmd.DryRun
+	case "--include-1t-bin-e2e":
+		target = &cmd.Include1TBinE2E
 	default:
 		return false, nil
 	}
@@ -309,6 +330,7 @@ func applyStringFlag(cmd *Command, name, val string) (bool, error) {
 		cmd.FormatExplicit = true
 		return true, setEnumValue(&cmd.Format, val, "--format", "sci", "bin", "none")
 	case "--compact":
+		cmd.CompactExplicit = true
 		return true, setEnumValue(&cmd.Compact, val, "--compact", "auto", "off", "sb2", "sb3")
 	case "--checkpoint-policy":
 		return true, setEnumValue(&cmd.CheckpointPolicy, val, "--checkpoint-policy", "auto", "half", "quarter", "all", "off")
@@ -362,8 +384,10 @@ func setEnumValue(dst *string, val, flagName string, allowed ...string) error {
 func applyNumericFlag(cmd *Command, name, val string) (bool, error) {
 	switch name {
 	case "-p", "--precision":
+		cmd.PrecisionExplicit = true
 		return true, parseBoundedInt(&cmd.Precision, val, "--precision", fibc.MinSciPrecision, fibc.MaxSciPrecision)
 	case "--challenge-primes":
+		cmd.PrimesExplicit = true
 		return true, parseBoundedInt(&cmd.ChallengePrimes, val, "--challenge-primes", oracle.MinChallengePrimes, oracle.MaxChallengePrimes)
 	case "-t", "--threads":
 		return true, parseBoundedInt(&cmd.Threads, val, "--threads", 0, maxThreads)
@@ -485,9 +509,9 @@ func bindPositionals(cmd *Command, pos []string) error {
 		}
 		cmd.TargetPath = pos[0]
 		return nil
-	case "doctor":
+	case "doctor", "campaign":
 		if len(pos) != 0 {
-			return fmt.Errorf("%w: doctor takes no positional arguments", ErrUsage)
+			return fmt.Errorf("%w: %s takes no positional arguments", ErrUsage, cmd.Subcommand)
 		}
 		return nil
 	default:

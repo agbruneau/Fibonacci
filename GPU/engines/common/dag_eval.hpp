@@ -140,7 +140,9 @@ inline void execute_dag_session(
     const std::function<std::vector<u64>(const TitanCommittedItem&)>& on_commit_get_challenge,
     const std::function<void(int, const std::vector<u64>&)>& on_proof,
     u64* out_peak_disk_bytes = nullptr,
-    std::string* out_io_backend_mode = nullptr) {
+    std::string* out_io_backend_mode = nullptr,
+    u64* out_total_read_bytes = nullptr,
+    u64* out_total_write_bytes = nullptr) {
     if (targets.empty()) {
         throw std::invalid_argument("targets cannot be empty");
     }
@@ -174,6 +176,12 @@ inline void execute_dag_session(
         }
         if (out_io_backend_mode != nullptr && !state.io_backend_mode().empty()) {
             *out_io_backend_mode = state.io_backend_mode();
+        }
+        if (out_total_read_bytes != nullptr) {
+            *out_total_read_bytes = state.total_read_bytes();
+        }
+        if (out_total_write_bytes != nullptr) {
+            *out_total_write_bytes = state.total_write_bytes() + total_bin_bytes;
         }
         return;
     }

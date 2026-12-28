@@ -1074,12 +1074,13 @@ func TestDoneMessageIOBackendModeDecode(t *testing.T) {
 
 	cfg := SessionConfig{Init: InitMessage{Targets: []uint64{94}, SciPrecision: 7}, ChallengePrimes: 16}
 
-	withMode := `{"type":"DONE","protocol_version":4,"items_completed":1,"peak_disk_bytes":4096,"ram_peak_bytes":8192,"io_backend_mode":"pread_pool_direct"}` + "\n"
+	withMode := `{"type":"DONE","protocol_version":4,"items_completed":1,"peak_disk_bytes":4096,"ram_peak_bytes":8192,"io_backend_mode":"pread_pool_direct","total_read_bytes":65536,"total_write_bytes":32768}` + "\n"
 	msg, err := readDoneMessage(context.Background(), bufio.NewReader(strings.NewReader(withMode)), cfg)
 	if err != nil {
 		t.Fatalf("readDoneMessage with io_backend_mode failed: %v", err)
 	}
-	if msg.IOBackendMode != "pread_pool_direct" || msg.PeakDiskBytes != 4096 || msg.RAMPeakBytes != 8192 {
+	if msg.IOBackendMode != "pread_pool_direct" || msg.PeakDiskBytes != 4096 || msg.RAMPeakBytes != 8192 ||
+		msg.TotalReadBytes != 65536 || msg.TotalWriteBytes != 32768 {
 		t.Errorf("unexpected DONE with io_backend_mode: %+v", msg)
 	}
 
@@ -1088,7 +1089,7 @@ func TestDoneMessageIOBackendModeDecode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readDoneMessage legacy failed: %v", err)
 	}
-	if msgLegacy.IOBackendMode != "" || msgLegacy.ItemsCompleted != 1 {
+	if msgLegacy.IOBackendMode != "" || msgLegacy.ItemsCompleted != 1 || msgLegacy.TotalReadBytes != 0 || msgLegacy.TotalWriteBytes != 0 {
 		t.Errorf("unexpected legacy DONE: %+v", msgLegacy)
 	}
 }
