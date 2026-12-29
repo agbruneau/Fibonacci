@@ -596,3 +596,101 @@ func TestCLISequenceFlagParsingAndFormatting(t *testing.T) {
 		t.Errorf("help text missing --sequence flag")
 	}
 }
+
+func TestColabClassifyErrorCodeAndJSONErrorReport(t *testing.T) {
+	t.Parallel()
+
+	// 1. ParseArgs failure with --json emits report.ErrorReport + [error] line on stderr.
+	var parseOut, parseErr bytes.Buffer
+	if rc := Run(t.Context(), []string{"run", "1M", "--tpu", "v5e1", "--json"}, &parseOut, &parseErr); rc != ExitUsage {
+		t.Fatalf("ParseArgs failure rc=%d, want %d", rc, ExitUsage)
+	}
+	var errRep report.ErrorReport
+	if err := json.Unmarshal(parseOut.Bytes(), &errRep); err != nil {
+		t.Fatalf("unmarshal report.ErrorReport: %v (raw=%q)", err, parseOut.String())
+	}
+	if errRep.OK || errRep.ErrorCode != orchestrator.ErrCodeUsage || errRep.ExitCode != ExitUsage {
+		t.Errorf("unexpected ParseArgs ErrorReport: %+v", errRep)
+	}
+	if !strings.Contains(parseErr.String(), "[error] code=ERR_USAGE exit=2") {
+		t.Errorf("stderr missing [error] line, got %q", parseErr.String())
+	}
+
+	// 2. newOrchFn failure with --json emits report.ErrorReport + [error] line on stderr.
+	rFailOrch := &runner{
+		newOrchFn: func(context.Context, *Command, io.Writer) (*orchestrator.Orchestrator, error) {
+			return nil, orchestrator.WithExitCode(ExitRuntimeIO, colabcli.ErrAuthRequired)
+		},
+	}
+	var orchOut, orchErr bytes.Buffer
+	if rc := rFailOrch.run(t.Context(), []string{"auth-check", "--json"}, &orchOut, &orchErr); rc != ExitRuntimeIO {
+		t.Fatalf("newOrchFn failure rc=%d, want %d", rc, ExitRuntimeIO)
+	}
+	var orchRep report.ErrorReport
+	if err := json.Unmarshal(orchOut.Bytes(), &orchRep); err != nil {
+		t.Fatalf("unmarshal newOrchFn ErrorReport: %v (raw=%q)", err, orchOut.String())
+	}
+	if orchRep.OK || orchRep.ErrorCode != orchestrator.ErrCodeAuthColab || orchRep.ExitCode != ExitRuntimeIO {
+		t.Errorf("unexpected newOrchFn ErrorReport: %+v", orchRep)
+	}
+	if !strings.Contains(orchErr.String(), "[error] code=ERR_AUTH_COLAB exit=4") {
+		t.Errorf("stderr missing [error] line for newOrchFn, got %q", orchErr.String())
+	}
+
+	// 3. rep == nil on dispatch failure (run without consent) emits report.ErrorReport + [error] line on stderr.
+	fc := colabcli.NewFakeClient()
+	orch := orchestrator.New(orchestrator.Config{Client: fc, AuthMode: "adc"})
+	rOK := &runner{
+		newOrchFn: func(context.Context, *Command, io.Writer) (*orchestrator.Orchestrator, error) {
+			return orch, nil
+		},
+	}
+	var runOut, runErr bytes.Buffer
+	if rc := rOK.run(t.Context(), []string{"run", "1M", "--gpu", "L4", "--json"}, &runOut, &runErr); rc != ExitUsage {
+		t.Fatalf("run without consent rc=%d, want %d", rc, ExitUsage)
+	}
+	var runErrRep report.ErrorReport
+	if err := json.Unmarshal(runOut.Bytes(), &runErrRep); err != nil {
+		t.Fatalf("unmarshal run ErrorReport: %v (raw=%q)", err, runOut.String())
+	}
+	if runErrRep.OK || runErrRep.ErrorCode != orchestrator.ErrCodeUsage {
+		t.Errorf("unexpected run ErrorReport: %+v", runErrRep)
+	}
+	if !strings.Contains(runErr.String(), "[error] code=ERR_USAGE exit=2") {
+		t.Errorf("stderr missing [error] line for run, got %q", runErr.String())
+	}
+
+	// 4. rep != nil && err != nil populates rep.ErrorCode on emitted report (e.g. plan 2T --json).
+	var planOut, planErr bytes.Buffer
+	if rc := rOK.run(t.Context(), []string{"plan", "2T", "--gpu-profile", "A100-80", "--json"}, &planOut, &planErr); rc != ExitRuntimeIO {
+		t.Fatalf("plan 2T rc=%d, want %d", rc, ExitRuntimeIO)
+	}
+	var planRep report.PlanReport
+	if err := json.Unmarshal(planOut.Bytes(), &planRep); err != nil {
+		t.Fatalf("unmarshal planRep: %v (raw=%q)", err, planOut.String())
+	}
+	if planRep.Feasible || planRep.ErrorCode != orchestrator.ErrCodeRuntimeIO {
+		t.Errorf("expected planRep.ErrorCode=ERR_RUNTIME_IO, got %+v", planRep)
+	}
+	if !strings.Contains(planErr.String(), "[error] code=ERR_RUNTIME_IO exit=4") {
+		t.Errorf("stderr missing [error] line for plan, got %q", planErr.String())
+	}
+
+	// 5. All 6 report.*Report structs carry ErrorCode JSON field.
+	for _, rep := range []any{
+		report.AuthCheckReport{ErrorCode: orchestrator.ErrCodeAuthColab},
+		report.PlanReport{ErrorCode: orchestrator.ErrCodePreflightRAM},
+		report.ProbeReport{ErrorCode: orchestrator.ErrCodeToolchainMissing},
+		report.RunReport{ErrorCode: orchestrator.ErrCodeVerifyFailed},
+		report.SessionReport{ErrorCode: orchestrator.ErrCodeQuotaColab},
+		report.CampaignReport{ErrorCode: orchestrator.ErrCodeTimeout},
+	} {
+		raw, err := json.Marshal(rep)
+		if err != nil {
+			t.Fatalf("marshal %T: %v", rep, err)
+		}
+		if !strings.Contains(string(raw), `"error_code":"ERR_`) {
+			t.Errorf("%T JSON missing error_code field: %s", rep, string(raw))
+		}
+	}
+}

@@ -28,6 +28,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if app.IsHelpError(err) {
 			return apperrors.ExitSuccess
 		}
+		if app.HasMachineOutput(args) {
+			code := apperrors.ErrorCodeFor(err)
+			if code == apperrors.ErrCodeRuntimeIO {
+				code = apperrors.ErrCodeUsage
+			}
+			app.WriteMachineError(stderr, code, apperrors.ExitErrorConfig, err)
+		}
 		// app.New only fails while parsing/validating configuration, so any
 		// other error is a configuration error and must use the dedicated
 		// ExitErrorConfig (4) contract, not the generic code 1.

@@ -228,7 +228,8 @@ func (r *Runner) finalizeCPUResult(
 	procRes ProcessResult,
 ) domain.TargetResultDTO {
 	if procRes.Err != nil || procRes.ExitCode != 0 {
-		res.ErrorCode = NormalizeFailureCode(domain.EngineCPU, procRes.ExitCode, ctx.Err(), "", procRes.Stderr, errString(procRes.Err), domain.ErrCodeRuntimeIO)
+		structured := ExtractStructuredErrorCode(procRes.Stdout, procRes.Stderr)
+		res.ErrorCode = NormalizeFailureCode(domain.EngineCPU, procRes.ExitCode, ctx.Err(), structured, procRes.Stderr, errString(procRes.Err), domain.ErrCodeRuntimeIO)
 		res.ErrorMessage = firstNonEmpty(strings.TrimSpace(procRes.Stderr), errString(procRes.Err), fmt.Sprintf("fibcalc exited %d", procRes.ExitCode))
 		if res.ErrorCode == domain.ErrCodeCanceled {
 			res.Status = domain.JobStatusCanceled

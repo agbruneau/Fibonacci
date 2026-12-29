@@ -250,3 +250,60 @@ func TestEstimateOutputBytes_AllModes(t *testing.T) {
 		t.Fatalf("list range bin: got %d, want %d", got, wantRange)
 	}
 }
+
+func TestErrorCodeForAllTypedErrors(t *testing.T) {
+	t.Parallel()
+
+	diskErr := DiskSpaceError{Path: "out.fibc", RequiredBytes: 100, AvailableBytes: 10}
+	if got := diskErr.ErrorCode(); got != apperrors.ErrCodePreflightDisk {
+		t.Errorf("DiskSpaceError.ErrorCode() = %q, want %q", got, apperrors.ErrCodePreflightDisk)
+	}
+	if got := apperrors.ErrorCodeFor(diskErr); got != apperrors.ErrCodePreflightDisk {
+		t.Errorf("ErrorCodeFor(DiskSpaceError) = %q, want %q", got, apperrors.ErrCodePreflightDisk)
+	}
+
+	parseErr := MemoryLimitParseError{Raw: "bogus", Cause: errors.New("bad suffix")}
+	if got := parseErr.ErrorCode(); got != apperrors.ErrCodePreflightRAM {
+		t.Errorf("MemoryLimitParseError.ErrorCode() = %q, want %q", got, apperrors.ErrCodePreflightRAM)
+	}
+	if got := apperrors.ErrorCodeFor(parseErr); got != apperrors.ErrCodePreflightRAM {
+		t.Errorf("ErrorCodeFor(MemoryLimitParseError) = %q, want %q", got, apperrors.ErrCodePreflightRAM)
+	}
+
+	tooLarge := IndexTooLargeError{N: math.MaxUint64, EstimateBytes: math.MaxUint64}
+	if got := tooLarge.ErrorCode(); got != apperrors.ErrCodeUsage {
+		t.Errorf("IndexTooLargeError.ErrorCode() = %q, want %q", got, apperrors.ErrCodeUsage)
+	}
+	if got := apperrors.ErrorCodeFor(tooLarge); got != apperrors.ErrCodeUsage {
+		t.Errorf("ErrorCodeFor(IndexTooLargeError) = %q, want %q", got, apperrors.ErrCodeUsage)
+	}
+}
+
+func TestHasMachineOutput(t *testing.T) {
+	t.Setenv("FIBCALC_MACHINE_OUTPUT", "")
+
+	cases := []struct {
+		name string
+		env  string
+		args []string
+		want bool
+	}{
+		{name: "short flag", args: []string{"-n", "10", "-machine"}, want: true},
+		{name: "long flag", args: []string{"--machine", "-n", "10"}, want: true},
+		{name: "equals true", args: []string{"-machine=true"}, want: true},
+		{name: "equals false overrides", env: "1", args: []string{"-machine=false"}, want: false},
+		{name: "after double dash ignored", args: []string{"-n", "10", "--", "-machine"}, want: false},
+		{name: "env true", env: "true", args: []string{"-n", "10"}, want: true},
+		{name: "env one", env: "1", args: nil, want: true},
+		{name: "env false", env: "false", args: []string{"-n", "10"}, want: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("FIBCALC_MACHINE_OUTPUT", tc.env)
+			if got := HasMachineOutput(tc.args); got != tc.want {
+				t.Errorf("HasMachineOutput(%v) [env=%q] = %v, want %v", tc.args, tc.env, got, tc.want)
+			}
+		})
+	}
+}

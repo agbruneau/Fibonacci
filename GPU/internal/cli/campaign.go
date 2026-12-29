@@ -89,6 +89,7 @@ type CampaignReport struct {
 	HostTelemetry   CampaignHostTelemetry `json:"host_telemetry"`
 	Steps           []CampaignStepReport  `json:"steps"`
 	OverallStatus   string                `json:"overall_status"`
+	ErrorCode       string                `json:"error_code,omitempty"`
 	StopReason      string                `json:"stop_reason,omitempty"`
 }
 
@@ -222,7 +223,7 @@ func resolveCampaignStepSpecs(cmd *Command) []campaignStepSpec {
 	return specs
 }
 
-func (r *runner) runCampaign(ctx context.Context, cmd *Command, stdout, stderr io.Writer) error {
+func (r *runner) runCampaign(ctx context.Context, cmd *Command, stdout, stderr io.Writer, emittedJSON *bool) error {
 	if err := validateUnsafeCheckpointPaths(cmd.CheckpointDir, ""); err != nil {
 		return err
 	}
@@ -261,8 +262,12 @@ func (r *runner) runCampaign(ctx context.Context, cmd *Command, stdout, stderr i
 	plans, preflightErr := r.preflightCampaignSteps(cmd, specs, host, report)
 	if preflightErr != nil {
 		report.OverallStatus = "FAIL"
+		report.ErrorCode = ClassifyErrorCode(preflightErr)
 		report.StopReason = preflightErr.Error()
 		_ = emitCampaignOutput(stdout, cmd, report)
+		if cmd.JSON && emittedJSON != nil {
+			*emittedJSON = true
+		}
 		return preflightErr
 	}
 
@@ -277,7 +282,13 @@ func (r *runner) runCampaign(ctx context.Context, cmd *Command, stdout, stderr i
 			execErr = wErr
 		}
 	}
+	if execErr != nil {
+		report.ErrorCode = ClassifyErrorCode(execErr)
+	}
 	_ = emitCampaignOutput(stdout, cmd, report)
+	if cmd.JSON && emittedJSON != nil {
+		*emittedJSON = true
+	}
 	return execErr
 }
 

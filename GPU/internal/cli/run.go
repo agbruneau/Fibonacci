@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/agbruneau/Fib/GPU/internal/dag"
@@ -26,6 +27,32 @@ var (
 )
 
 var errVerifyIntegrity = errors.New("cli: verification failed")
+
+// Canonical structured error codes aligned across CPU, GPU, Colab, and Cockpit.
+const (
+	ErrCodeOK               = "OK"
+	ErrCodeUsage            = "ERR_USAGE"
+	ErrCodeVerifyFailed     = "ERR_VERIFY_FAILED"
+	ErrCodeBinaryMissing    = "ERR_BINARY_MISSING"
+	ErrCodePreflightRAM     = "ERR_PREFLIGHT_RAM"
+	ErrCodePreflightDisk    = "ERR_PREFLIGHT_DISK"
+	ErrCodeAuthColab        = "ERR_AUTH_COLAB"
+	ErrCodeQuotaColab       = "ERR_QUOTA_COLAB"
+	ErrCodeUnmeasuredRange  = "ERR_UNMEASURED_RANGE"
+	ErrCodeToolchainMissing = "ERR_TOOLCHAIN_MISSING"
+	ErrCodeRuntimeIO        = "ERR_RUNTIME_IO"
+	ErrCodeTimeout          = "ERR_TIMEOUT"
+	ErrCodeCanceled         = "ERR_CANCELED"
+)
+
+// ErrorJSONReport is emitted on stdout in --json mode when a CLI command
+// fails before emitting a subcommand-specific JSON report.
+type ErrorJSONReport struct {
+	OK        bool   `json:"ok"`
+	ErrorCode string `json:"error_code"`
+	ExitCode  int    `json:"exit_code"`
+	Error     string `json:"error"`
+}
 
 // DoctorJSONReport is the structured JSON output emitted by `fibtitan doctor --json`.
 type DoctorJSONReport struct {
@@ -54,6 +81,7 @@ type DoctorJSONReport struct {
 	CUDAWorkerPath    string `json:"cuda_worker_path,omitempty"`
 	LocalCUCost       uint64 `json:"local_cu_cost"`
 	OK                bool   `json:"ok"`
+	ErrorCode         string `json:"error_code,omitempty"`
 }
 
 // CalcJSONReport is the structured JSON output emitted by `fibtitan calc --json`.
@@ -85,6 +113,7 @@ type CalcJSONReport struct {
 	DiskReleased        bool                    `json:"disk_released"`
 	OutputPath          string                  `json:"output_path,omitempty"`
 	CertPath            string                  `json:"cert_path,omitempty"`
+	ErrorCode           string                  `json:"error_code,omitempty"`
 	Certificate         oracle.TitanCertificate `json:"certificate"`
 }
 
@@ -103,6 +132,7 @@ type ListJSONReport struct {
 	DiskReleased  bool             `json:"disk_released"`
 	OutputPath    string           `json:"output_path,omitempty"`
 	CertPath      string           `json:"cert_path,omitempty"`
+	ErrorCode     string           `json:"error_code,omitempty"`
 }
 
 // VerifyMerkleSiblingJSON describes one sibling hash and side ("left"|"right")
@@ -152,6 +182,7 @@ type VerifyJSONReport struct {
 	MerkleProof           *VerifyMerkleProofJSON `json:"merkle_proof,omitempty"`
 	Ed25519Verified       bool                   `json:"ed25519_verified"`
 	VerifyMS              uint64                 `json:"verify_ms"`
+	ErrorCode             string                 `json:"error_code,omitempty"`
 	Notice                string                 `json:"notice,omitempty"`
 }
 
@@ -189,6 +220,15 @@ func (r *runner) run(ctx context.Context, args []string, stdout, stderr io.Write
 	cmd, err := ParseArgs(args)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "[error] code=%s exit=%d\n", ErrCodeUsage, ExitUsage)
+		if hasJSONFlag(args) {
+			_ = writeJSONOutput(stdout, ErrorJSONReport{
+				OK:        false,
+				ErrorCode: ErrCodeUsage,
+				ExitCode:  ExitUsage,
+				Error:     err.Error(),
+			})
+		}
 		return ExitUsage
 	}
 
@@ -198,18 +238,29 @@ func (r *runner) run(ctx context.Context, args []string, stdout, stderr io.Write
 		defer cancel()
 	}
 
-	execErr := r.dispatch(ctx, cmd, stdout, stderr)
+	var emittedJSON bool
+	execErr := r.dispatch(ctx, cmd, stdout, stderr, &emittedJSON)
 	if execErr == nil {
 		return ExitOK
 	}
 	code := classifyError(execErr)
+	errCode := ClassifyErrorCode(execErr)
 	if !cmd.Quiet {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", execErr)
+	}
+	_, _ = fmt.Fprintf(stderr, "[error] code=%s exit=%d\n", errCode, code)
+	if cmd.JSON && !emittedJSON {
+		_ = writeJSONOutput(stdout, ErrorJSONReport{
+			OK:        false,
+			ErrorCode: errCode,
+			ExitCode:  code,
+			Error:     execErr.Error(),
+		})
 	}
 	return code
 }
 
-func (r *runner) dispatch(ctx context.Context, cmd *Command, stdout, stderr io.Writer) error {
+func (r *runner) dispatch(ctx context.Context, cmd *Command, stdout, stderr io.Writer, emittedJSON *bool) error {
 	switch cmd.Subcommand {
 	case "version":
 		_, _ = fmt.Fprintf(stdout, "fibtitan %s (commit %s)\n", Version, Commit)
@@ -220,7 +271,7 @@ func (r *runner) dispatch(ctx context.Context, cmd *Command, stdout, stderr io.W
 	case "doctor":
 		return r.runDoctor(ctx, cmd, stdout)
 	case "plan":
-		return r.runPlan(ctx, cmd, stdout)
+		return r.runPlan(ctx, cmd, stdout, emittedJSON)
 	case "calc":
 		return r.runCalc(ctx, cmd, stdout, stderr)
 	case "list":
@@ -228,7 +279,7 @@ func (r *runner) dispatch(ctx context.Context, cmd *Command, stdout, stderr io.W
 	case "verify":
 		return r.runVerify(cmd, stdout)
 	case "campaign":
-		return r.runCampaign(ctx, cmd, stdout, stderr)
+		return r.runCampaign(ctx, cmd, stdout, stderr, emittedJSON)
 	default:
 		return fmt.Errorf("%w: unsupported subcommand %q", ErrUsage, cmd.Subcommand)
 	}
@@ -274,7 +325,7 @@ func (r *runner) runDoctor(ctx context.Context, cmd *Command, stdout io.Writer) 
 	return nil
 }
 
-func (r *runner) runPlan(ctx context.Context, cmd *Command, stdout io.Writer) error {
+func (r *runner) runPlan(ctx context.Context, cmd *Command, stdout io.Writer, emittedJSON *bool) error {
 	targetN := cmd.Targets[0]
 	var host *sysinfo.HostInfo
 	if !sysinfo.ShouldUseInproc(cmd.Engine, targetN, cmd.LeafLimbs) {
@@ -287,6 +338,15 @@ func (r *runner) runPlan(ctx context.Context, cmd *Command, stdout io.Writer) er
 	planOpts := buildPlanOptions(cmd, targetN, cmd.Engine)
 	plan, err := sysinfo.PlanExecution(planOpts, host)
 	if err != nil {
+		if plan != nil {
+			plan.ErrorCode = ClassifyErrorCode(err)
+			if cmd.JSON {
+				_ = writeJSONOutput(stdout, plan)
+				if emittedJSON != nil {
+					*emittedJSON = true
+				}
+			}
+		}
 		return err
 	}
 	if cmd.JSON {
@@ -777,6 +837,78 @@ func mapDAGToProtocol(p *dag.Plan) *protocol.DAGPayload {
 		Nodes:         nodes,
 		TargetNodeIDs: p.TargetNodeIDs,
 	}
+}
+
+// ClassifyErrorCode maps any FibTitan error to its canonical structured error code
+// while preserving the ARC-07 exit status table (including ExitTimeout == 5 for
+// both context.Canceled and context.DeadlineExceeded).
+func ClassifyErrorCode(err error) string {
+	switch {
+	case err == nil:
+		return ErrCodeOK
+	case errors.Is(err, context.Canceled):
+		return ErrCodeCanceled
+	case errors.Is(err, context.DeadlineExceeded):
+		return ErrCodeTimeout
+	case errors.Is(err, ErrUsage),
+		errors.Is(err, dag.ErrEmptyTargets),
+		errors.Is(err, dag.ErrTargetOutOfRange),
+		errors.Is(err, dag.ErrTooManyTargets),
+		errors.Is(err, fibc.ErrInvalidPrecision),
+		errors.Is(err, fastpath.ErrInvalidSequence),
+		errors.Is(err, sysinfo.ErrInvalidSequence),
+		errors.Is(err, sysinfo.ErrInvalidLeafLimbs):
+		return ErrCodeUsage
+	case errors.Is(err, errVerifyIntegrity),
+		errors.Is(err, fibc.ErrInvalidFormat),
+		errors.Is(err, fibc.ErrTrailingBytes),
+		errors.Is(err, fibc.ErrInvalidTopLimbs),
+		errors.Is(err, fibc.ErrInvalidMerkleChunk),
+		errors.Is(err, fibc.ErrInvalidMerkleProof),
+		errors.Is(err, oracle.ErrInvalidEd25519Key),
+		errors.Is(err, oracle.ErrInsecureKeyPermissions),
+		errors.Is(err, oracle.ErrEd25519SignatureInvalid),
+		errors.Is(err, oracle.ErrEd25519SignatureRequired),
+		errors.Is(err, protocol.ErrLineTooLong),
+		errors.Is(err, protocol.ErrProtocolViolation),
+		errors.Is(err, protocol.ErrChallengeMismatch),
+		errors.Is(err, protocol.ErrCommittedFileMismatch):
+		return ErrCodeVerifyFailed
+	case errors.Is(err, protocol.ErrWorkerBinaryMissing),
+		errors.Is(err, protocol.ErrWorkerBinaryDisallowed):
+		return ErrCodeBinaryMissing
+	case errors.Is(err, sysinfo.ErrInsufficientRAMBudget),
+		errors.Is(err, sysinfo.ErrInprocRAMExceeded),
+		errors.Is(err, fastpath.ErrRAMBudgetExceeded):
+		return ErrCodePreflightRAM
+	case errors.Is(err, sysinfo.ErrSpillFilesystemRejected),
+		errors.Is(err, sysinfo.ErrInsufficientDiskBudget):
+		return ErrCodePreflightDisk
+	default:
+		return ErrCodeRuntimeIO
+	}
+}
+
+func hasJSONFlag(args []string) bool {
+	jsonMode := false
+	for _, tok := range args {
+		if tok == "--" {
+			break
+		}
+		if tok == "--json" {
+			jsonMode = true
+			continue
+		}
+		if val, ok := strings.CutPrefix(tok, "--json="); ok {
+			switch strings.ToLower(val) {
+			case "true", "1":
+				jsonMode = true
+			case "false", "0":
+				jsonMode = false
+			}
+		}
+	}
+	return jsonMode
 }
 
 func classifyError(err error) int {

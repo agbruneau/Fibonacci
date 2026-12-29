@@ -1463,3 +1463,90 @@ func TestRunCalculateProgressStderr(t *testing.T) {
 		}
 	})
 }
+
+func TestFibCalcMachineStderrErrorLine(t *testing.T) {
+	t.Parallel()
+
+	t.Run("memory limit exceeded emits ERR_PREFLIGHT_RAM", func(t *testing.T) {
+		t.Parallel()
+		var outBuf, errBuf bytes.Buffer
+		app := &Application{
+			Config: config.AppConfig{
+				N:             10_000_000,
+				Algo:          "fast",
+				Timeout:       time.Minute,
+				MemoryLimit:   "1K",
+				MachineOutput: true,
+			},
+			Factory:   createMockFactory(big.NewInt(55), nil),
+			ErrWriter: &errBuf,
+		}
+		code := app.Run(context.Background(), &outBuf)
+		if code != apperrors.ExitErrorConfig {
+			t.Fatalf("exit code = %d, want %d", code, apperrors.ExitErrorConfig)
+		}
+		if outBuf.Len() != 0 {
+			t.Errorf("stdout must remain empty on error, got %q", outBuf.String())
+		}
+		if !strings.Contains(errBuf.String(), "[error] code=ERR_PREFLIGHT_RAM exit=4 msg=") {
+			t.Errorf("stderr missing structured machine error line, got:\n%s", errBuf.String())
+		}
+	})
+
+	t.Run("verify failure emits ERR_VERIFY_FAILED", func(t *testing.T) {
+		t.Parallel()
+		var outBuf, errBuf bytes.Buffer
+		app := &Application{
+			Config: config.AppConfig{
+				VerifyPath:    filepath.Join(t.TempDir(), "missing.fibc"),
+				MachineOutput: true,
+			},
+			Factory:   fibonacci.NewDefaultFactory(),
+			ErrWriter: &errBuf,
+		}
+		code := app.Run(context.Background(), &outBuf)
+		if code != apperrors.ExitErrorMismatch {
+			t.Fatalf("exit code = %d, want %d", code, apperrors.ExitErrorMismatch)
+		}
+		if outBuf.Len() != 0 {
+			t.Errorf("stdout must remain empty on verify failure, got %q", outBuf.String())
+		}
+		if !strings.Contains(errBuf.String(), "[error] code=ERR_VERIFY_FAILED exit=3 msg=") {
+			t.Errorf("stderr missing structured machine error line, got:\n%s", errBuf.String())
+		}
+	})
+
+	t.Run("canceled context emits ERR_CANCELED", func(t *testing.T) {
+		t.Parallel()
+		var outBuf, errBuf bytes.Buffer
+		mockCalc := &fibonacci.MockCalculator{
+			Fn: func(ctx context.Context, n uint64) (*big.Int, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+		}
+		app := &Application{
+			Config: config.AppConfig{
+				N:             100,
+				Algo:          "fast",
+				Timeout:       time.Minute,
+				MachineOutput: true,
+				Quiet:         true,
+			},
+			Factory:   fibonacci.NewTestFactory(map[string]fibonacci.Calculator{"fast": mockCalc}),
+			ErrWriter: &errBuf,
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		code := app.Run(ctx, &outBuf)
+		if code != apperrors.ExitErrorCanceled {
+			t.Fatalf("exit code = %d, want %d", code, apperrors.ExitErrorCanceled)
+		}
+		if outBuf.Len() != 0 {
+			t.Errorf("stdout must remain empty on cancel, got %q", outBuf.String())
+		}
+		if !strings.Contains(errBuf.String(), "[error] code=ERR_CANCELED exit=130 msg=") {
+			t.Errorf("stderr missing structured machine error line, got:\n%s", errBuf.String())
+		}
+	})
+}

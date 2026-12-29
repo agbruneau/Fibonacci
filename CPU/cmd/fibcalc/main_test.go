@@ -341,3 +341,60 @@ func TestMain_ExitCodes(t *testing.T) {
 		}
 	})
 }
+
+func TestFibCalcMachineStderrErrorLine(t *testing.T) {
+	t.Run("early failure with -machine flag", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := run([]string{"fibcalc", "-machine", "--algo", "bogus"}, &stdout, &stderr)
+		if code != 4 {
+			t.Fatalf("exit code = %d, want 4", code)
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("stdout must be untouched on early failure, got %q", stdout.String())
+		}
+		if !strings.Contains(stderr.String(), "[error] code=ERR_USAGE exit=4 msg=") {
+			t.Errorf("stderr missing [error] code=ERR_USAGE exit=4 msg=..., got:\n%s", stderr.String())
+		}
+	})
+
+	t.Run("early failure with --machine and invalid flag", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := run([]string{"fibcalc", "--machine", "--unknown-flag-xyz"}, &stdout, &stderr)
+		if code != 4 {
+			t.Fatalf("exit code = %d, want 4", code)
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("stdout must be untouched on early failure, got %q", stdout.String())
+		}
+		if !strings.Contains(stderr.String(), "[error] code=ERR_USAGE exit=4 msg=") {
+			t.Errorf("stderr missing [error] code=ERR_USAGE exit=4 msg=..., got:\n%s", stderr.String())
+		}
+	})
+
+	t.Run("early failure with FIBCALC_MACHINE_OUTPUT=1", func(t *testing.T) {
+		t.Setenv("FIBCALC_MACHINE_OUTPUT", "1")
+		var stdout, stderr bytes.Buffer
+		code := run([]string{"fibcalc", "--algo", "bogus"}, &stdout, &stderr)
+		if code != 4 {
+			t.Fatalf("exit code = %d, want 4", code)
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("stdout must be untouched, got %q", stdout.String())
+		}
+		if !strings.Contains(stderr.String(), "[error] code=ERR_USAGE exit=4 msg=") {
+			t.Errorf("stderr missing [error] line from env, got:\n%s", stderr.String())
+		}
+	})
+
+	t.Run("-machine after -- does not activate machine stderr", func(t *testing.T) {
+		t.Setenv("FIBCALC_MACHINE_OUTPUT", "")
+		var stdout, stderr bytes.Buffer
+		code := run([]string{"fibcalc", "--", "-machine"}, &stdout, &stderr)
+		if code != 4 {
+			t.Fatalf("exit code = %d, want 4", code)
+		}
+		if strings.Contains(stderr.String(), "[error] code=") {
+			t.Errorf("did not expect [error] line when -machine appears after --, got:\n%s", stderr.String())
+		}
+	})
+}

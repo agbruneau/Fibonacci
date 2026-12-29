@@ -61,6 +61,7 @@ func (a *Application) runList(ctx context.Context, out io.Writer) int {
 	spec, err := a.Config.ParsedListSpec()
 	if err != nil {
 		fmt.Fprintf(a.ErrWriter, "Configuration error: %v\n", err)
+		a.emitMachineError(apperrors.ErrCodeUsage, apperrors.ExitErrorConfig, err)
 		return apperrors.ExitErrorConfig
 	}
 
@@ -101,10 +102,13 @@ func (a *Application) runList(ctx context.Context, out io.Writer) int {
 		Emit:       emit,
 	})
 	if err != nil {
-		return cli.WriteCalculationStatus(a.ErrWriter, err, res.Duration)
+		code := cli.WriteCalculationStatus(a.ErrWriter, err, res.Duration)
+		a.emitMachineError(apperrors.ErrorCodeFor(err), code, err)
+		return code
 	}
 	if err := flush(); err != nil {
 		fmt.Fprintf(a.ErrWriter, "Error writing list output: %v\n", err)
+		a.emitMachineError(apperrors.ErrorCodeFor(err), apperrors.ExitErrorGeneric, err)
 		return apperrors.ExitErrorGeneric
 	}
 	if formatMode == config.FormatNone && !a.Config.Quiet {
@@ -141,10 +145,13 @@ func (a *Application) runListPair(
 			return nil
 		})
 		if calcErr != nil {
-			return cli.WriteCalculationStatus(a.ErrWriter, calcErr, listRes.Duration)
+			code := cli.WriteCalculationStatus(a.ErrWriter, calcErr, listRes.Duration)
+			a.emitMachineError(apperrors.ErrorCodeFor(calcErr), code, calcErr)
+			return code
 		}
 		if fileErr != nil {
 			fmt.Fprintf(a.ErrWriter, "Error saving list result: %v\n", fileErr)
+			a.emitMachineError(apperrors.ErrorCodeFor(fileErr), apperrors.ExitErrorGeneric, fileErr)
 			return apperrors.ExitErrorGeneric
 		}
 		if !a.Config.Quiet {
@@ -167,10 +174,13 @@ func (a *Application) runListPair(
 		Emit:       emit,
 	})
 	if err != nil {
-		return cli.WriteCalculationStatus(a.ErrWriter, err, res.Duration)
+		code := cli.WriteCalculationStatus(a.ErrWriter, err, res.Duration)
+		a.emitMachineError(apperrors.ErrorCodeFor(err), code, err)
+		return code
 	}
 	if err := flush(); err != nil {
 		fmt.Fprintf(a.ErrWriter, "Error writing list output: %v\n", err)
+		a.emitMachineError(apperrors.ErrorCodeFor(err), apperrors.ExitErrorGeneric, err)
 		return apperrors.ExitErrorGeneric
 	}
 	if formatMode == config.FormatNone && !a.Config.Quiet {
@@ -207,10 +217,13 @@ func (a *Application) runListToFile(
 		return nil
 	})
 	if calcErr != nil {
-		return cli.WriteCalculationStatus(a.ErrWriter, calcErr, listRes.Duration)
+		code := cli.WriteCalculationStatus(a.ErrWriter, calcErr, listRes.Duration)
+		a.emitMachineError(apperrors.ErrorCodeFor(calcErr), code, calcErr)
+		return code
 	}
 	if fileErr != nil {
 		fmt.Fprintf(a.ErrWriter, "Error saving list result: %v\n", fileErr)
+		a.emitMachineError(apperrors.ErrorCodeFor(fileErr), apperrors.ExitErrorGeneric, fileErr)
 		return apperrors.ExitErrorGeneric
 	}
 	if !a.Config.Quiet {
@@ -285,6 +298,7 @@ func (a *Application) validateMemoryBudget(out io.Writer) int {
 	if err == nil {
 		if diskErr := config.ValidateOutputDiskSpace(a.Config); diskErr != nil {
 			fmt.Fprintf(a.ErrWriter, "Configuration error: %v.\n", diskErr)
+			a.emitMachineError(apperrors.ErrorCodeFor(diskErr), apperrors.ExitErrorConfig, diskErr)
 			return apperrors.ExitErrorConfig
 		}
 		a.Config.MemoryLimitBytes = report.LimitBytes
@@ -299,12 +313,14 @@ func (a *Application) validateMemoryBudget(out io.Writer) int {
 	var tooLarge config.IndexTooLargeError
 	if errors.As(err, &tooLarge) {
 		fmt.Fprintf(a.ErrWriter, "Configuration error: %v.\n", tooLarge)
+		a.emitMachineError(apperrors.ErrorCodeFor(tooLarge), apperrors.ExitErrorConfig, tooLarge)
 		return apperrors.ExitErrorConfig
 	}
 
 	var parseErr config.MemoryLimitParseError
 	if errors.As(err, &parseErr) {
 		fmt.Fprintf(a.ErrWriter, "Invalid --memory-limit: %v\n", parseErr.Cause)
+		a.emitMachineError(apperrors.ErrorCodeFor(parseErr), apperrors.ExitErrorConfig, parseErr)
 		return apperrors.ExitErrorConfig
 	}
 
@@ -313,10 +329,12 @@ func (a *Application) validateMemoryBudget(out io.Writer) int {
 		fmt.Fprintf(a.ErrWriter, "Estimated memory %s exceeds limit %s.\n",
 			memory.FormatMemoryEstimate(report.Estimate),
 			report.LimitRaw)
+		a.emitMachineError(apperrors.ErrorCodeFor(memErr), apperrors.ExitErrorConfig, memErr)
 		return apperrors.ExitErrorConfig
 	}
 
 	fmt.Fprintf(a.ErrWriter, "Memory budget validation failed: %v\n", err)
+	a.emitMachineError(apperrors.ErrorCodeFor(err), apperrors.ExitErrorConfig, err)
 	return apperrors.ExitErrorConfig
 }
 
@@ -347,6 +365,7 @@ func (a *Application) present(
 	if (outputCfg.Quiet || rawStdout) && best != nil {
 		if orchestration.HasResultMismatch(results) {
 			fmt.Fprintf(a.ErrWriter, "%s\n", orchestration.MismatchMessage)
+			a.emitMachineError(apperrors.ErrCodeVerifyFailed, apperrors.ExitErrorMismatch, errors.New(orchestration.MismatchMessage))
 			return apperrors.ExitErrorMismatch
 		}
 		if outputCfg.OutputFile != "" && outputCfg.Format == config.FormatBin {
@@ -361,6 +380,7 @@ func (a *Application) present(
 		}
 		if err := cli.WriteFormattedSequenceOutput(out, best.Result, best.LucasResult, a.Config.N, outputCfg.Sequence, stdoutFmt, outputCfg.Precision); err != nil {
 			fmt.Fprintf(a.ErrWriter, "Error writing result: %v\n", err)
+			a.emitMachineError(apperrors.ErrorCodeFor(err), apperrors.ExitErrorGeneric, err)
 			return apperrors.ExitErrorGeneric
 		}
 		return apperrors.ExitSuccess
@@ -380,12 +400,41 @@ func (a *Application) present(
 		Precision:     outputCfg.Precision,
 		WriteErr:      &writeErr,
 	}
-	code := orchestration.AnalyzeComparisonResults(results, presOpts, presenter, presenter, out, a.ErrWriter)
+	tableOut := out
+	if outputCfg.Quiet || rawStdout {
+		tableOut = io.Discard
+	}
+	code := orchestration.AnalyzeComparisonResults(results, presOpts, presenter, presenter, tableOut, a.ErrWriter)
 	if code == apperrors.ExitSuccess && writeErr != nil {
 		fmt.Fprintf(a.ErrWriter, "Error writing result: %v\n", writeErr)
+		a.emitMachineError(apperrors.ErrorCodeFor(writeErr), apperrors.ExitErrorGeneric, writeErr)
 		return apperrors.ExitErrorGeneric
 	}
+	if code != apperrors.ExitSuccess {
+		if code == apperrors.ExitErrorMismatch {
+			a.emitMachineError(apperrors.ErrCodeVerifyFailed, code, errors.New(orchestration.MismatchMessage))
+		} else {
+			rootErr := firstRootCalculationError(results)
+			a.emitMachineError(apperrors.ErrorCodeFor(rootErr), code, rootErr)
+		}
+	}
 	return code
+}
+
+func firstRootCalculationError(results []orchestration.CalculationResult) error {
+	var firstErr error
+	for i := range results {
+		if results[i].Err == nil {
+			continue
+		}
+		if firstErr == nil || (errors.Is(firstErr, context.Canceled) && !errors.Is(results[i].Err, context.Canceled)) {
+			firstErr = results[i].Err
+		}
+	}
+	if firstErr == nil {
+		return errors.New("calculation failed")
+	}
+	return firstErr
 }
 
 // findBestResult picks the fastest successful result, or nil if there is none.
@@ -407,6 +456,7 @@ func (a *Application) saveResultIfNeeded(res *orchestration.CalculationResult, c
 	}
 	if err := cli.WriteSequenceResultToFile(res.Result, res.LucasResult, a.Config.N, res.Duration, res.Name, cfg); err != nil {
 		fmt.Fprintf(a.ErrWriter, "Error saving result: %v\n", err)
+		a.emitMachineError(apperrors.ErrorCodeFor(err), apperrors.ExitErrorGeneric, err)
 		return err
 	}
 	return nil

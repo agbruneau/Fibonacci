@@ -66,6 +66,9 @@ func (e MemoryLimitParseError) Error() string {
 	return fmt.Sprintf("invalid memory limit %q: %v", e.Raw, e.Cause)
 }
 
+// ErrorCode returns the canonical structured error code for MemoryLimitParseError.
+func (MemoryLimitParseError) ErrorCode() string { return apperrors.ErrCodePreflightRAM }
+
 // Unwrap exposes the underlying error for errors.Is / errors.As.
 func (e MemoryLimitParseError) Unwrap() error { return e.Cause }
 
@@ -86,6 +89,9 @@ func (e IndexTooLargeError) Error() string {
 		e.N, memory.FormatBytes(e.EstimateBytes), memory.FormatBytes(memory.AddressableHeapBytes))
 }
 
+// ErrorCode returns the canonical structured error code for IndexTooLargeError.
+func (IndexTooLargeError) ErrorCode() string { return apperrors.ErrCodeUsage }
+
 // DiskSpaceError reports that the filesystem targeted by -o does not have
 // enough free space to hold the estimated output file.
 type DiskSpaceError struct {
@@ -99,6 +105,9 @@ func (e DiskSpaceError) Error() string {
 	return fmt.Sprintf("insufficient disk space for %q: estimated output requires %s, only %s available",
 		e.Path, memory.FormatBytes(e.RequiredBytes), memory.FormatBytes(e.AvailableBytes))
 }
+
+// ErrorCode returns the canonical structured error code for DiskSpaceError.
+func (DiskSpaceError) ErrorCode() string { return apperrors.ErrCodePreflightDisk }
 
 // ValidateMemoryBudget checks whether the estimated memory usage for F(cfg.N)
 // fits within the configured memory limit, or within available host RAM when

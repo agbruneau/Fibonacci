@@ -557,7 +557,8 @@ func finalizeColabProbeResult(res domain.TargetResultDTO, ctxErr error, proc Pro
 		if parsed {
 			reason = raw.Reason
 		}
-		res.ErrorCode = NormalizeFailureCode(domain.EngineColab, proc.ExitCode, ctxErr, "", proc.Stderr, reason, domain.ErrCodeRuntimeIO)
+		structured := ExtractStructuredErrorCode(proc.Stdout, proc.Stderr)
+		res.ErrorCode = NormalizeFailureCode(domain.EngineColab, proc.ExitCode, ctxErr, structured, proc.Stderr, reason, domain.ErrCodeRuntimeIO)
 		res.ErrorMessage = firstNonEmpty(reason, strings.TrimSpace(proc.Stderr), errString(proc.Err), fmt.Sprintf("fibcolab probe exited %d", proc.ExitCode))
 		if res.ErrorCode == domain.ErrCodeCanceled {
 			res.Status = domain.JobStatusCanceled
@@ -585,7 +586,8 @@ func finalizeColabRunResult(res domain.TargetResultDTO, certID string, ctxErr er
 		if parsed {
 			reason = raw.Reason
 		}
-		res.ErrorCode = NormalizeFailureCode(domain.EngineColab, proc.ExitCode, ctxErr, "", proc.Stderr, reason, domain.ErrCodeRuntimeIO)
+		structured := ExtractStructuredErrorCode(proc.Stdout, proc.Stderr)
+		res.ErrorCode = NormalizeFailureCode(domain.EngineColab, proc.ExitCode, ctxErr, structured, proc.Stderr, reason, domain.ErrCodeRuntimeIO)
 		res.ErrorMessage = firstNonEmpty(reason, strings.TrimSpace(proc.Stderr), errString(proc.Err), fmt.Sprintf("fibcolab exited %d", proc.ExitCode))
 		if res.ErrorCode == domain.ErrCodeCanceled {
 			res.Status = domain.JobStatusCanceled
@@ -704,7 +706,8 @@ func (r *Runner) ColabSessionUp(ctx context.Context, req domain.ColabSessionUpRe
 		ok := raw.OK && proc.ExitCode == 0
 		errMsg := ""
 		if !ok {
-			code := NormalizeFailureCode(domain.EngineColab, proc.ExitCode, ctx.Err(), "", proc.Stderr, raw.Reason, domain.ErrCodeRuntimeIO)
+			structured := ExtractStructuredErrorCode(proc.Stdout, proc.Stderr)
+			code := NormalizeFailureCode(domain.EngineColab, proc.ExitCode, ctx.Err(), structured, proc.Stderr, raw.Reason, domain.ErrCodeRuntimeIO)
 			errMsg = firstNonEmpty(raw.Reason, strings.TrimSpace(proc.Stderr), errString(proc.Err), fmt.Sprintf("fibcolab session up failed (%s)", code))
 		}
 		return domain.ColabSessionUpResponseDTO{
@@ -717,7 +720,8 @@ func (r *Runner) ColabSessionUp(ctx context.Context, req domain.ColabSessionUpRe
 			Error:    errMsg,
 		}
 	}
-	code := NormalizeFailureCode(domain.EngineColab, proc.ExitCode, ctx.Err(), "", proc.Stderr, errString(proc.Err), domain.ErrCodeRuntimeIO)
+	structured := ExtractStructuredErrorCode(proc.Stdout, proc.Stderr)
+	code := NormalizeFailureCode(domain.EngineColab, proc.ExitCode, ctx.Err(), structured, proc.Stderr, errString(proc.Err), domain.ErrCodeRuntimeIO)
 	return domain.ColabSessionUpResponseDTO{
 		OK:      false,
 		Session: sessionName,
@@ -841,13 +845,15 @@ func (r *Runner) ColabStop(ctx context.Context, req domain.ColabStopRequestDTO) 
 			remaining = mapColabSessions(raw.Sessions)
 			if !raw.OK || proc.ExitCode != 0 {
 				allOK = false
-				code := NormalizeFailureCode(domain.EngineColab, proc.ExitCode, ctx.Err(), "", proc.Stderr, raw.Reason, domain.ErrCodeRuntimeIO)
+				structured := ExtractStructuredErrorCode(proc.Stdout, proc.Stderr)
+				code := NormalizeFailureCode(domain.EngineColab, proc.ExitCode, ctx.Err(), structured, proc.Stderr, raw.Reason, domain.ErrCodeRuntimeIO)
 				errs = append(errs, firstNonEmpty(raw.Reason, strings.TrimSpace(proc.Stderr), errString(proc.Err), fmt.Sprintf("fibcolab stop failed (%s)", code)))
 			}
 			continue
 		}
 		allOK = false
-		code := NormalizeFailureCode(domain.EngineColab, proc.ExitCode, ctx.Err(), "", proc.Stderr, errString(proc.Err), domain.ErrCodeRuntimeIO)
+		structured := ExtractStructuredErrorCode(proc.Stdout, proc.Stderr)
+		code := NormalizeFailureCode(domain.EngineColab, proc.ExitCode, ctx.Err(), structured, proc.Stderr, errString(proc.Err), domain.ErrCodeRuntimeIO)
 		errs = append(errs, firstNonEmpty(strings.TrimSpace(proc.Stderr), errString(proc.Err), fmt.Sprintf("fibcolab stop exited %d (%s)", proc.ExitCode, code)))
 	}
 

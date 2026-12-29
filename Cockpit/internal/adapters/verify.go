@@ -153,7 +153,8 @@ func (r *Runner) verifyWithFibTitan(
 		}
 	}
 	resp.OK = false
-	resp.ErrorCode = NormalizeFailureCode(domain.EngineGPU, proc.ExitCode, ctx.Err(), "", proc.Stderr, errString(proc.Err), domain.ErrCodeVerifyFailed)
+	structured := ExtractStructuredErrorCode(proc.Stdout, proc.Stderr)
+	resp.ErrorCode = NormalizeFailureCode(domain.EngineGPU, proc.ExitCode, ctx.Err(), structured, proc.Stderr, errString(proc.Err), domain.ErrCodeVerifyFailed)
 	resp.Error = firstNonEmpty(strings.TrimSpace(proc.Stderr), errString(proc.Err), fmt.Sprintf("fibtitan verify exited %d", proc.ExitCode))
 	return resp
 }
@@ -288,7 +289,8 @@ func (r *Runner) verifyWithFibCalc(
 		return resp
 	}
 	resp.OK = false
-	resp.ErrorCode = NormalizeFailureCode(domain.EngineCPU, proc.ExitCode, ctx.Err(), "", proc.Stderr, errString(proc.Err), domain.ErrCodeVerifyFailed)
+	structured := ExtractStructuredErrorCode(proc.Stdout, proc.Stderr)
+	resp.ErrorCode = NormalizeFailureCode(domain.EngineCPU, proc.ExitCode, ctx.Err(), structured, proc.Stderr, errString(proc.Err), domain.ErrCodeVerifyFailed)
 	resp.Error = firstNonEmpty(strings.TrimSpace(proc.Stderr), strings.TrimSpace(string(proc.Stdout)), errString(proc.Err), fmt.Sprintf("fibcalc verify failed (%s)", resp.ErrorCode))
 	return resp
 }
@@ -455,7 +457,8 @@ func (r *Runner) CompareCerts(ctx context.Context, req domain.CompareCertsReques
 		resp.Error = firstNonEmpty(strings.TrimSpace(proc.Stderr), "certificates disagree")
 		return resp
 	}
-	resp.ErrorCode = NormalizeFailureCode(domain.EngineCPU, proc.ExitCode, ctx.Err(), "", proc.Stderr, errString(proc.Err), domain.ErrCodeRuntimeIO)
+	structured := ExtractStructuredErrorCode(proc.Stdout, proc.Stderr)
+	resp.ErrorCode = NormalizeFailureCode(domain.EngineCPU, proc.ExitCode, ctx.Err(), structured, proc.Stderr, errString(proc.Err), domain.ErrCodeRuntimeIO)
 	resp.Error = firstNonEmpty(strings.TrimSpace(proc.Stderr), errString(proc.Err), fmt.Sprintf("fibcalc compare-cert exited %d", proc.ExitCode))
 	return resp
 }

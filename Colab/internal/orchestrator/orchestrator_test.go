@@ -1348,3 +1348,45 @@ func TestSequenceValidationAndArtifactDigestHelpers(t *testing.T) {
 		t.Errorf("remote lucas_identity_ok=false exit = %d, want 3", ExitCodeOf(err))
 	}
 }
+
+func TestColabClassifyErrorCodeAndJSONErrorReport(t *testing.T) {
+	t.Parallel()
+
+	// EX-B10.1: ExitTimeout == 5 preserved while ClassifyErrorCode distinguishes Canceled vs DeadlineExceeded.
+	if got := ExitCodeOf(context.Canceled); got != ExitTimeout {
+		t.Errorf("ExitCodeOf(Canceled) = %d, want %d", got, ExitTimeout)
+	}
+	if got := ExitCodeOf(context.DeadlineExceeded); got != ExitTimeout {
+		t.Errorf("ExitCodeOf(DeadlineExceeded) = %d, want %d", got, ExitTimeout)
+	}
+	if got := ClassifyErrorCode(context.Canceled); got != ErrCodeCanceled {
+		t.Errorf("ClassifyErrorCode(Canceled) = %q, want %q", got, ErrCodeCanceled)
+	}
+	if got := ClassifyErrorCode(context.DeadlineExceeded); got != ErrCodeTimeout {
+		t.Errorf("ClassifyErrorCode(DeadlineExceeded) = %q, want %q", got, ErrCodeTimeout)
+	}
+	if got := ClassifyErrorCode(colabcli.ErrAuthRequired); got != ErrCodeAuthColab {
+		t.Errorf("ClassifyErrorCode(ErrAuthRequired) = %q, want %q", got, ErrCodeAuthColab)
+	}
+	if got := ClassifyErrorCode(colabcli.ErrQuotaUnavailable); got != ErrCodeQuotaColab {
+		t.Errorf("ClassifyErrorCode(ErrQuotaUnavailable) = %q, want %q", got, ErrCodeQuotaColab)
+	}
+	if got := ClassifyErrorCode(budget.ErrUnmeasuredBurnRate); got != ErrCodeUnmeasuredRange {
+		t.Errorf("ClassifyErrorCode(ErrUnmeasuredBurnRate) = %q, want %q", got, ErrCodeUnmeasuredRange)
+	}
+	if got := ClassifyErrorCode(remoteprobe.ErrMissingToolchain); got != ErrCodeToolchainMissing {
+		t.Errorf("ClassifyErrorCode(ErrMissingToolchain) = %q, want %q", got, ErrCodeToolchainMissing)
+	}
+	if got := ClassifyErrorCode(remoteprobe.ErrInsufficientDisk); got != ErrCodePreflightDisk {
+		t.Errorf("ClassifyErrorCode(ErrInsufficientDisk) = %q, want %q", got, ErrCodePreflightDisk)
+	}
+	if got := ClassifyErrorCode(remoteprobe.ErrInsufficientRAM); got != ErrCodePreflightRAM {
+		t.Errorf("ClassifyErrorCode(ErrInsufficientRAM) = %q, want %q", got, ErrCodePreflightRAM)
+	}
+	if got := ClassifyErrorCode(colabcli.ErrColabNotFound); got != ErrCodeBinaryMissing {
+		t.Errorf("ClassifyErrorCode(ErrColabNotFound) = %q, want %q", got, ErrCodeBinaryMissing)
+	}
+	if got := ClassifyErrorCode(WithExitCode(ExitVerifyFail, errors.New("bad"))); got != ErrCodeVerifyFailed {
+		t.Errorf("ClassifyErrorCode(ExitVerifyFail) = %q, want %q", got, ErrCodeVerifyFailed)
+	}
+}

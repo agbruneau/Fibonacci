@@ -108,6 +108,15 @@ type SessionSummary struct {
 	Orphan   bool   `json:"orphan,omitempty"`
 }
 
+// ErrorReport is emitted on stdout in --json mode when a CLI command fails
+// before producing a subcommand-specific report.
+type ErrorReport struct {
+	OK        bool   `json:"ok"`
+	ErrorCode string `json:"error_code"`
+	ExitCode  int    `json:"exit_code"`
+	Error     string `json:"error"`
+}
+
 // AuthCheckReport is the structured JSON output of `fibcolab auth-check --json`.
 type AuthCheckReport struct {
 	ColabBin          string           `json:"colab_bin"`
@@ -123,6 +132,7 @@ type AuthCheckReport struct {
 	Sessions          []SessionSummary `json:"sessions,omitempty"`
 	OrphanSessions    []SessionSummary `json:"orphan_sessions,omitempty"`
 	OK                bool             `json:"ok"`
+	ErrorCode         string           `json:"error_code,omitempty"`
 	RemediationHint   string           `json:"remediation_hint,omitempty"`
 }
 
@@ -158,6 +168,7 @@ type PlanReport struct {
 	RemoteArch        string   `json:"remote_arch,omitempty"`
 	TeardownNotice    string   `json:"teardown_notice,omitempty"`
 	Feasible          bool     `json:"feasible"`
+	ErrorCode         string   `json:"error_code,omitempty"`
 	Reason            string   `json:"reason,omitempty"`
 	Warnings          []string `json:"warnings,omitempty"`
 }
@@ -198,6 +209,7 @@ type ProbeReport struct {
 	SessionStopped    bool    `json:"session_stopped"`
 	TeardownNotice    string  `json:"teardown_notice,omitempty"`
 	OK                bool    `json:"ok"`
+	ErrorCode         string  `json:"error_code,omitempty"`
 	Reason            string  `json:"reason,omitempty"`
 }
 
@@ -299,6 +311,7 @@ type RunReport struct {
 	SessionStopped        bool                   `json:"session_stopped"`
 	RemotePurged          bool                   `json:"remote_purged"`
 	OK                    bool                   `json:"ok"`
+	ErrorCode             string                 `json:"error_code,omitempty"`
 	Reason                string                 `json:"reason,omitempty"`
 }
 
@@ -319,6 +332,7 @@ type SessionReport struct {
 	StoppedSessions []string         `json:"stopped_sessions,omitempty"`
 	FailedSessions  []string         `json:"failed_sessions,omitempty"`
 	OK              bool             `json:"ok"`
+	ErrorCode       string           `json:"error_code,omitempty"`
 	Reason          string           `json:"reason,omitempty"`
 }
 
@@ -374,6 +388,7 @@ type CampaignReport struct {
 	SessionStopped  bool                  `json:"session_stopped"`
 	TeardownNotice  string                `json:"teardown_notice,omitempty"`
 	OK              bool                  `json:"ok"`
+	ErrorCode       string                `json:"error_code,omitempty"`
 	Reason          string                `json:"reason,omitempty"`
 }
 

@@ -1788,3 +1788,94 @@ func TestInprocProgressStderrAndStructuredMerkleProof(t *testing.T) {
 		t.Errorf("tampered fibc verify exit = %d, want %d", code, ExitVerifyFail)
 	}
 }
+
+func TestGPUClassifyErrorCodeAndJSONErrorReport(t *testing.T) {
+	t.Parallel()
+
+	// EX-B10.1: ExitTimeout == 5 preserved while ClassifyErrorCode distinguishes Canceled vs DeadlineExceeded.
+	if got := classifyError(context.Canceled); got != ExitTimeout {
+		t.Errorf("classifyError(Canceled) = %d, want %d", got, ExitTimeout)
+	}
+	if got := classifyError(context.DeadlineExceeded); got != ExitTimeout {
+		t.Errorf("classifyError(DeadlineExceeded) = %d, want %d", got, ExitTimeout)
+	}
+	if got := ClassifyErrorCode(context.Canceled); got != ErrCodeCanceled {
+		t.Errorf("ClassifyErrorCode(Canceled) = %q, want %q", got, ErrCodeCanceled)
+	}
+	if got := ClassifyErrorCode(context.DeadlineExceeded); got != ErrCodeTimeout {
+		t.Errorf("ClassifyErrorCode(DeadlineExceeded) = %q, want %q", got, ErrCodeTimeout)
+	}
+	if got := ClassifyErrorCode(protocol.ErrWorkerBinaryMissing); got != ErrCodeBinaryMissing {
+		t.Errorf("ClassifyErrorCode(ErrWorkerBinaryMissing) = %q, want %q", got, ErrCodeBinaryMissing)
+	}
+	if got := ClassifyErrorCode(sysinfo.ErrInsufficientRAMBudget); got != ErrCodePreflightRAM {
+		t.Errorf("ClassifyErrorCode(ErrInsufficientRAMBudget) = %q, want %q", got, ErrCodePreflightRAM)
+	}
+	if got := ClassifyErrorCode(sysinfo.ErrSpillFilesystemRejected); got != ErrCodePreflightDisk {
+		t.Errorf("ClassifyErrorCode(ErrSpillFilesystemRejected) = %q, want %q", got, ErrCodePreflightDisk)
+	}
+	if got := ClassifyErrorCode(errVerifyIntegrity); got != ErrCodeVerifyFailed {
+		t.Errorf("ClassifyErrorCode(errVerifyIntegrity) = %q, want %q", got, ErrCodeVerifyFailed)
+	}
+
+	// Early ParseArgs failure with --json emits ErrorJSONReport on stdout + [error] line on stderr.
+	var parseOut, parseErr bytes.Buffer
+	if code := Run(context.Background(), []string{"calc", "10", "--unknown-flag", "--json"}, &parseOut, &parseErr); code != ExitUsage {
+		t.Fatalf("ParseArgs failure exit = %d, want %d", code, ExitUsage)
+	}
+	var errRep ErrorJSONReport
+	if err := json.Unmarshal(parseOut.Bytes(), &errRep); err != nil {
+		t.Fatalf("unmarshal ErrorJSONReport: %v (raw=%q)", err, parseOut.String())
+	}
+	if errRep.OK || errRep.ErrorCode != ErrCodeUsage || errRep.ExitCode != ExitUsage || errRep.Error == "" {
+		t.Errorf("unexpected ErrorJSONReport: %+v", errRep)
+	}
+	if !strings.Contains(parseErr.String(), "[error] code=ERR_USAGE exit=2") {
+		t.Errorf("stderr missing [error] line, got %q", parseErr.String())
+	}
+
+	// plan --json failure emits ExecutionPlan with ok:false and error_code + [error] line on stderr.
+	r := &runner{
+		probeFn: func(context.Context, string, string) (*sysinfo.HostInfo, error) {
+			return &sysinfo.HostInfo{
+				OS:            "linux",
+				Arch:          "amd64",
+				RAMAvailBytes: 1 << 20, // too small for R2/R3
+				DiskFreeBytes: 1 << 30,
+				SpillDir:      t.TempDir(),
+				SpillFS:       "ext4",
+				SpillFSSafe:   true,
+			}, nil
+		},
+	}
+	var planOut, planErr bytes.Buffer
+	if code := r.run(context.Background(), []string{"plan", "1B", "--engine", "cpu", "--json"}, &planOut, &planErr); code != ExitRuntimeIO {
+		t.Fatalf("plan failure exit = %d, want %d", code, ExitRuntimeIO)
+	}
+	var planRep sysinfo.ExecutionPlan
+	if err := json.Unmarshal(planOut.Bytes(), &planRep); err != nil {
+		t.Fatalf("unmarshal plan failure JSON: %v (raw=%q)", err, planOut.String())
+	}
+	if planRep.OK || planRep.ErrorCode != ErrCodePreflightRAM {
+		t.Errorf("unexpected planRep: ok=%t error_code=%q", planRep.OK, planRep.ErrorCode)
+	}
+	if !strings.Contains(planErr.String(), "[error] code=ERR_PREFLIGHT_RAM exit=4") {
+		t.Errorf("stderr missing [error] line for plan failure, got %q", planErr.String())
+	}
+
+	// Early dispatch failure (e.g., verify missing file with --json) emits ErrorJSONReport on stdout + [error] on stderr.
+	var verOut, verErr bytes.Buffer
+	if code := Run(context.Background(), []string{"verify", filepath.Join(t.TempDir(), "missing.fibc"), "--json"}, &verOut, &verErr); code != ExitVerifyFail {
+		t.Fatalf("verify missing exit = %d, want %d", code, ExitVerifyFail)
+	}
+	var verErrRep ErrorJSONReport
+	if err := json.Unmarshal(verOut.Bytes(), &verErrRep); err != nil {
+		t.Fatalf("unmarshal verify ErrorJSONReport: %v (raw=%q)", err, verOut.String())
+	}
+	if verErrRep.OK || verErrRep.ErrorCode != ErrCodeVerifyFailed || verErrRep.ExitCode != ExitVerifyFail {
+		t.Errorf("unexpected verify ErrorJSONReport: %+v", verErrRep)
+	}
+	if !strings.Contains(verErr.String(), "[error] code=ERR_VERIFY_FAILED exit=3") {
+		t.Errorf("stderr missing [error] line for verify failure, got %q", verErr.String())
+	}
+}

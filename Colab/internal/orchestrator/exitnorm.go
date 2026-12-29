@@ -24,6 +24,23 @@ const (
 	ExitTimeout = 5
 )
 
+// Canonical structured error codes aligned across CPU, GPU, Colab, and Cockpit.
+const (
+	ErrCodeOK               = "OK"
+	ErrCodeUsage            = "ERR_USAGE"
+	ErrCodeVerifyFailed     = "ERR_VERIFY_FAILED"
+	ErrCodeBinaryMissing    = "ERR_BINARY_MISSING"
+	ErrCodePreflightRAM     = "ERR_PREFLIGHT_RAM"
+	ErrCodePreflightDisk    = "ERR_PREFLIGHT_DISK"
+	ErrCodeAuthColab        = "ERR_AUTH_COLAB"
+	ErrCodeQuotaColab       = "ERR_QUOTA_COLAB"
+	ErrCodeUnmeasuredRange  = "ERR_UNMEASURED_RANGE"
+	ErrCodeToolchainMissing = "ERR_TOOLCHAIN_MISSING"
+	ErrCodeRuntimeIO        = "ERR_RUNTIME_IO"
+	ErrCodeTimeout          = "ERR_TIMEOUT"
+	ErrCodeCanceled         = "ERR_CANCELED"
+)
+
 // ExitError attaches a deterministic ARC-07 exit code to an error.
 type ExitError struct {
 	Code int
@@ -130,6 +147,56 @@ func ExitCodeOf(err error) int {
 		}
 	}
 	return ExitRuntimeIO
+}
+
+// ClassifyErrorCode maps any orchestrator error to its canonical structured error code
+// while preserving the ARC-07 exit status table (including ExitTimeout == 5 for
+// both context.Canceled and context.DeadlineExceeded).
+func ClassifyErrorCode(err error) string {
+	if err == nil {
+		return ErrCodeOK
+	}
+	switch {
+	case errors.Is(err, context.Canceled):
+		return ErrCodeCanceled
+	case errors.Is(err, context.DeadlineExceeded):
+		return ErrCodeTimeout
+	case errors.Is(err, colabcli.ErrColabNotFound):
+		return ErrCodeBinaryMissing
+	case errors.Is(err, colabcli.ErrAuthRequired):
+		return ErrCodeAuthColab
+	case errors.Is(err, colabcli.ErrQuotaUnavailable),
+		errors.Is(err, colabcli.ErrRateLimited):
+		return ErrCodeQuotaColab
+	case errors.Is(err, budget.ErrUnmeasuredBurnRate),
+		errors.Is(err, remoteprobe.ErrUnmeasuredRange):
+		return ErrCodeUnmeasuredRange
+	case errors.Is(err, remoteprobe.ErrMissingToolchain):
+		return ErrCodeToolchainMissing
+	case errors.Is(err, remoteprobe.ErrInsufficientDisk),
+		errors.Is(err, remoteprobe.ErrUnsafeSpillFS):
+		return ErrCodePreflightDisk
+	case errors.Is(err, remoteprobe.ErrInsufficientRAM),
+		errors.Is(err, remoteprobe.ErrMissingDevShm):
+		return ErrCodePreflightRAM
+	}
+	for _, sentinel := range usageErrorSentinels {
+		if errors.Is(err, sentinel) {
+			return ErrCodeUsage
+		}
+	}
+	var ee *ExitError
+	if errors.As(err, &ee) {
+		switch ee.Code {
+		case ExitUsage:
+			return ErrCodeUsage
+		case ExitVerifyFail:
+			return ErrCodeVerifyFailed
+		case ExitTimeout:
+			return ErrCodeTimeout
+		}
+	}
+	return ErrCodeRuntimeIO
 }
 
 func remoteCommandError(engine string, remoteRC int, stderr string) error {

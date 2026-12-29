@@ -322,3 +322,43 @@ func TestFormatBytesLocal(t *testing.T) {
 		})
 	}
 }
+
+type stubErrorCoder struct {
+	code string
+}
+
+func (s stubErrorCoder) Error() string     { return "stub: " + s.code }
+func (s stubErrorCoder) ErrorCode() string { return s.code }
+
+func TestErrorCodeForAllTypedErrors(t *testing.T) {
+	t.Parallel()
+
+	var _ ErrorCoder = stubErrorCoder{}
+
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{name: "nil error", err: nil, want: ErrCodeOK},
+		{name: "MemoryError", err: MemoryError{Requested: 100, Available: 50, Limit: 50}, want: ErrCodePreflightRAM},
+		{name: "wrapped MemoryError", err: WrapCalculationError(MemoryError{Requested: 10, Available: 5, Limit: 5}, CalculationContext{N: 10}), want: ErrCodePreflightRAM},
+		{name: "context.Canceled", err: context.Canceled, want: ErrCodeCanceled},
+		{name: "wrapped context.Canceled", err: WrapCalculationError(context.Canceled, CalculationContext{N: 42}), want: ErrCodeCanceled},
+		{name: "context.DeadlineExceeded", err: context.DeadlineExceeded, want: ErrCodeTimeout},
+		{name: "wrapped context.DeadlineExceeded", err: WrapCalculationError(context.DeadlineExceeded, CalculationContext{N: 42}), want: ErrCodeTimeout},
+		{name: "ConfigError", err: NewConfigError("bad flag"), want: ErrCodeUsage},
+		{name: "ErrorCoder custom", err: stubErrorCoder{code: ErrCodePreflightDisk}, want: ErrCodePreflightDisk},
+		{name: "wrapped ErrorCoder", err: WrapCalculationError(stubErrorCoder{code: ErrCodeAuthColab}, CalculationContext{N: 1}), want: ErrCodeAuthColab},
+		{name: "generic error", err: errors.New("unexpected io error"), want: ErrCodeRuntimeIO},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := ErrorCodeFor(tt.err); got != tt.want {
+				t.Errorf("ErrorCodeFor(%v) = %q, want %q", tt.err, got, tt.want)
+			}
+		})
+	}
+}

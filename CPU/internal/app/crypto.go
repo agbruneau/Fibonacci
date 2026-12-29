@@ -26,11 +26,13 @@ func (a *Application) runVerify(out io.Writer) int {
 	})
 	if err != nil {
 		fmt.Fprintf(a.ErrWriter, "Verification failed: %v\n", err)
+		a.emitMachineError(apperrors.ErrCodeVerifyFailed, apperrors.ExitErrorMismatch, err)
 		return apperrors.ExitErrorMismatch
 	}
 	if !a.Config.Quiet {
 		if wErr := cli.WriteVerifyReport(out, res); wErr != nil {
 			fmt.Fprintf(a.ErrWriter, "Error writing verification report: %v\n", wErr)
+			a.emitMachineError(apperrors.ErrorCodeFor(wErr), apperrors.ExitErrorGeneric, wErr)
 			return apperrors.ExitErrorGeneric
 		}
 	}
@@ -85,6 +87,7 @@ func (a *Application) finalizeCryptoAndSave(
 	})
 	if err != nil {
 		fmt.Fprintf(a.ErrWriter, "Certification failed: %v\n", err)
+		a.emitMachineError(apperrors.ErrCodeVerifyFailed, apperrors.ExitErrorMismatch, err)
 		return apperrors.ExitErrorMismatch
 	}
 	if a.Config.ProgressStderr && a.Config.N >= cli.MinStderrProgressIndex {
@@ -138,21 +141,25 @@ func (a *Application) compareWithExternalCert(vr *cli.VerifyResult, quiet, suppr
 	extCert, err := cli.LoadAndVerifyCertFile(a.Config.CompareCertPath, a.Config.VerifyPubkey, a.Config.RequireEd25519)
 	if err != nil {
 		fmt.Fprintf(a.ErrWriter, "External certificate verification failed: %v\n", err)
+		a.emitMachineError(apperrors.ErrCodeVerifyFailed, apperrors.ExitErrorMismatch, err)
 		return apperrors.ExitErrorMismatch
 	}
 	rep, err := cli.CompareVerifyResultToCert(vr, extCert)
 	if err != nil {
 		fmt.Fprintf(a.ErrWriter, "Certificate comparison error: %v\n", err)
+		a.emitMachineError(apperrors.ErrCodeVerifyFailed, apperrors.ExitErrorMismatch, err)
 		return apperrors.ExitErrorMismatch
 	}
 	if !quiet && !suppressStdout {
 		if wErr := cli.WriteCompareReport(out, rep); wErr != nil {
 			fmt.Fprintf(a.ErrWriter, "Error writing comparison report: %v\n", wErr)
+			a.emitMachineError(apperrors.ErrorCodeFor(wErr), apperrors.ExitErrorGeneric, wErr)
 			return apperrors.ExitErrorGeneric
 		}
 	}
 	if !rep.Match {
 		fmt.Fprintf(a.ErrWriter, "Certificate mismatch: %d field(s) differ\n", len(rep.Diffs))
+		a.emitMachineError(apperrors.ErrCodeVerifyFailed, apperrors.ExitErrorMismatch, fmt.Errorf("certificate mismatch: %d field(s) differ", len(rep.Diffs)))
 		return apperrors.ExitErrorMismatch
 	}
 	return apperrors.ExitSuccess

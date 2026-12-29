@@ -212,7 +212,8 @@ func (r *Runner) planGPU(ctx context.Context, n uint64, engine, compact, seq str
 		}
 	}
 
-	code := NormalizeFailureCode(domain.EngineGPU, proc.ExitCode, ctx.Err(), "", proc.Stderr, errString(proc.Err), domain.ErrCodeRuntimeIO)
+	structured := ExtractStructuredErrorCode(proc.Stdout, proc.Stderr)
+	code := NormalizeFailureCode(domain.EngineGPU, proc.ExitCode, ctx.Err(), structured, proc.Stderr, errString(proc.Err), domain.ErrCodeRuntimeIO)
 	reason := firstNonEmpty(strings.TrimSpace(proc.Stderr), errString(proc.Err), fmt.Sprintf("fibtitan plan failed (%s)", code))
 	return domain.GPUPlanDTO{
 		OK:        false,
@@ -466,7 +467,8 @@ func (r *Runner) executeGPU(
 	res.Logs = procRes.Logs
 	res.ElapsedMS = elapsedMS(start)
 	if procRes.Err != nil || procRes.ExitCode != 0 {
-		res.ErrorCode = NormalizeFailureCode(domain.EngineGPU, procRes.ExitCode, ctx.Err(), "", procRes.Stderr, errString(procRes.Err), domain.ErrCodeRuntimeIO)
+		structured := ExtractStructuredErrorCode(procRes.Stdout, procRes.Stderr)
+		res.ErrorCode = NormalizeFailureCode(domain.EngineGPU, procRes.ExitCode, ctx.Err(), structured, procRes.Stderr, errString(procRes.Err), domain.ErrCodeRuntimeIO)
 		res.ErrorMessage = firstNonEmpty(strings.TrimSpace(procRes.Stderr), errString(procRes.Err), fmt.Sprintf("fibtitan exited %d", procRes.ExitCode))
 		if res.ErrorCode == domain.ErrCodeCanceled {
 			res.Status = domain.JobStatusCanceled

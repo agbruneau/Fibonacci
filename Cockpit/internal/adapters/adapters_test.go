@@ -1610,3 +1610,57 @@ sys.exit(ns["main"]())
 		t.Errorf("DeleteCheckpoint(locked) = %v, want propagated cleanup error (not ErrNotFound)", dErr)
 	}
 }
+
+func TestExtractStructuredErrorCodePriority(t *testing.T) {
+	t.Parallel()
+
+	// 1. JSON error_code overrides [error] code=... and stderr heuristic.
+	got := adapters.ExtractStructuredErrorCode(
+		[]byte(`{"ok":false,"error_code":"ERR_PREFLIGHT_RAM"}`),
+		"[error] code=ERR_TIMEOUT exit=5\ninsufficient disk space",
+	)
+	if got != domain.ErrCodePreflightRAM {
+		t.Errorf("JSON error_code should take priority: got %q, want %q", got, domain.ErrCodePreflightRAM)
+	}
+
+	// 2. [error] code=... overrides stderr heuristic (last valid line wins).
+	got = adapters.ExtractStructuredErrorCode(
+		[]byte("not json"),
+		"[error] code=ERR_USAGE exit=2\n[error] code=ERR_CANCELED exit=130 msg=canceled\ninsufficient disk space",
+	)
+	if got != domain.ErrCodeCanceled {
+		t.Errorf("[error] code=... should override heuristic: got %q, want %q", got, domain.ErrCodeCanceled)
+	}
+
+	// 3. Unknown codes outside canonical allowlist are ignored cleanly.
+	got = adapters.ExtractStructuredErrorCode(
+		[]byte(`{"ok":false,"error_code":"ERR_INVENTED_BY_ALIEN"}`),
+		"[error] code=ERR_ALSO_UNKNOWN exit=4\n",
+	)
+	if got != "" {
+		t.Errorf("unknown error codes must be ignored cleanly, got %q", got)
+	}
+
+	// 4. Unknown JSON error_code falls back to valid [error] code=... on stderr.
+	got = adapters.ExtractStructuredErrorCode(
+		[]byte(`{"ok":false,"error_code":"ERR_UNKNOWN"}`),
+		"[error] code=ERR_AUTH_COLAB exit=4\n",
+	)
+	if got != domain.ErrCodeAuthColab {
+		t.Errorf("expected fallback from unknown JSON code to stderr [error] code=ERR_AUTH_COLAB, got %q", got)
+	}
+
+	// 5. Fallback to stderr heuristic via NormalizeFailureCode when structured code is absent/unknown.
+	norm := adapters.NormalizeFailureCode(
+		domain.EngineGPU,
+		4,
+		nil,
+		adapters.ExtractStructuredErrorCode([]byte(`{"ok":false,"error_code":"ERR_BOGUS"}`), "spill fs 9p rejected"),
+		"spill fs 9p rejected",
+		"",
+		domain.ErrCodeRuntimeIO,
+	)
+	if norm != domain.ErrCodePreflightDisk {
+		t.Errorf("expected fallback to stderr heuristic ERR_PREFLIGHT_DISK, got %q", norm)
+	}
+}

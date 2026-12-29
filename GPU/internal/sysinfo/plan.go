@@ -51,6 +51,7 @@ type ExecutionPlan struct {
 	ProbeInvoked      bool    `json:"probe_invoked"`
 	LocalCUCost       uint64  `json:"local_cu_cost"`
 	OK                bool    `json:"ok"`
+	ErrorCode         string  `json:"error_code,omitempty"`
 	Reason            string  `json:"reason,omitempty"`
 }
 

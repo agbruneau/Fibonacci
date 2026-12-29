@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -584,4 +585,43 @@ func ParseConfig(programName string, args []string, errorWriter io.Writer, avail
 		return AppConfig{}, err
 	}
 	return config, nil
+}
+
+// HasMachineOutput reports whether machine-readable stderr output is enabled
+// for args (flag -machine / --machine before "--") or FIBCALC_MACHINE_OUTPUT.
+func HasMachineOutput(args []string) bool {
+	flagSet := false
+	flagVal := false
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if arg == "-machine" || arg == "--machine" {
+			flagSet = true
+			flagVal = true
+			continue
+		}
+		var rawVal string
+		var matched bool
+		if v, ok := strings.CutPrefix(arg, "-machine="); ok {
+			rawVal, matched = v, true
+		} else if v, ok := strings.CutPrefix(arg, "--machine="); ok {
+			rawVal, matched = v, true
+		}
+		if matched {
+			if b, err := strconv.ParseBool(rawVal); err == nil {
+				flagSet = true
+				flagVal = b
+			}
+		}
+	}
+	if flagSet {
+		return flagVal
+	}
+	if envVal := os.Getenv(EnvPrefix + "MACHINE_OUTPUT"); envVal != "" {
+		if b, err := parseBoolEnv(envVal); err == nil {
+			return b
+		}
+	}
+	return false
 }

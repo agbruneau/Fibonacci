@@ -1,7 +1,9 @@
 package adapters
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"strings"
@@ -10,8 +12,9 @@ import (
 )
 
 var (
-	workerProgressLineRe = regexp.MustCompile(`^\[worker\]\s+phase=`)
-	reExplicitOOM        = regexp.MustCompile(`(?i)\boom\b|out of memory|oom-killer|cannot allocate memory`)
+	workerProgressLineRe  = regexp.MustCompile(`^\[worker\]\s+phase=`)
+	reStructuredErrorLine = regexp.MustCompile(`^\[error\]\s+code=([A-Z0-9_]+)(?:\s|$)`)
+	reExplicitOOM         = regexp.MustCompile(`(?i)\boom\b|out of memory|oom-killer|cannot allocate memory`)
 	reBinaryMissing      = regexp.MustCompile(`(?i)\b(?:native\s+)?worker\s+(?:binary\s+)?(?:not found|disallowed)\b|executable file not found|\bbinary not found\b|no such file or directory.*(?:fibcalc|fibtitan|fibcolab|colab)`)
 	rePreflightDisk      = regexp.MustCompile(`(?i)\benospc\b|no space left|disk space|disk budget|spill filesystem|spill fs|\bfat32\b|\b9p\b|\bdrvfs\b|\bpunch_hole\b|/tmp.*(?:full|no space|disk)`)
 	rePreflightRAM       = regexp.MustCompile(`(?i)\bram\b|\bvram\b|\boom\b|out of memory|memory error|memory[- ]limit|inproc ram|insufficient.*memory`)
@@ -82,6 +85,28 @@ func NormalizeExitCode(engine string, exitCode int, ctxErr error, stderrText, js
 	default:
 		return domain.ErrCodeRuntimeIO
 	}
+}
+
+// ExtractStructuredErrorCode extracts a canonical failure error_code from engine
+// outputs using strict priority: (1) JSON stdout "error_code", then (2) the
+// last valid "[error] code=<CODE>" line on stderr. Unknown or OK codes are ignored.
+func ExtractStructuredErrorCode(stdout []byte, stderr string) string {
+	if trimmed := bytes.TrimSpace(stdout); len(trimmed) > 0 {
+		var payload struct {
+			ErrorCode string `json:"error_code"`
+		}
+		if json.Unmarshal(trimmed, &payload) == nil && isCanonicalFailureCode(payload.ErrorCode) {
+			return payload.ErrorCode
+		}
+	}
+	var lastCode string
+	for line := range strings.SplitSeq(stderr, "\n") {
+		m := reStructuredErrorLine.FindStringSubmatch(strings.TrimSpace(line))
+		if m != nil && isCanonicalFailureCode(m[1]) {
+			lastCode = m[1]
+		}
+	}
+	return lastCode
 }
 
 // NormalizeFailureCode guarantees a non-OK canonical error code on any failure path.

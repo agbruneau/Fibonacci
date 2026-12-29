@@ -1,10 +1,63 @@
 package apperrors
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 )
+
+// Canonical structured error codes shared across all Fib engines.
+const (
+	ErrCodeOK               = "OK"
+	ErrCodeUsage            = "ERR_USAGE"
+	ErrCodeVerifyFailed     = "ERR_VERIFY_FAILED"
+	ErrCodeBinaryMissing    = "ERR_BINARY_MISSING"
+	ErrCodePreflightRAM     = "ERR_PREFLIGHT_RAM"
+	ErrCodePreflightDisk    = "ERR_PREFLIGHT_DISK"
+	ErrCodeAuthColab        = "ERR_AUTH_COLAB"
+	ErrCodeQuotaColab       = "ERR_QUOTA_COLAB"
+	ErrCodeUnmeasuredRange  = "ERR_UNMEASURED_RANGE"
+	ErrCodeToolchainMissing = "ERR_TOOLCHAIN_MISSING"
+	ErrCodeRuntimeIO        = "ERR_RUNTIME_IO"
+	ErrCodeTimeout          = "ERR_TIMEOUT"
+	ErrCodeCanceled         = "ERR_CANCELED"
+)
+
+// ErrorCoder is an optional interface implemented by typed errors in higher
+// packages so ErrorCodeFor can classify them without breaking the leaf DAG.
+type ErrorCoder interface {
+	ErrorCode() string
+}
+
+// ErrorCodeFor maps an error to its canonical structured error code.
+func ErrorCodeFor(err error) string {
+	if err == nil {
+		return ErrCodeOK
+	}
+	var coder ErrorCoder
+	if errors.As(err, &coder) {
+		if code := coder.ErrorCode(); code != "" {
+			return code
+		}
+	}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return ErrCodeTimeout
+	case errors.Is(err, context.Canceled):
+		return ErrCodeCanceled
+	}
+	var memErr MemoryError
+	if errors.As(err, &memErr) {
+		return ErrCodePreflightRAM
+	}
+	var cfgErr ConfigError
+	if errors.As(err, &cfgErr) {
+		return ErrCodeUsage
+	}
+	return ErrCodeRuntimeIO
+}
 
 // Application exit codes define the standard exit statuses for the application.
 // These codes are used to signal the outcome of the program execution to the OS.

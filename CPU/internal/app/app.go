@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/agbruneau/Fib/CPU/internal/apperrors"
@@ -147,6 +148,7 @@ func (a *Application) Run(ctx context.Context, out io.Writer) int {
 func (a *Application) runCompletion(out io.Writer) int {
 	if err := completion.Generate(out, a.Config.Completion, a.Factory.List()); err != nil {
 		fmt.Fprintf(a.ErrWriter, "Error generating completion: %v\n", err)
+		a.emitMachineError(apperrors.ErrCodeUsage, apperrors.ExitErrorConfig, err)
 		return apperrors.ExitErrorConfig
 	}
 	return apperrors.ExitSuccess
@@ -162,7 +164,20 @@ func (a *Application) runCalibration(ctx context.Context, out io.Writer) int {
 	ctx, cancelTimeout := context.WithTimeout(ctx, a.Config.Timeout)
 	defer cancelTimeout()
 
-	return calibration.RunCalibration(ctx, out, cli.NewCalibrationReporter(out), a.Factory.GetAll(), a.Config.CalibrationProfile, cli.DisplayProgress)
+	code := calibration.RunCalibration(ctx, out, cli.NewCalibrationReporter(out), a.Factory.GetAll(), a.Config.CalibrationProfile, cli.DisplayProgress)
+	if code != apperrors.ExitSuccess {
+		errCode := apperrors.ErrCodeRuntimeIO
+		switch code {
+		case apperrors.ExitErrorTimeout:
+			errCode = apperrors.ErrCodeTimeout
+		case apperrors.ExitErrorCanceled:
+			errCode = apperrors.ErrCodeCanceled
+		case apperrors.ExitErrorConfig:
+			errCode = apperrors.ErrCodeUsage
+		}
+		a.emitMachineError(errCode, code, errors.New("calibration failed"))
+	}
+	return code
 }
 
 // runAutoCalibrationIfEnabled runs auto-calibration if enabled.
@@ -211,4 +226,38 @@ func (a *Application) runTUI(ctx context.Context, out io.Writer) int {
 // IsHelpError checks if the error is a help flag error (--help was used).
 func IsHelpError(err error) bool {
 	return errors.Is(err, flag.ErrHelp)
+}
+
+// HasMachineOutput reports whether machine-readable stderr error lines are active
+// for the provided CLI process arguments (os.Args style) or environment.
+func HasMachineOutput(args []string) bool {
+	if len(args) > 1 {
+		return config.HasMachineOutput(args[1:])
+	}
+	return config.HasMachineOutput(nil)
+}
+
+// WriteMachineError emits a single-line structured error record to stderr.
+func WriteMachineError(w io.Writer, code string, exitCode int, err error) {
+	if w == nil {
+		return
+	}
+	if code == "" {
+		code = apperrors.ErrCodeRuntimeIO
+	}
+	msg := ""
+	if err != nil {
+		msg = strings.Join(strings.Fields(err.Error()), " ")
+	}
+	if msg == "" {
+		msg = code
+	}
+	fmt.Fprintf(w, "[error] code=%s exit=%d msg=%s\n", code, exitCode, msg)
+}
+
+func (a *Application) emitMachineError(code string, exitCode int, err error) {
+	if !a.Config.MachineOutput {
+		return
+	}
+	WriteMachineError(a.ErrWriter, code, exitCode, err)
 }
