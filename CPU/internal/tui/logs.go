@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/agbruneau/Fib/CPU/internal/config"
+	"github.com/agbruneau/Fib/CPU/internal/fibc"
 	"github.com/agbruneau/Fib/CPU/internal/format"
 	"github.com/agbruneau/Fib/CPU/internal/orchestration"
 )
@@ -202,9 +203,9 @@ func (l *LogsModel) AddFinalResult(msg FinalResultMsg) {
 		l.pushEntry(fmt.Sprintf("  Bits:       %s", st.metricValue.Render(format.FormatNumberString(fmt.Sprintf("%d", bitLen)))))
 		prec := l.precision
 		if prec == 0 {
-			prec = orchestration.DefaultScientificPrecision
+			prec = fibc.DefaultSciPrecision
 		}
-		_, sci := orchestration.FormatScientific(msg.Result.Result, prec)
+		_, sci := fibc.FormatScientific(msg.Result.Result, prec)
 		l.pushEntry(fmt.Sprintf("  Scientific: %s", st.metricValue.Render(sci)))
 	}
 }

@@ -5,21 +5,23 @@ import (
 	"errors"
 	"math/big"
 	"testing"
+
+	"github.com/agbruneau/Fib/CPU/internal/fibc"
 )
 
 func TestFormatScientificBridge(t *testing.T) {
 	t.Parallel()
 
-	d, s := FormatScientific(big.NewInt(0), DefaultScientificPrecision)
+	d, s := fibc.FormatScientific(big.NewInt(0), fibc.DefaultSciPrecision)
 	if d != 1 || s != "0" {
 		t.Fatalf("F(0): got (%d, %q), want (1, \"0\")", d, s)
 	}
-	d, s = FormatScientific(big.NewInt(55), DefaultScientificPrecision)
+	d, s = fibc.FormatScientific(big.NewInt(55), fibc.DefaultSciPrecision)
 	if d != 2 || s != "5.500000e+01" {
 		t.Fatalf("55: got (%d, %q), want (2, \"5.500000e+01\")", d, s)
 	}
 	var buf [64]byte
-	out, d := AppendScientificWords(buf[:0], big.NewInt(55).Bits(), 1)
+	out, d := fibc.AppendScientificWords(buf[:0], big.NewInt(55).Bits(), 1)
 	if d != 2 || string(out) != "6e+01" {
 		t.Fatalf("AppendScientificWords(55, 1): got (%d, %q)", d, string(out))
 	}

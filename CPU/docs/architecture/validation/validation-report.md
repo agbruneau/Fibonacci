@@ -54,7 +54,7 @@ grep -oE '^ +[a-z]+ --> [a-z]+$' docs/architecture/dependency-graph.md \
 diff /tmp/real.txt /tmp/drawn.txt
 ```
 
-Updated through **[ADR-0018](../../adr/0018-ntt-asm-amd64-arm64.md)** and `TitanCert v1/v1.1/v1.2` + Lucas `"LUCC"` v1 unification (18 ADRs `0001`–`0018`, 100% binary `"FIBC"` v1 / `"LUCC"` v1 convergence with zero base-10 / `--last-digits` residue, `-sequence fib|lucas|pair`, `-format none|bin|sci`, `-list`, `-range`, `--memory-limit`, `-verify`/`-compare-cert`, and the hybrid Fermat + 3-prime 64-bit 5-smooth 4-step NTT engine with `amd64` BMI2/ADX & `arm64` ASM kernels in `internal/bigfft`): **24 packages** (`22` production) and **49 direct internal imports**, enforced at every `go test` by `internal/arch_test.go` (`TestArchitectureLayering`). The `internal/fibc` and `internal/oracle` leaves (both imported solely by `internal/cli`) carry the 256 KiB 4×-unrolled `"FIBC"` v1 / `"LUCC"` v1 binary codec (`0 unsafe`) and the `TitanCert v1/v1.1/v1.2` cryptographic oracle (`0 unsafe`), while `internal/bigfft` stays a zero-internal-import kernel leaf (`30` non-test files: `26 .go + 4 .s` covering Fermat/memory/sci, NTT, and `amd64`/`arm64` ASM).
+Updated through **[ADR-0018](../../adr/0018-ntt-asm-amd64-arm64.md)**, `TitanCert v1/v1.1/v1.2` + Lucas `"LUCC"` v1 unification, and Phase 3b scientific notation consolidation in `internal/fibc/scientific_words.go` (18 ADRs `0001`–`0018`, 100% binary `"FIBC"` v1 / `"LUCC"` v1 convergence with zero base-10 / `--last-digits` residue, `-sequence fib|lucas|pair`, `-format none|bin|sci`, `-list`, `-range`, `--memory-limit`, `-verify`/`-compare-cert`, and the hybrid Fermat + 3-prime 64-bit 5-smooth 4-step NTT engine with `amd64` BMI2/ADX & `arm64` ASM kernels in `internal/bigfft`): **24 packages** (`22` production) and **50 direct internal imports**, enforced at every `go test` by `internal/arch_test.go` (`TestArchitectureLayering`). The `internal/fibc` leaf (imported by `internal/cli` and `internal/tui`) carries the 256 KiB 4×-unrolled `"FIBC"` v1 / `"LUCC"` v1 binary codec, RFC 6962 Merkle, `sci61` and $O(1)$ scientific formatting (`0 unsafe`), `internal/oracle` (imported solely by `internal/cli`) carries the `TitanCert v1/v1.1/v1.2` cryptographic oracle (`0 unsafe`), while `internal/bigfft` stays a zero-internal-import kernel leaf (`29` non-test files: `25 .go + 4 .s` covering Fermat/memory, NTT, and `amd64`/`arm64` ASM).
 
 Earlier readings: re-run on **2026-10-10**, after the addition of `internal/clock` (imported by
 `orchestration` and `calibration`): `47` lines on each side, empty `diff`.
@@ -82,11 +82,11 @@ Verified properties (against Go `import` declarations in source):
 Only two of the diagrams carry package-import edges, and both were
 re-verified arrow-by-arrow against the `go list` command above:
 
-- `dependency-graph.md` — exact and complete. Its **49 arrows** match, one for
-  one, the **49 direct internal imports** `go list` reports across the **24 packages**
+- `dependency-graph.md` — exact and complete. Its **50 arrows** match, one for
+  one, the **50 direct internal imports** `go list` reports across the **24 packages**
   (`cmd/fibcalc` 2, `app` 10, `calibration` 6, `cli` 10 [including `cli → fibc` and `cli → oracle`], `config` 3,
-  `fibonacci` 5, `fibonacci/memory` 1, `orchestration` 5, `tui` 7; every
-  other package is a leaf — verified mechanically by `internal/arch_test.go`). Previous counts: `48` before `internal/oracle` was added, `47` on 2026-10-10 before `internal/fibc` was added. **Re-verified 2026-09-07** after the "livre"
+  `fibonacci` 5, `fibonacci/memory` 1, `orchestration` 5, `tui` 8 [including `tui → fibc`]; every
+  other package is a leaf — verified mechanically by `internal/arch_test.go`). Previous counts: `49` before `tui → fibc` was added in Phase 3b, `48` before `internal/oracle` was added, `47` on 2026-10-10 before `internal/fibc` was added. **Re-verified 2026-09-07** after the "livre"
   audit: `calibration → format` and `calibration → ui` are gone (T16);
   `cli → calibration`, `orchestration → fibonacci/threshold` and the two arrows
   into the new `fibonacci/fibmath` leaf (from `fibonacci` and
@@ -114,7 +114,7 @@ re-verified arrow-by-arrow against the `go list` command above:
   `cli/completion` — all with zero internal imports except `fibonacci/memory` →
   `fibonacci/fibmath`), and the **eight** `Rel(*, support, …)` labels (`entry`,
   `app`, `config`, `orch`, `fib`, `cli` including `fibc` and `oracle`, `tui`, `calib`)
-  enumerate every remaining direct internal import.
+  enumerate every remaining direct internal import (including `tui` → `fibc`).
 
 `system-context.md` has no package edges at all — its four `Rel`s are
 to a Person and three external systems. `component-diagram.md` is a

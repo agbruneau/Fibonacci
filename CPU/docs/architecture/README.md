@@ -37,7 +37,7 @@ We use the C4 model to document the architecture at different levels of abstract
 
 The project strictly follows the principles of **Clean Architecture**. The following graph shows the relations between packages:
 
-- **[Dependency Graph](dependency-graph.md)** — the module's **49 direct internal imports** across **24 packages** (`22` production, including leaves `internal/fibc` and `internal/oracle`), one per edge. Reproducible with the `go list` command given in the [validation record](./validation/validation-report.md#layer-tightness--dependency-direction). — *legend: [`ARCH.md` §2](../ARCH.md#2-high-level-architecture-clean-architecture) (the layering rule) and [§3](../ARCH.md#3-directory-structure) (the directories behind the nodes)*
+- **[Dependency Graph](dependency-graph.md)** — the module's **50 direct internal imports** across **24 packages** (`22` production, including leaves `internal/fibc` and `internal/oracle`), one per edge. Reproducible with the `go list` command given in the [validation record](./validation/validation-report.md#layer-tightness--dependency-direction). — *legend: [`ARCH.md` §2](../ARCH.md#2-high-level-architecture-clean-architecture) (the layering rule) and [§3](../ARCH.md#3-directory-structure) (the directories behind the nodes)*
 
 ## 3) Data Flows and Execution Paths
 

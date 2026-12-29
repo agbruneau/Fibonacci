@@ -9,8 +9,7 @@
 
 The `internal/bigfft` package implements a **hybrid large-integer multiplication engine** —
 recursive Schönhage–Strassen FFT over Fermat rings (`<= 192M` words) paired with a 3-prime 64-bit
-5-smooth 4-step NTT (`> 192M` words, `ADR-0017`) — plus canonical $O(1)$ scientific formatting
-(`scientific.go`, zero `float64`, zero base-10 conversion). All three registered pure-Go
+5-smooth 4-step NTT (`> 192M` words, `ADR-0017`). All three registered pure-Go
 calculators reach it, under different rules: `"fft"` unconditionally via
 `executeTakahashi*StepFFT`, `"fast"` via the same functions once `state.FK` passes
 `FFTThreshold` (`n >= 633,790` at the calibrated `220,000`-bit default, `PERF-14`),
@@ -18,21 +17,19 @@ calculators reach it, under different rules: `"fft"` unconditionally via
 entries of `Q^(2^i)` and `res` pass it (`n >= 841,183` at `220,000` bits). Both doubling
 calculators (`"fast"` and `"fft"`) automatically switch from Fermat FFT to the 3-prime 64-bit
 5-smooth NTT once `targetWords >= NTTThresholdWords()` (`192M` words by default, `~F(17.7B)`),
-and `fftmulTo`/`fftsqrTo` apply the same threshold for direct `bigfft.Mul`/`Sqr` callers. The CLI
-reaches `FormatScientific` / `AppendScientificWords` via the zero-edge relay
-(`fibonacci/scientific.go` → `orchestration/scientific.go`). Only the optional `-tags gmp`
-calculator never calls `internal/bigfft`.
+and `fftmulTo`/`fftsqrTo` apply the same threshold for direct `bigfft.Mul`/`Sqr` callers. Only the optional `-tags gmp`
+calculator never calls `internal/bigfft`. *(Canonical $O(1)$ scientific formatting lives in `internal/fibc/scientific_words.go`.)*
 
-The subsystem has **23** non-test source files (16 Fermat/memory/formatting files + 7 NTT files),
+The subsystem has **29** non-test source files (**25** `.go` + **4** `.s` assembly files),
 enumerated in [Package Structure](#package-structure) below. They are organized around six
 concerns:
 
-1. **Public API** -- panic-safe entry points for Fermat/NTT multiplication, squaring (`Mul`, `MulTo`, `Sqr`, `SqrTo`, `SqrNTTTo`, `MulNTTFinalTo`), and $O(1)$ scientific formatting
+1. **Public API** -- panic-safe entry points for Fermat/NTT multiplication and squaring (`Mul`, `MulTo`, `Sqr`, `SqrTo`, `SqrNTTTo`, `MulNTTFinalTo`)
 2. **Fermat FFT core** -- polynomial decomposition, cyclic and negacyclic forward/inverse transforms, dynamic-depth `parallelSteal` work-stealing, and in-place normalization
 3. **Fermat arithmetic** -- modular arithmetic in `Z/(2^k+1)` with bump-hosted recursive negacyclic FFT above **`704` words** (`PERF-13`, `fermat.go`)
 4. **3-prime 64-bit 5-smooth 4-step NTT (`> 192M` words)** -- Goldilocks/Solinas/Montgomery primes, Bailey 4-step strip-mined L2-fused transforms, branchless `math/bits` kernels, parallel 2-pass 192-bit Garner CRT, zero-`unsafe` 32/64-bit word adapters, and Direct / Compact Karatsuba `N/2` modes (`ADR-0017`)
 5. **Memory management** -- four standard pool hierarchies (up to `k=18`) + 20-class 64-bit `largeWordPools` (`ReserveLargeWordCap`, `PurgeLargeWordPools`) + SA6002-clean pointer pools, 4-tier bump allocator (`DiscardBumpAllocator`, `EstimateTransformBumpCapacity`, `Cap`), monotone pool warming barrier, and capacity estimation (`PERF-02`, `ADR-0016 D1`, `ADR-0017 D3`)
-6. **Transform caching & $O(1)$ scientific formatter** -- domain-separated `hash/maphash`-keyed LRU transform cache (`REV-14`, `512 MiB` cap) and `FormatScientific` / `AppendScientificWords` (`scientific.go`)
+6. **Transform caching** -- domain-separated `hash/maphash`-keyed LRU transform cache (`REV-14`, `512 MiB` cap)
 
 ---
 
@@ -61,7 +58,7 @@ lists what it took and what changed; the table summarizes those headers.
 
 Every other file — `allocator.go`, `arith.go`, `arith_amd64.go`, `arith_amd64.s`, `arith_purego.go`, `bump.go`, `doc.go`, `fft_cache.go`,
 `memory_est.go`, `ntt_3p64.go`, `ntt_4step.go`, `ntt_kernels_generic.go`, `ntt_kernels_ref.go`,
-`ntt_primes.go`, `ntt_words_32.go`, `ntt_words_64.go`, `pool.go`, `pool_warming.go`, `scientific.go`,
+`ntt_primes.go`, `ntt_words_32.go`, `ntt_words_64.go`, `pool.go`, `pool_warming.go`,
 and all `*_test.go` files — is original to this
 repository. Upstream's `scan.go` (`FromDecimalString`) was carried at one point and removed
 ([ADR-0009 R1](../adr/0009-audit-2026-07-cleanup-and-rejected-fib05.md)); none of upstream's
@@ -492,7 +489,7 @@ other targets and whenever `-tags purego` is set ([PORTABILITY.md § 2.1](../POR
 
 ## Package Structure
 
-Thirty (**30**) non-test files (**26** `.go` + **4** `.s` assembly files: `arith_amd64.s`, `arith_arm64.s`, `ntt_kernels_amd64.s`, `ntt_kernels_arm64.s`):
+Twenty-nine (**29**) non-test files (**25** `.go` + **4** `.s` assembly files: `arith_amd64.s`, `arith_arm64.s`, `ntt_kernels_amd64.s`, `ntt_kernels_arm64.s`):
 
 | File | Responsibility |
 |------|---------------|
@@ -501,7 +498,6 @@ Thirty (**30**) non-test files (**26** `.go` + **4** `.s` assembly files: `arith
 | `fft_recursion.go` | Recursive FFT decomposition, dynamic-depth `FFTParallelismConfig`, `parallelSteal`, `fourierSequential`, zero-escape `reconstructRange` (`PERF-02`, `ADR-0016 D3`) |
 | `fft_poly.go` | `Poly` and `PolValues` types; cyclic & negacyclic bump transforms, parallel `normalizeInvTransform` (`PERF-04`, `PERF-13`) |
 | `fft_cache.go` | `TransformCache`: thread-safe LRU bounded in entries and bytes (`512 MiB` cap), domain-separated `hash/maphash` (`REV-14`) |
-| `scientific.go` | `FormatScientific` and `AppendScientificWords` ($O(1)$ interval arithmetic, 1..34 digits, half-to-even, zero `float64`) |
 | `fermat.go` | Fermat ring arithmetic `Z/(2^k+1)`, `divByPow2`, `reduceTo`, and bump-hosted recursive negacyclic FFT above `704` words (`PERF-04`, `PERF-13`) |
 | `ntt_primes.go` | 3-prime 64-bit RNS constants ($P_1$ Goldilocks, $P_2$ Solinas, $P_3$ Montgomery), branchless modular arithmetic, Garner 192-bit constants, `next5Smooth` ($r_0 \in \{1, 3, 5\}$) (`ADR-0017`) |
 | `ntt_kernels_ref.go` | Branchless `math/bits` reference kernels: Radix-2/4 DIF/DIT, L1 small stages, Radix-3 and Winograd Radix-5 heads/tails, pointwise sqr/mul, 192-bit Garner CRT chunks (`ADR-0017`) |
@@ -536,7 +532,6 @@ Production files outside `internal/bigfft` importing it:
 - `internal/fibonacci/strategy.go` -- `FFTOnlyStrategy.Multiply`/`Square` → `bigfft.MulTo`/`SqrTo`
 - `internal/fibonacci/options.go` -- `configureFFTCache` → `DefaultTransformCacheConfig` / `SetTransformCacheConfig`
 - `internal/fibonacci/matrix_ops.go` & `internal/fibonacci/matrix_types.go` -- `localFFTCache` (`TransformCachedWithBump`, `PolyFromIntPooled`, `GetFFTParams`, `ValueSize`) and pooled `*bigfft.BumpAllocator` (`PERF-10`, `ADR-0016`)
-- `internal/fibonacci/scientific.go` -- `FormatScientific` / `AppendScientificWords` relay to `internal/bigfft/scientific.go`
 - `internal/calibration/microbench.go` -- `bigfft.Mul` in the micro-benchmark
 
 ### Configuration

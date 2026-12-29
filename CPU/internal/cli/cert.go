@@ -19,7 +19,6 @@ import (
 
 	"github.com/agbruneau/Fib/CPU/internal/fibc"
 	"github.com/agbruneau/Fib/CPU/internal/oracle"
-	"github.com/agbruneau/Fib/CPU/internal/orchestration"
 )
 
 // CertBuildConfig configures construction and optional persistence of a
@@ -149,7 +148,7 @@ func resolveCertScientific(result *big.Int, bitlen, limbs uint64, topLimbs []uin
 	if err == nil {
 		return sci, nil
 	}
-	_, fallback := orchestration.FormatScientific(result, precision)
+	_, fallback := fibc.FormatScientific(result, precision)
 	if fallback == "" {
 		return "", fmt.Errorf("format scientific notation: %w", err)
 	}

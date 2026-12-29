@@ -442,9 +442,9 @@ fibcalc -n 1000000 -algo fast -format bin -q > f1m.fibc
 fibcalc -list 0..10000 -format sci -precision 7 -q
 ```
 
-### 9. CLI Formatting, Indicators & Output (`scientific.go`, `internal/fibc`)
+### 9. CLI Formatting, Indicators & Output (`internal/fibc`)
 
-- **$O(1)$ scientific formatting through `F(10B)+` (`internal/bigfft/scientific.go`)**: `bigfft.FormatScientific` / `AppendScientificWords` (relayed through `fibonacci` → `orchestration` → `cli`) format any non-negative integer in $O(1)$ using exact `uint128` (`bitLen <= 128`) or directed-rounding 384-bit interval arithmetic with decoupled `int64` binary exponents (`1..34` significant digits, IEEE half-to-even rounding, zero `float64`, zero base-10 conversion). Used by `-format sci`, `-c`, `-v`, and `-d`.
+- **$O(1)$ scientific formatting through `F(10B)+` (`internal/fibc/scientific_words.go`)**: `fibc.FormatScientific` / `AppendScientificWords` (called directly by `internal/cli` and `internal/tui`) format any non-negative integer in $O(1)$ using stack-only `bf768` interval arithmetic (Stage 1, `0 allocs/op`) with exact integer `5^s << s` + `QuoRem` fallback (Stage 2, zero `float64`, zero base-10 conversion, `1..34` significant digits, IEEE half-to-even rounding). Used by `-format sci`, `-c`, `-v`, and `-d`.
 - **Atomic file export (`-o`)**: writes `"FIBC"` v1 binary frames (`-format bin`) or $O(1)$ scientific output via a temporary file + `os.Rename`.
 - **Parallel L1-tiled indicators (`internal/metrics`)**: pure stdlib (`0` internal imports), processing L1 tiles in parallel above 32,768 chunks while staying sequential at 0 allocs below the threshold.
 - **Non-STW TUI telemetry (`internal/tui`)**: samples heap/GC metrics every 500 ms via `runtime/metrics`, tags `TickMsg`/`MemStatsMsg`/`SysStatsMsg` with `Generation`, stores styles in `atomic.Pointer[tuiStyles]`, and commits log viewport flushes in `Update`.

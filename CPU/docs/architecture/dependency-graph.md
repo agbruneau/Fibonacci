@@ -1,6 +1,6 @@
 # Internal Dependency Graph
 
-The module's **49 direct internal imports** across **24 packages** (`22` production, including the `internal/fibc` and `internal/oracle` leaves), one per edge — no more, no fewer. Enforced mechanically by `internal/arch_test.go` (`TestArchitectureLayering`) and reproducible via the `go list` pipeline in the [validation record](./validation/validation-report.md#layer-tightness--dependency-direction).
+The module's **50 direct internal imports** across **24 packages** (`22` production, including the `internal/fibc` and `internal/oracle` leaves), one per edge — no more, no fewer. Enforced mechanically by `internal/arch_test.go` (`TestArchitectureLayering`) and reproducible via the `go list` pipeline in the [validation record](./validation/validation-report.md#layer-tightness--dependency-direction).
 
 ```mermaid
 flowchart LR
@@ -23,7 +23,7 @@ flowchart LR
 
     subgraph Business["Business Logic"]
         fib["internal/fibonacci<br/>Algorithms & Frameworks"]
-        bigfft["internal/bigfft<br/>Fermat FFT, NTT 3x64b ASM &amp; O(1) sci"]
+        bigfft["internal/bigfft<br/>Fermat FFT & NTT 3x64b ASM"]
         calib["internal/calibration<br/>Benchmarking & Tuning"]
         fibmem["internal/fibonacci/memory<br/>Arena, GC, Budget"]
         fibmath["internal/fibonacci/fibmath<br/>Size of F(n): log₂ φ, 93, BitsFor"]
@@ -43,7 +43,7 @@ flowchart LR
         ui["internal/ui"]
         testutil["internal/testutil"]
         clock["internal/clock<br/>High-resolution timing"]
-        fibc["internal/fibc<br/>FIBC v1 / LUCC v1 codec (256 KiB, 0 unsafe)"]
+        fibc["internal/fibc<br/>FIBC v1 / LUCC v1 codec &amp; O(1) sci (256 KiB, 0 unsafe)"]
         oracle["internal/oracle<br/>TitanCert v1/v1.1/v1.2 oracle (0 unsafe)"]
     end
 
@@ -100,6 +100,7 @@ flowchart LR
     tui --> config
     tui --> orch
     tui --> progress
+    tui --> fibc
 
     app --> fibmem
     app --> completion

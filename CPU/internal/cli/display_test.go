@@ -67,13 +67,13 @@ func TestDisplayResult_O1AtLargeN(t *testing.T) {
 	}
 
 	// Verify O(1) allocation budget at F(1M) (no base-10 string conversion).
-	if err := WriteDisplayResult(f1M, 1_000_000, 10*time.Millisecond, false, true, true, orchestration.DefaultScientificPrecision, io.Discard); err != nil {
+	if err := WriteDisplayResult(f1M, 1_000_000, 10*time.Millisecond, false, true, true, fibc.DefaultSciPrecision, io.Discard); err != nil {
 		t.Fatalf("WriteDisplayResult F(1M): %v", err)
 	}
 	benchRes := testing.Benchmark(func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			if err := WriteDisplayResult(f1M, 1_000_000, 10*time.Millisecond, false, true, true, orchestration.DefaultScientificPrecision, io.Discard); err != nil {
+			if err := WriteDisplayResult(f1M, 1_000_000, 10*time.Millisecond, false, true, true, fibc.DefaultSciPrecision, io.Discard); err != nil {
 				b.Fatalf("WriteDisplayResult: %v", err)
 			}
 		}

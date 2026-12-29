@@ -156,7 +156,7 @@ func WriteDisplaySequenceResult(fibResult, lucasResult *big.Int, sequence string
 	var numDigits int64
 	var sci string
 	if details || showValue || verbose {
-		numDigits, sci = orchestration.FormatScientific(primary, precision)
+		numDigits, sci = fibc.FormatScientific(primary, precision)
 	}
 	if details {
 		if err := displayDetailedWithIndicators(out, primary, n, numDigits, sci, duration); err != nil {
@@ -197,7 +197,7 @@ func displayDetailedWithIndicators(out io.Writer, primary *big.Int, n uint64, nu
 }
 
 func displayPairLucasLine(out io.Writer, lucasResult *big.Int, n uint64, precision int) error {
-	_, lSci := orchestration.FormatScientific(lucasResult, precision)
+	_, lSci := fibc.FormatScientific(lucasResult, precision)
 	if _, err := fmt.Fprintf(out, "L(%s%d%s) ≈ %s%s%s (%s%s%s bits)\n",
 		ui.ColorMagenta(), n, ui.ColorReset(),
 		ui.ColorGreen(), lSci, ui.ColorReset(),
@@ -306,7 +306,7 @@ func writeFormattedSingle(out io.Writer, val *big.Int, n uint64, isLucas bool, f
 		}
 		return nil
 	case config.FormatSci:
-		_, sci := orchestration.FormatScientific(val, precision)
+		_, sci := fibc.FormatScientific(val, precision)
 		if _, err := io.WriteString(out, sci+"\n"); err != nil {
 			return fmt.Errorf("failed to write scientific output: %w", err)
 		}
@@ -330,8 +330,8 @@ func writeFormattedPair(out io.Writer, fibVal, lucasVal *big.Int, n uint64, form
 		}
 		return nil
 	case config.FormatSci:
-		_, fSci := orchestration.FormatScientific(fibVal, precision)
-		_, lSci := orchestration.FormatScientific(lucasVal, precision)
+		_, fSci := fibc.FormatScientific(fibVal, precision)
+		_, lSci := fibc.FormatScientific(lucasVal, precision)
 		if _, err := io.WriteString(out, fSci+"\n"+lSci+"\n"); err != nil {
 			return fmt.Errorf("failed to write scientific output: %w", err)
 		}
@@ -390,18 +390,18 @@ func writeSequenceMetadataReport(w io.Writer, fibVal, lucasVal *big.Int, seq str
 	fmt.Fprintf(bw, "# Duration: %s\n", duration)
 	fmt.Fprintf(bw, "# N: %d\n", n)
 	if seq == config.SequencePair && fibVal != nil {
-		fDigits, fSci := orchestration.FormatScientific(fibVal, precision)
+		fDigits, fSci := fibc.FormatScientific(fibVal, precision)
 		fmt.Fprintf(bw, "# Fib Bits: %d\n", fibVal.BitLen())
 		fmt.Fprintf(bw, "# Fib Digits: %d\n", fDigits)
 		fmt.Fprintf(bw, "# Fib Scientific: %s\n", fSci)
 	}
-	lDigits, lSci := orchestration.FormatScientific(lucasVal, precision)
+	lDigits, lSci := fibc.FormatScientific(lucasVal, precision)
 	fmt.Fprintf(bw, "# Lucas Bits: %d\n", lucasVal.BitLen())
 	fmt.Fprintf(bw, "# Lucas Digits: %d\n", lDigits)
 	fmt.Fprintf(bw, "# Lucas Scientific: %s\n", lSci)
 	fmt.Fprintf(bw, "\n")
 	if seq == config.SequencePair && fibVal != nil {
-		_, fSci := orchestration.FormatScientific(fibVal, precision)
+		_, fSci := fibc.FormatScientific(fibVal, precision)
 		if fibVal.Sign() == 0 {
 			fmt.Fprintf(bw, "F(%d) = 0\n", n)
 		} else {
@@ -417,7 +417,7 @@ func writeSequenceMetadataReport(w io.Writer, fibVal, lucasVal *big.Int, seq str
 
 func writeMetadataReport(w io.Writer, result *big.Int, n uint64, duration time.Duration, algo string, precision int) error {
 	bw := bufio.NewWriterSize(w, fileWriteBufferSize)
-	numDigits, sci := orchestration.FormatScientific(result, precision)
+	numDigits, sci := fibc.FormatScientific(result, precision)
 
 	fmt.Fprintf(bw, "# Fibonacci Calculation Result\n")
 	fmt.Fprintf(bw, "# Generated: %s\n", time.Now().Format(time.RFC3339))

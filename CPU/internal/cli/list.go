@@ -10,7 +10,6 @@ import (
 	"github.com/agbruneau/Fib/CPU/internal/config"
 	"github.com/agbruneau/Fib/CPU/internal/fibc"
 	"github.com/agbruneau/Fib/CPU/internal/format"
-	"github.com/agbruneau/Fib/CPU/internal/orchestration"
 	"github.com/agbruneau/Fib/CPU/internal/ui"
 )
 
@@ -37,7 +36,7 @@ func StreamListOutputForSequence(out io.Writer, formatMode, sequence string, pre
 		bw := bufio.NewWriterSize(out, fileWriteBufferSize)
 		scratch := make([]byte, 0, 96)
 		emitFn := func(_ uint64, words []big.Word) error {
-			scratch, _ = orchestration.AppendScientificWords(scratch[:0], words, precision)
+			scratch, _ = fibc.AppendScientificWords(scratch[:0], words, precision)
 			scratch = append(scratch, '\n')
 			_, err := bw.Write(scratch)
 			return err
@@ -65,9 +64,9 @@ func StreamListPairOutput(out io.Writer, formatMode string, precision int) (emit
 		bw := bufio.NewWriterSize(out, fileWriteBufferSize)
 		scratch := make([]byte, 0, 192)
 		emitFn := func(_ uint64, fibWords, lucasWords []big.Word) error {
-			scratch, _ = orchestration.AppendScientificWords(scratch[:0], fibWords, precision)
+			scratch, _ = fibc.AppendScientificWords(scratch[:0], fibWords, precision)
 			scratch = append(scratch, '\n')
-			scratch, _ = orchestration.AppendScientificWords(scratch, lucasWords, precision)
+			scratch, _ = fibc.AppendScientificWords(scratch, lucasWords, precision)
 			scratch = append(scratch, '\n')
 			_, err := bw.Write(scratch)
 			return err

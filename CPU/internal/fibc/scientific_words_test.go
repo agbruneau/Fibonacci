@@ -1,4 +1,4 @@
-package bigfft
+package fibc
 
 import (
 	"math/big"
@@ -65,6 +65,39 @@ func oracleScientific(x *big.Int, precision int) (numDigits int64, sci string) {
 	}
 	sb.WriteString(strconv.FormatInt(exp, 10))
 	return numDigits, sb.String()
+}
+
+func fastFibTest(n uint64) *big.Int {
+	if n == 0 {
+		return big.NewInt(0)
+	}
+	a := big.NewInt(0)
+	b := big.NewInt(1)
+	t1 := new(big.Int)
+	t2 := new(big.Int)
+	t3 := new(big.Int)
+
+	bit := uint64(1)
+	for bit <= n>>1 {
+		bit <<= 1
+	}
+	for ; bit > 0; bit >>= 1 {
+		t1.Lsh(b, 1)
+		t1.Sub(t1, a)
+		t2.Mul(a, t1)
+		t1.Mul(a, a)
+		t3.Mul(b, b)
+		t3.Add(t3, t1)
+
+		if n&bit != 0 {
+			a.Set(t3)
+			b.Add(t2, t3)
+		} else {
+			a.Set(t2)
+			b.Set(t3)
+		}
+	}
+	return a
 }
 
 func TestFormatScientific_EdgeAndInvalid(t *testing.T) {
@@ -153,9 +186,9 @@ func TestFormatScientific_LargeAndExtensibleWindowAndExactTies(t *testing.T) {
 		// Just above 128 bits
 		new(big.Int).Lsh(big.NewInt(1), 128),
 		new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 129), big.NewInt(1)),
-		// All-1s top 128 bits (triggers buildTop128Interval overflow branch)
+		// All-1s top 128 bits
 		new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 500), big.NewInt(1)),
-		// Exact powers of 10 and +/- 1 neighbors (force extensible window & exact binary)
+		// Exact powers of 10 and +/- 1 neighbors (force decade straddle & exact binary)
 		p10(40),
 		new(big.Int).Sub(p10(40), big.NewInt(1)),
 		new(big.Int).Add(p10(40), big.NewInt(1)),
@@ -175,7 +208,7 @@ func TestFormatScientific_LargeAndExtensibleWindowAndExactTies(t *testing.T) {
 		mulP10(95, 150),
 		mulP10(25, 150),
 		mulP10(35, 150),
-		// Exact tie at P=34 (above 18 digits -> K=256 fast path & extensible window)
+		// Exact tie at P=34
 		new(big.Int).Add(new(big.Int).Mul(p10(34), p10(80)), new(big.Int).Mul(big.NewInt(5), p10(79))),
 	}
 
@@ -186,6 +219,87 @@ func TestFormatScientific_LargeAndExtensibleWindowAndExactTies(t *testing.T) {
 			if gotDigits != wantDigits || gotSci != wantSci {
 				t.Errorf("bitLen=%d p=%d: got (%d, %q), want (%d, %q)",
 					v.BitLen(), p, gotDigits, gotSci, wantDigits, wantSci)
+			}
+		}
+	}
+}
+
+func TestFormatScientific_DecadeCarryAndExactMidpointFallback(t *testing.T) {
+	t.Parallel()
+
+	// Review Focus #1: 99_999_999 at P=7 must report numDigits = 8 (exp10 before
+	// rounding carry + 1), NOT 9, even though sci carries to "1.000000e+08".
+	d, sci := FormatScientific(big.NewInt(99_999_999), 7)
+	if d != 8 || sci != "1.000000e+08" {
+		t.Fatalf("FormatScientific(99_999_999, 7) = (%d, %q), want (8, \"1.000000e+08\")", d, sci)
+	}
+
+	// Clamping & edge contracts.
+	if d, s := FormatScientific(nil, 7); d != 0 || s != "" {
+		t.Fatalf("nil: got (%d, %q)", d, s)
+	}
+	if d, s := FormatScientific(big.NewInt(-1), 7); d != 0 || s != "" {
+		t.Fatalf("negative: got (%d, %q)", d, s)
+	}
+	if d, s := FormatScientific(big.NewInt(0), 7); d != 1 || s != "0" {
+		t.Fatalf("zero: got (%d, %q)", d, s)
+	}
+	if d, s := FormatScientific(big.NewInt(99_999_999), 0); d != 8 || s != "1.000000e+08" {
+		t.Fatalf("precision<1 clamp: got (%d, %q)", d, s)
+	}
+	if d, s := FormatScientific(big.NewInt(99_999_999), 50); d != 8 || s != "9.999999900000000000000000000000000e+07" {
+		t.Fatalf("precision>34 clamp: got (%d, %q)", d, s)
+	}
+
+	p10 := func(e int64) *big.Int {
+		return new(big.Int).Exp(big.NewInt(10), big.NewInt(e), nil)
+	}
+	// Exact midpoints 10^k * (2m+1)/2 across small, >8 limbs, >32 limbs, and shift10 > 512.
+	midpoints := []struct {
+		m int64
+		k int64
+		p int
+	}{
+		{0, 1, 1},         // 5 * 10^0 = 5 (m=0 -> even -> 0? Actually 10^0*(1)/2 not int; k>=1)
+		{1, 1, 1},         // 15 -> 2e+01
+		{2, 1, 1},         // 25 -> 2e+01
+		{9, 1, 1},         // 95 -> 1e+02 (carry, numDigits=2)
+		{1234566, 200, 7}, // 10^200 * (2*1234566+1)/2 = 12345665 * 10^199 (even)
+		{1234567, 200, 7}, // odd
+		{9999999, 600, 7}, // shift10 > 512 with decade carry
+		{1234566, 600, 7}, // shift10 > 512 even tie
+		{1234567, 600, 7}, // shift10 > 512 odd tie
+	}
+	for _, tc := range midpoints {
+		if tc.m == 0 {
+			continue
+		}
+		// 10^k * (2m+1)/2 = (2m+1) * 5 * 10^(k-1)
+		val := new(big.Int).Mul(big.NewInt((2*tc.m+1)*5), p10(tc.k-1))
+		gotD, gotS := FormatScientific(val, tc.p)
+		wantD, wantS := oracleScientific(val, tc.p)
+		if gotD != wantD || gotS != wantS {
+			t.Errorf("midpoint m=%d k=%d p=%d: got (%d, %q), want (%d, %q)",
+				tc.m, tc.k, tc.p, gotD, gotS, wantD, wantS)
+		}
+	}
+
+	// Decade straddle cases with !exactIn (> 8 limbs = > 512 bits) falling back to Stage 2.
+	straddles := []*big.Int{
+		new(big.Int).Sub(p10(200), big.NewInt(1)),
+		p10(200),
+		new(big.Int).Add(p10(200), big.NewInt(1)),
+		new(big.Int).Sub(p10(600), big.NewInt(1)),
+		p10(600),
+		new(big.Int).Add(p10(600), big.NewInt(1)),
+	}
+	for _, v := range straddles {
+		for _, p := range []int{1, 7, 17, 34} {
+			gotD, gotS := FormatScientific(v, p)
+			wantD, wantS := oracleScientific(v, p)
+			if gotD != wantD || gotS != wantS {
+				t.Errorf("straddle bitLen=%d p=%d: got (%d, %q), want (%d, %q)",
+					v.BitLen(), p, gotD, gotS, wantD, wantS)
 			}
 		}
 	}
@@ -215,15 +329,13 @@ func TestFormatScientific_FibonacciParity(t *testing.T) {
 func TestFormatScientific_MultiBillionBitSynthetic(t *testing.T) {
 	t.Parallel()
 
-	// F(10^10) scale: bitLen = 6_942_419_136. Verify decoupled int64 exponent
+	// F(10^10) scale: bitlen = 6_942_419_136. Verify decoupled uint64 exponent
 	// resolves in O(1) without allocating a multi-GiB big.Int.
-	sc := sciScratchPool.Get().(*sciScratch)
-	defer sciScratchPool.Put(sc)
-
-	const bitLen int64 = 6_942_419_136
-	buildTop128Interval(sc, 0xC123456789ABCDEF, 0x0123456789ABCDEF, bitLen)
+	const bitlen uint64 = 6_942_419_136
+	totalLimbs := LimbsCount(bitlen)
+	topLimbs := []uint64{0x0123456789ABCDEF, 0xC123456789ABCDEF}
 	var buf [64]byte
-	out, digits, ok := resolveIntervalSci(buf[:0], sc, estimateExp10(bitLen), 7, true, true)
+	out, digits, ok := appendSciTopLimbs(buf[:0], bitlen, totalLimbs, topLimbs, false, 7)
 	if !ok {
 		t.Fatal("expected O(1) resolution for multi-billion-bit value")
 	}
@@ -235,7 +347,7 @@ func TestFormatScientific_MultiBillionBitSynthetic(t *testing.T) {
 	}
 }
 
-func TestAppendScientificWords_ZeroAllocFastPath(t *testing.T) {
+func TestAppendScientificWords_ZeroAllocs(t *testing.T) {
 	// Not t.Parallel(): testing.AllocsPerRun cannot run reliably in parallel.
 	var buf [64]byte
 	small := big.NewInt(1234567890123456789).Bits()
@@ -245,16 +357,65 @@ func TestAppendScientificWords_ZeroAllocFastPath(t *testing.T) {
 		t.Errorf("uint128 fast path allocs = %v, want 0", allocs)
 	}
 
-	// Under -race, Go's sync.Pool deliberately drops pooled entries to detect
-	// misuse, causing New() allocations; verify 0 allocs on non-race builds.
-	if !raceDetectorEnabled {
-		large := new(big.Int).Lsh(big.NewInt(123456789), 1000).Bits()
-		// Warm pool once
-		_, _ = AppendScientificWords(buf[:0], large, 7)
+	large := new(big.Int).Lsh(big.NewInt(123456789), 1000).Bits()
+	for _, p := range []int{7, 34} {
 		if allocs := testing.AllocsPerRun(100, func() {
-			_, _ = AppendScientificWords(buf[:0], large, 7)
+			_, _ = AppendScientificWords(buf[:0], large, p)
 		}); allocs != 0 {
-			t.Errorf("K=128 fast path allocs = %v, want 0", allocs)
+			t.Errorf("large Stage 1 fast path (P=%d) allocs = %v, want 0", p, allocs)
+		}
+	}
+
+	huge := new(big.Int).Lsh(big.NewInt(987654321), 100_000).Bits()
+	if allocs := testing.AllocsPerRun(100, func() {
+		_, _ = AppendScientificWords(buf[:0], huge, 7)
+	}); allocs != 0 {
+		t.Errorf("huge Stage 1 fast path allocs = %v, want 0", allocs)
+	}
+}
+
+func TestFormatScientificWords_ParityWithFormatScientific61(t *testing.T) {
+	t.Parallel()
+
+	p10 := func(e int64) *big.Int {
+		return new(big.Int).Exp(big.NewInt(10), big.NewInt(e), nil)
+	}
+	u512Max := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 512), big.NewInt(1))
+
+	cases := []*big.Int{
+		big.NewInt(0),
+		big.NewInt(1),
+		big.NewInt(9),
+		big.NewInt(10),
+		big.NewInt(99_999_999),
+		new(big.Int).SetUint64(^uint64(0)),
+		new(big.Int).Lsh(big.NewInt(1), 64),
+		new(big.Int).SetUint64(12200160415121876738), // F(93)
+		p10(19),
+		p10(38),
+		u512Max, // exact 8 limbs
+		fastFibTest(100),
+		fastFibTest(10_000),
+		fastFibTest(1_000_000),
+	}
+
+	for _, v := range cases {
+		words := v.Bits()
+		bitlen := WordsBitLen(words)
+		limbs := LimbsCount(bitlen)
+		_, topLimbs := ExtractBoundaryLimbsFromWords(words)
+		exactIn := limbs <= BoundaryLimbWindow
+
+		for _, p := range []int{1, 7, 17, 34} {
+			_, gotSci := FormatScientificWords(words, p)
+			wantSci, err := FormatScientific61(bitlen, topLimbs, exactIn, p)
+			if err != nil {
+				t.Fatalf("FormatScientific61(bitlen=%d, p=%d) unexpected err: %v", bitlen, p, err)
+			}
+			if gotSci != wantSci {
+				t.Errorf("parity mismatch (bitlen=%d, p=%d): FormatScientificWords=%q != FormatScientific61=%q",
+					bitlen, p, gotSci, wantSci)
+			}
 		}
 	}
 }

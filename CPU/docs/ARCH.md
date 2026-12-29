@@ -25,7 +25,7 @@ the [hub](architecture/README.md).
 |---|---|---|
 | [`system-context.md`](architecture/system-context.md) | C4-1: the user and the three external systems touched (OS, file system, optional GMP) | [§1](#1-project-overview) |
 | [`container-diagram.md`](architecture/container-diagram.md) | C4-2: the logical containers; every `Rel` between two `Container`s is a real Go import | [§2](#2-high-level-architecture-clean-architecture) |
-| [`dependency-graph.md`](architecture/dependency-graph.md) | the module's 49 direct internal imports across 24 packages, one per edge (neither superset nor subset) | [§2](#2-high-level-architecture-clean-architecture), [§3](#3-directory-structure) |
+| [`dependency-graph.md`](architecture/dependency-graph.md) | the module's 50 direct internal imports across 24 packages, one per edge (neither superset nor subset) | [§2](#2-high-level-architecture-clean-architecture), [§3](#3-directory-structure) |
 | [`component-diagram.md`](architecture/component-diagram.md) | `classDiagram`: interfaces, fields, class collaborations — **not** imports | [§4](#4-core-packages-responsibilities-key-types-interfaces) |
 | [`patterns/interface-hierarchy.md`](architecture/patterns/interface-hierarchy.md) | the key interfaces and their implementations, grouped by domain | [§5](#5-design-patterns), [§8](#presentation-layer-integration) |
 | **inline in [§6](#6-data-flow-cli-input-to-final-result)** (CLI flow) | `main.go` → exit code: configuration, dispatch, execution, presentation, errors | the section itself, ten numbered steps |
@@ -58,7 +58,7 @@ Without a figure, but part of the same corpus:
   - Runtime calibration/adaptive thresholds with micro-benchmark support
   - Concurrency-aware orchestration with multi-level parallelism and progress reporting
   - Memory management via arena allocators, object pools, and GC control
-  - 100% binary `"FIBC"` v1 / `"LUCC"` v1 output (`internal/fibc`), `TitanCert v1/v1.1/v1.2` cryptographic attestation (`internal/oracle`), $O(1)$ scientific notation (`scientific.go`), and streaming list/range modes (`-list`, `-range`)
+  - 100% binary `"FIBC"` v1 / `"LUCC"` v1 output and $O(1)$ scientific notation (`internal/fibc`), `TitanCert v1/v1.1/v1.2` cryptographic attestation (`internal/oracle`), and streaming list/range modes (`-list`, `-range`)
 
 At runtime, FibCalc can execute one or many calculators in parallel, aggregate progress, validate result consistency across algorithms, and present results through CLI or TUI presentation layers.
 
@@ -77,7 +77,7 @@ FibCalc follows **Clean Architecture** principles with strict unidirectional dep
 > **Figures — [`architecture/dependency-graph.md`](architecture/dependency-graph.md) and
 > [`architecture/container-diagram.md`](architecture/container-diagram.md).** The diagram
 > below states the layering **rule** (which layer may import what); it draws no edge.
-> The real edges are in the two figures: `dependency-graph.md` carries the **49 direct
+> The real edges are in the two figures: `dependency-graph.md` carries the **50 direct
 > internal imports** across **24 packages** (`22` production, including leaves `internal/fibc` and `internal/oracle`), one per edge, enforced mechanically by `internal/arch_test.go`; `container-diagram.md` groups them into C4 containers, with
 > the leaf packages gathered in one `support` block. That is where to read whether an
 > edge exists — here, only whether it is allowed to.
@@ -123,7 +123,7 @@ imports them (except `fibonacci` importing `apperrors`); the arrows come sideway
 |                                                                       |
 | internal/metrics   ← internal/cli, internal/tui                       |
 | internal/format    ← internal/cli, internal/tui                       |
-| internal/fibc      ← internal/cli                                     |
+| internal/fibc      ← internal/cli, internal/tui                       |
 | internal/oracle    ← internal/cli                                     |
 | internal/clock     ← internal/calibration, internal/orchestration     |
 | internal/apperrors ← cmd/fibcalc, app, calibration, cli, config,      |
@@ -262,7 +262,7 @@ flowchart TD
 11. **Return.** `releaseStateWithResult` hands off `s.detachedResult` zero-copy (or deep-copies any arena-aliased
     result) before returning the state to `stateCache` / pool. `AnalyzeComparisonResults` verifies cross-algorithm parity (code 3 on mismatch) and
     presents via `cli.CLIResultPresenter` (`--details`, `-c`, `-v` and `-format sci` use $O(1)$
-    `orchestration.FormatScientific` → `bigfft.FormatScientific` with half-to-even rounding and zero
+    `fibc.FormatScientific` with half-to-even rounding and zero
     base-10 conversion; `-format bin` emits canonical `"FIBC"` v1 frames via `internal/fibc`; `-o`
     writes atomically via a temporary file and rename).
 
@@ -302,7 +302,7 @@ flowchart TD
 ```text
 internal/
 ├── app/                         # Lifecycle, mode dispatch, version, -o dedup, DI via WithFactory()
-├── bigfft/                      # Hybrid FFT (Fermat <=192M words + 3-prime 64-bit 5-smooth NTT >192M) & O(1) sci
+├── bigfft/                      # Hybrid FFT (Fermat <=192M words + 3-prime 64-bit 5-smooth NTT >192M)
 │   ├── fft.go                   # Public API: Mul, MulTo, Sqr, SqrTo
 │   ├── fft_core.go              # Core FFT algorithm
 │   ├── fft_recursion.go         # Recursive FFT decomposition, zero-escape reconstructRange
@@ -315,7 +315,6 @@ internal/
 │   ├── ntt_4step.go             # 4-step strip-mined L2-fused NTT orchestration
 │   ├── ntt_words_64.go, ntt_words_32.go # Zero-unsafe portable big.Word <-> uint64 conversion
 │   ├── ntt_3p64.go              # SqrNTTTo/MulNTTFinalTo (Direct & Compact Karatsuba), 2-pass parallel Garner 192b
-│   ├── scientific.go            # FormatScientific & AppendScientificWords (O(1), 1..34 digits, half-to-even, zero float64)
 │   ├── memory_est.go            # Exact pool memory estimates via GetFFTParams/valueSize
 │   ├── fermat.go                # Fermat ring arithmetic Z/(2^k+1) + recursive negacyclic FFT
 │   ├── pool.go, pool_warming.go # Size-class pools, largeWordPools, PurgeLargeWordPools, monotone pre-warming
@@ -330,14 +329,14 @@ internal/
 ├── clock/                       # High-resolution interval timing (GetSystemTimePreciseAsFileTime on Windows, 0 unsafe)
 ├── config/                      # Flag parsing, env override, calibrated adaptive thresholds
 ├── apperrors/                   # Typed app errors + exit code handling
-├── fibc/                        # Leaf: canonical "FIBC" v1 & "LUCC" v1 binary codec, Merkle RFC 6962, sci61 (0 unsafe)
-├── fibonacci/                   # Core Fibonacci/Lucas algorithms + framework/strategy/factory + list.go + scientific.go relay
+├── fibc/                        # Leaf: canonical "FIBC" v1 & "LUCC" v1 binary codec, Merkle RFC 6962, sci61 & O(1) scientific_words (0 unsafe)
+├── fibonacci/                   # Core Fibonacci/Lucas algorithms + framework/strategy/factory + list.go
 │   ├── fibmath/                 # Size of F(n): GrowthFactor, BitsFor
 │   └── memory/                  # ~2.66x arena, non-STW GC control, piecewise memory budget (nttBudgetKneeBytes)
 ├── format/                      # Duration/number/progress ETA formatting
 ├── metrics/                     # Zero-alloc L1-tiled indicators
 ├── oracle/                      # Leaf: TitanCert v1/v1.1/v1.2 cryptographic oracle, Lucas/Pell, Ed25519 & CompareCerts (0 unsafe)
-├── orchestration/               # Concurrent execution, analysis, list.go, scientific.go relay
+├── orchestration/               # Concurrent execution, analysis, list.go
 ├── progress/                    # Observer pattern (subject/observers/update model)
 ├── testutil/                    # Shared test helpers
 ├── tui/                         # Bubble Tea interactive dashboard (non-STW runtime/metrics)
@@ -376,7 +375,7 @@ internal/
 - **Three-tier calibration:** (1) cached v5 profile → (2) quick micro-benchmarks (`FastStrategy`, 400 ms cap) → (3) full benchmark with adaptive threshold search (`CompleteStrategy`). Tier detail: [CALIBRATION.md](CALIBRATION.md#auto-calibration).
 
 ## `internal/orchestration`
-- **Responsibility:** execute calculators concurrently, collect durations/errors/results, compare consistency, present summary, stream lists/ranges (`list.go`), and re-export `FormatScientific` / `AppendScientificWords` from `fibonacci` (`internal/orchestration/scientific.go`, preserving the Clean Architecture layer boundaries).
+- **Responsibility:** execute calculators concurrently, collect durations/errors/results, compare consistency, present summary, and stream lists/ranges (`list.go`).
 - **Key types:** `CalculationResult`, `PresentationOptions`, `ProgressAggregator`.
 - **Key interfaces:**
   - `CalculatorSource` — `List` / `Get`, the two lookups `--algo` resolution needs ; defined here, on the consumer side, so `fibonacci` exports no registry interface
@@ -386,7 +385,7 @@ internal/
 - **Concurrency model:** single-calculator fast path (no errgroup overhead) vs multi-calculator errgroup fan-out.
 
 ## `internal/fibonacci`
-- **Responsibility:** domain algorithms, strategy selection, factory/registry, pooled state, framework loops, streaming list/range computation (`list.go`), and `FormatScientific` / `AppendScientificWords` relay (`internal/fibonacci/scientific.go`).
+- **Responsibility:** domain algorithms, strategy selection, factory/registry, pooled state, framework loops, and streaming list/range computation (`list.go`).
 - **Key interfaces (layered by scope):**
   - `Calculator` (public) — full calculation with context, progress channel, options
   - `CoreCalculator` (exported extension point) — pure algorithm computation with callback-based progress
@@ -420,8 +419,8 @@ internal/
 - **Optimization:** `Freeze()` creates a lock-free snapshot to avoid lock acquisition in hot computation loops; `FibCalculator.Calculate` skips constructing `ProgressSubject` altogether when `progressChan == nil` (`PERF-07`).
 
 ## `internal/bigfft`
-- **Responsibility:** hybrid multiplication/squaring (recursive Schönhage–Strassen Fermat FFT up to `192M` words + 3-prime 64-bit `5-smooth` 4-step Strip-Mined L2-Fused NTT above `192M` words, `ADR-0017`) and $O(1)$ canonical scientific formatting (`scientific.go`) for `big.Int`.
-- **Key APIs:** `Mul`, `MulTo`, `Sqr`, `SqrTo`, `SqrNTTTo`, `MulNTTFinalTo`, `NTTThresholdWords`, `SetNTTThresholdWords`, `DiscardBumpAllocator`, `PurgeLargeWordPools`, `ReserveLargeWordCap`, `FormatScientific`, `AppendScientificWords`.
+- **Responsibility:** hybrid multiplication/squaring (recursive Schönhage–Strassen Fermat FFT up to `192M` words + 3-prime 64-bit `5-smooth` 4-step Strip-Mined L2-Fused NTT above `192M` words, `ADR-0017`) for `big.Int`.
+- **Key APIs:** `Mul`, `MulTo`, `Sqr`, `SqrTo`, `SqrNTTTo`, `MulNTTFinalTo`, `NTTThresholdWords`, `SetNTTThresholdWords`, `DiscardBumpAllocator`, `PurgeLargeWordPools`, `ReserveLargeWordCap`.
 - **Subsystems:**
   - Recursive Fermat ring arithmetic (`Z/(2^k+1)`) with negacyclic FFT recursion above `704` words (`defaultFermatRecursiveFFTThreshold` / `defaultFermatRecursiveFFTSqrThreshold`, `fermat.go`) and `smallMulThreshold` (30 words) schoolbook cutover
   - 3-prime 64-bit `5-smooth` 4-step Strip-Mined L2-Fused NTT (`> 192M` words, `ADR-0017`: Goldilocks $P_1$, Solinas $P_2$, Montgomery $P_3$, parallel 2-pass in-place Garner 192-bit CRT, Direct and Compact 1-level Karatsuba final modes, `0 unsafe`)
@@ -797,13 +796,13 @@ Implementations:
 ```
 
 ### `internal/bigfft` Role
-- Provides hybrid multiplication/squaring (recursive Schönhage–Strassen Fermat FFT up to `192M` words + 3-prime 64-bit `5-smooth` 4-step Strip-Mined L2-Fused NTT above `192M` words, `ADR-0017`) and canonical $O(1)$ scientific formatting (`scientific.go`, zero `float64`, zero base-10 conversion):
+- Provides hybrid multiplication/squaring (recursive Schönhage–Strassen Fermat FFT up to `192M` words + 3-prime 64-bit `5-smooth` 4-step Strip-Mined L2-Fused NTT above `192M` words, `ADR-0017`):
   - **Hybrid Fermat / 3-prime 64-bit NTT cutover (`ADR-0017 D1–D3`)**: Fermat ring arithmetic (`Z/(2^k+1)`) with negacyclic FFT recursion above `704` words (`fermat.go`) serves `<= 192M` words (`~F(18.56B)`, preserving 100% of `100K..10B` performance). Above `192M` words (`50B`/`100B`), routes to 3-prime 64-bit `5-smooth` ($N = r_0 \cdot 2^k$, $r_0 \in \{1, 3, 5\}$) 4-step Strip-Mined L2-Fused NTT ($P_1 = 2^{64}-2^{32}+1$ Goldilocks, $P_2 = 2^{64}-2^{40}+1$ Solinas, $P_3 = 2^{64}-241\cdot 2^{32}+1$ Montgomery) with parallel 2-pass in-place Garner 192-bit CRT (`ntt_3p64.go`, `0 unsafe`, 32/64-bit portable). Releases `BumpAllocator` (`DiscardBumpAllocator`) and `largeWordPools` (`PurgeLargeWordPools()`) at transition/final product (`releaseArenaBeforeGiantFinal`), with Direct (default / `--memory-limit >= 48G`) and Compact (1-level Karatsuba `N/2` when `0 < --memory-limit < 48 GiB`) final modes.
   - **Zero-escape FFT recursion & parallel inverse normalization** (`reconstructRange`, `normalizeInvTransform`).
   - **Transform caching (`hash/maphash` keyed, domain-separated `REV-14`, byte-bounded LRU)**: consulted by `"matrix"` (`localFFTCache` misses & `smartMultiply`/`smartSquare`), `FFTOnlyStrategy.Multiply`/`Square`, and `calibration/microbench.go`.
   - **Size-class pools + 64-bit `largeWordPools` + exact bump allocator**: monotone mutex-barrier `EnsurePoolsWarmed`, exact `EstimateBumpCapacity`, `AllocUnsafe`, SA6002-clean pointer pools (`ADR-0016 D1`).
   - **Zero-`unsafe` vector arithmetic & NTT/Garner assembly (`ADR-0018`)**: native `amd64` (`arith_amd64.s` + runtime BMI2/ADX `ntt_kernels_amd64.s`, `0 zmm`) and `arm64` (`arith_arm64.s` + `ntt_kernels_arm64.s`) kernels, replaced by pure-Go `math/bits` (`arith_purego.go` + `ntt_kernels_generic.go`) on `(!amd64 && !arm64) || purego`.
-- Public API: `Mul`, `MulTo`, `Sqr`, `SqrTo`, `SqrNTTTo`, `MulNTTFinalTo`, `NTTThresholdWords`, `SetNTTThresholdWords`, `DiscardBumpAllocator`, `PurgeLargeWordPools`, `ReserveLargeWordCap`, `FormatScientific`, `AppendScientificWords`.
+- Public API: `Mul`, `MulTo`, `Sqr`, `SqrTo`, `SqrNTTTo`, `MulNTTFinalTo`, `NTTThresholdWords`, `SetNTTThresholdWords`, `DiscardBumpAllocator`, `PurgeLargeWordPools`, `ReserveLargeWordCap`.
 
 ---
 
@@ -866,7 +865,7 @@ group "Observation Interfaces": it adds `ErrorHandler`, the third collaboration 
 of `internal/orchestration`, which both presenters also satisfy.*
 
 ```text
-internal/orchestration (defines interfaces + relays FormatScientific / AppendScientificWords)
+internal/orchestration (defines interfaces)
    ├─ ProgressReporter interface
    │    ├─ internal/cli/display.go → ProgressReporterFunc(DisplayProgress)
    │    ├─ internal/tui/bridge.go → TUIProgressReporter
@@ -1111,7 +1110,7 @@ From `go.mod`, direct dependencies are:
 
 ### ADR-004: Interface-Based Decoupling (Orchestration → Presentation)
 - **Context:** Orchestration was importing CLI packages, violating Clean Architecture.
-- **Decision:** Define `ProgressReporter` and `ResultPresenter` interfaces in orchestration (and relay `FormatScientific`/`AppendScientificWords` via `fibonacci` → `orchestration` → `cli`, with leaves `internal/fibc` and `internal/oracle` imported only by `internal/cli`, keeping **49 exact edges** across **24 packages** in `internal/arch_test.go`).
+- **Decision:** Define `ProgressReporter` and `ResultPresenter` interfaces in orchestration (with `internal/fibc` imported by `internal/cli` and `internal/tui` for canonical formatting/codecs, and `internal/oracle` imported only by `internal/cli`, keeping **50 exact edges** across **24 packages** in `internal/arch_test.go`).
 
 ### ADR-005: Calculation Arena for Contiguous Allocation
 - **Context:** Per-buffer GC tracking adds significant overhead for very large N, while a `10×` arena wasted ~6 GiB at `F(10B)`.

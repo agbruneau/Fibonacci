@@ -14,7 +14,7 @@ C4Container
         Container(config, "Configuration", "internal/config", "Flag parsing, env var overrides, validation")
         Container(orch, "Orchestration", "internal/orchestration", "Parallel execution via errgroup, result analysis")
         Container(fib, "Fibonacci Algorithms", "internal/fibonacci", "Takahashi Fast Doubling (F(N)/L(N)/pair), Matrix (knownFibDet/isFibSymMatrix/Strassen), FFT-based, GMP, streaming lists")
-        Container(bigfft, "FFT & NTT Engine", "internal/bigfft", "Recursive Fermat FFT (<=192M words), 3-prime 64-bit 5-smooth 4-step NTT (>192M words) + amd64/arm64 ASM (ADR-0018), LRU cache, O(1) sci")
+        Container(bigfft, "FFT & NTT Engine", "internal/bigfft", "Recursive Fermat FFT (<=192M words), 3-prime 64-bit 5-smooth 4-step NTT (>192M words) + amd64/arm64 ASM (ADR-0018), LRU cache")
         Container(cli, "CLI Presentation", "internal/cli", "Spinner, progress bar, ETA, FIBC/LUCC v1 binary (-format bin), TitanCert v1/v1.1/v1.2 (-verify) & O(1) sci formatting, -list/-range")
         Container(tui, "TUI Presentation", "internal/tui", "Bubble Tea Elm architecture, dashboard panels, non-STW runtime/metrics")
         Container(calib, "Calibration", "internal/calibration", "Benchmarking, threshold estimation, v5 profile persistence")
@@ -31,7 +31,7 @@ C4Container
     Rel(app, cli, "CLI mode presentation")
     Rel(app, tui, "TUI mode presentation")
     Rel(orch, fib, "Runs calculators")
-    Rel(fib, bigfft, "Fermat FFT / NTT 3x64b & O(1) sci")
+    Rel(fib, bigfft, "Fermat FFT / NTT 3x64b")
     Rel(cli, orch, "Implements ProgressReporter/ResultPresenter")
     Rel(cli, calib, "Implements CalibrationReporter")
     Rel(cli, config, "Reads AppConfig")
@@ -45,7 +45,7 @@ C4Container
     Rel(orch, support, "apperrors, clock, progress, fibonacci/memory")
     Rel(fib, support, "apperrors, progress, fibonacci/memory, fibonacci/fibmath")
     Rel(cli, support, "apperrors, fibc, format, metrics, oracle, progress, ui")
-    Rel(tui, support, "apperrors, format, metrics, progress, ui")
+    Rel(tui, support, "apperrors, fibc, format, metrics, progress, ui")
     Rel(calib, support, "apperrors, clock, progress")
 ```
 

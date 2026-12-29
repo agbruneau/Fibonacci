@@ -183,7 +183,7 @@ The Go race detector requires CGO. The canonical `make test` target runs
 - **`scripts/check.ps1` requires `-race` by default** (2026-09-03,
   [ADR-0010 D4](adr/0010-audit-2026-09-decisions.md), hardened by `PRE-13`): it probes `CGO_ENABLED=1`
   and the presence of a C compiler (`gcc`/`clang`), enables `-race` when both are
-  present — verified green on Windows (`go test -race -shuffle=on -count=1 ./...` exits 0 with no *data race*; the module now spans **24 packages** / **49 edges** including `internal/fibc` and `internal/oracle`, up from 22 at the 2026-10-11 reading) — and **fails hard** when unavailable unless the caller explicitly passes `-AllowNoRace`.
+  present — verified green on Windows (`go test -race -shuffle=on -count=1 ./...` exits 0 with no *data race*; the module now spans **24 packages** / **50 edges** including `internal/fibc` and `internal/oracle`, up from 22 at the 2026-10-11 reading) — and **fails hard** when unavailable unless the caller explicitly passes `-AllowNoRace`.
 
 > Summary: `make test` = full suite with `-race` (CGO and a C compiler
 > required); `make test-win` = explicit fallback without `-race`;

@@ -77,9 +77,10 @@ var allowedImports = map[string][]string{
 	},
 	"internal/progress": nil,
 	"internal/testutil": nil,
-	// Presentation: reaches fibonacci only through orchestration.
+	// Presentation: reaches fibonacci only through orchestration; uses fibc directly
+	// for O(1) scientific formatting.
 	"internal/tui": {
-		"internal/apperrors", "internal/config", "internal/format", "internal/metrics",
+		"internal/apperrors", "internal/config", "internal/fibc", "internal/format", "internal/metrics",
 		"internal/orchestration", "internal/progress", "internal/ui",
 	},
 	"internal/ui": nil,

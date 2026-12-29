@@ -309,7 +309,7 @@ there is `scripts/check.ps1`.
 
 | Target | Description |
 |--------|-------------|
-| `stats` | Print package and LOC counts (canonical source for the counts quoted in `docs/ARCH.md`: **24 packages** [`22` prod], **49 edges**) |
+| `stats` | Print package and LOC counts (canonical source for the counts quoted in `docs/ARCH.md`: **24 packages** [`22` prod], **50 edges**) |
 | `fuzz-smoke` | Run bounded smoke mutation fuzzing across all 7 fuzz targets (including `FuzzNTTMulSqr`) |
 | `bench-baseline` | Refresh `docs/audits/bench-baseline.txt` (regression baseline; fixed flags, benchstat-comparable) |
 | `bench-versioned` | Record a benchmark snapshot with Go version and Git revision to `build/bench/` |
@@ -387,7 +387,7 @@ hardened by `PRE-13`): `check.ps1` probes `CGO_ENABLED=1` and a C compiler
 unavailable unless the caller explicitly passes `-AllowNoRace`. Verified green
 on `2026-12-28` (`go1.27.5 windows/amd64` + WSL2 `go1.27.5 linux/amd64`,
 `CGO_ENABLED=1`): `go test -race -shuffle=on -count=1 ./...` exits 0 with `ok`
-on all **24 packages** (`22` production / **49 edges**, `92.0 %` total coverage,
+on all **24 packages** (`22` production / **50 edges**, `92.0 %` total coverage,
 `0` lint issues, `0` reachable vulnerabilities).
 
 ```bash
