@@ -69,6 +69,14 @@ var (
 // GCController manages Go's garbage collector during intensive calculations.
 // It disables GC during computation and restores it afterward, reducing
 // pause times and memory overhead for large calculations.
+//
+// Concurrency contract: each *GCController instance is single-goroutine owned.
+// Calling Begin, End, or WithGC concurrently on the same *GCController instance
+// is unsupported because gc.begun.CompareAndSwap runs outside gcGlobalMu and can
+// interleave with another goroutine's End/Begin on the same instance, leaving
+// gcActiveDepth > 0 and GOGC = -1 permanently. Using multiple distinct
+// *GCController instances concurrently across goroutines is safe because all
+// process-global GOGC and GOMEMLIMIT updates are serialized under gcGlobalMu.
 type GCController struct {
 	mode          GCMode
 	n             uint64

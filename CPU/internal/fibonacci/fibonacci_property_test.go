@@ -5,9 +5,7 @@ import (
 	"math/big"
 	"testing"
 
-	"github.com/leanovate/gopter"
-	"github.com/leanovate/gopter/gen"
-	"github.com/leanovate/gopter/prop"
+	"pgregory.net/rapid"
 )
 
 // defaultTestOpts returns Options used across all property tests.
@@ -37,40 +35,26 @@ func allCalculators() []CoreCalculator {
 //
 // It is det(Q^n) = det(Q)^n for Q = [[1,1],[1,0]] (Knuth, TAOCP vol. 1,
 // §1.2.8 — docs/REFERENCES.md [8]).
-//
-// This property provides a powerful correctness check for our Fibonacci
-// implementations. The test generates a range of random `n` values and asserts
-// that the identity holds true for each calculator.
 func TestCassinisIdentity_PropertyBased(t *testing.T) {
 	t.Parallel()
-	parameters := gopter.DefaultTestParameters()
-	parameters.MinSuccessfulTests = 100
-	properties := gopter.NewProperties(parameters)
 
 	for _, calculator := range allCalculators() {
-		properties.Property(calculator.Name()+" satisfies Cassini's Identity", prop.ForAll(
-			func(n uint64) bool {
-				if n == 0 {
-					n = 1
-				}
-				if n > 25000 {
-					n = 25000
-				}
+		t.Run(calculator.Name(), func(t *testing.T) {
+			t.Parallel()
+			rapid.Check(t, func(rt *rapid.T) {
+				n := rapid.Uint64Range(1, 25000).Draw(rt, "n")
 
 				fnMinus1, err := calcF(calculator, n-1)
 				if err != nil {
-					t.Logf("Error calculating F(%d-1): %v", n, err)
-					return false
+					rt.Fatalf("Error calculating F(%d-1): %v", n, err)
 				}
 				fn, err := calcF(calculator, n)
 				if err != nil {
-					t.Logf("Error calculating F(%d): %v", n, err)
-					return false
+					rt.Fatalf("Error calculating F(%d): %v", n, err)
 				}
 				fnPlus1, err := calcF(calculator, n+1)
 				if err != nil {
-					t.Logf("Error calculating F(%d+1): %v", n, err)
-					return false
+					rt.Fatalf("Error calculating F(%d+1): %v", n, err)
 				}
 
 				// Left side: F(n-1) * F(n+1) - F(n)²
@@ -84,13 +68,12 @@ func TestCassinisIdentity_PropertyBased(t *testing.T) {
 					rightSide.Neg(rightSide)
 				}
 
-				return leftSide.Cmp(rightSide) == 0
-			},
-			gen.UInt64Range(1, 25000),
-		))
+				if leftSide.Cmp(rightSide) != 0 {
+					rt.Fatalf("Cassini identity failed for n=%d: got %v, want %v", n, leftSide, rightSide)
+				}
+			})
+		})
 	}
-
-	properties.TestingRun(t)
 }
 
 // TestRecurrenceRelation_PropertyBased verifies the fundamental recurrence:
@@ -100,41 +83,33 @@ func TestCassinisIdentity_PropertyBased(t *testing.T) {
 // This is the defining property of the Fibonacci sequence.
 func TestRecurrenceRelation_PropertyBased(t *testing.T) {
 	t.Parallel()
-	parameters := gopter.DefaultTestParameters()
-	parameters.MinSuccessfulTests = 100
-	properties := gopter.NewProperties(parameters)
 
 	for _, calculator := range allCalculators() {
-		properties.Property(calculator.Name()+" satisfies recurrence F(n) = F(n-1) + F(n-2)", prop.ForAll(
-			func(n uint64) bool {
-				if n < 2 {
-					n = 2
-				}
-				if n > 25000 {
-					n = 25000
-				}
+		t.Run(calculator.Name(), func(t *testing.T) {
+			t.Parallel()
+			rapid.Check(t, func(rt *rapid.T) {
+				n := rapid.Uint64Range(2, 25000).Draw(rt, "n")
 
 				fn, err := calcF(calculator, n)
 				if err != nil {
-					return false
+					rt.Fatalf("Error calculating F(%d): %v", n, err)
 				}
 				fn1, err := calcF(calculator, n-1)
 				if err != nil {
-					return false
+					rt.Fatalf("Error calculating F(%d-1): %v", n, err)
 				}
 				fn2, err := calcF(calculator, n-2)
 				if err != nil {
-					return false
+					rt.Fatalf("Error calculating F(%d-2): %v", n, err)
 				}
 
 				sum := new(big.Int).Add(fn1, fn2)
-				return fn.Cmp(sum) == 0
-			},
-			gen.UInt64Range(2, 25000),
-		))
+				if fn.Cmp(sum) != 0 {
+					rt.Fatalf("Recurrence failed for n=%d", n)
+				}
+			})
+		})
 	}
-
-	properties.TestingRun(t)
 }
 
 // TestDoublingIdentity_PropertyBased verifies the doubling identity:
@@ -144,31 +119,24 @@ func TestRecurrenceRelation_PropertyBased(t *testing.T) {
 // This is the identity at the heart of the Fast Doubling algorithm.
 func TestDoublingIdentity_PropertyBased(t *testing.T) {
 	t.Parallel()
-	parameters := gopter.DefaultTestParameters()
-	parameters.MinSuccessfulTests = 100
-	properties := gopter.NewProperties(parameters)
 
 	for _, calculator := range allCalculators() {
-		properties.Property(calculator.Name()+" satisfies doubling identity F(2n) = F(n)*(2*F(n+1)-F(n))", prop.ForAll(
-			func(n uint64) bool {
-				if n == 0 {
-					n = 1
-				}
-				if n > 12500 {
-					n = 12500 // 2n stays within 25000
-				}
+		t.Run(calculator.Name(), func(t *testing.T) {
+			t.Parallel()
+			rapid.Check(t, func(rt *rapid.T) {
+				n := rapid.Uint64Range(1, 12500).Draw(rt, "n")
 
 				fn, err := calcF(calculator, n)
 				if err != nil {
-					return false
+					rt.Fatalf("Error calculating F(%d): %v", n, err)
 				}
 				fn1, err := calcF(calculator, n+1)
 				if err != nil {
-					return false
+					rt.Fatalf("Error calculating F(%d+1): %v", n, err)
 				}
 				f2n, err := calcF(calculator, 2*n)
 				if err != nil {
-					return false
+					rt.Fatalf("Error calculating F(2*%d): %v", n, err)
 				}
 
 				// F(2n) = F(n) * (2*F(n+1) - F(n))
@@ -176,13 +144,12 @@ func TestDoublingIdentity_PropertyBased(t *testing.T) {
 				twoFn1.Sub(twoFn1, fn)                   // 2*F(n+1) - F(n)
 				expected := new(big.Int).Mul(fn, twoFn1) // F(n) * (...)
 
-				return f2n.Cmp(expected) == 0
-			},
-			gen.UInt64Range(1, 12500),
-		))
+				if f2n.Cmp(expected) != 0 {
+					rt.Fatalf("Doubling identity failed for n=%d", n)
+				}
+			})
+		})
 	}
-
-	properties.TestingRun(t)
 }
 
 // TestGCDIdentity_PropertyBased verifies the GCD identity:
@@ -192,57 +159,38 @@ func TestDoublingIdentity_PropertyBased(t *testing.T) {
 // This is a deep number-theoretic property of the Fibonacci sequence.
 func TestGCDIdentity_PropertyBased(t *testing.T) {
 	t.Parallel()
-	parameters := gopter.DefaultTestParameters()
-	parameters.MinSuccessfulTests = 100
-	properties := gopter.NewProperties(parameters)
 
 	// Use a single fast calculator since we're testing a mathematical property,
 	// not cross-validating implementations.
 	calculator := &FastDoublingCalculator{}
 
-	properties.Property("GCD(F(m), F(n)) = F(GCD(m, n))", prop.ForAll(
-		func(m, n uint64) bool {
-			if m == 0 {
-				m = 1
-			}
-			if n == 0 {
-				n = 1
-			}
-			if m > 5000 {
-				m = 5000
-			}
-			if n > 5000 {
-				n = 5000
-			}
+	rapid.Check(t, func(rt *rapid.T) {
+		m := rapid.Uint64Range(1, 5000).Draw(rt, "m")
+		n := rapid.Uint64Range(1, 5000).Draw(rt, "n")
 
-			fm, err := calcF(calculator, m)
-			if err != nil {
-				return false
-			}
-			fn, err := calcF(calculator, n)
-			if err != nil {
-				return false
-			}
+		fm, err := calcF(calculator, m)
+		if err != nil {
+			rt.Fatalf("Error calculating F(%d): %v", m, err)
+		}
+		fn, err := calcF(calculator, n)
+		if err != nil {
+			rt.Fatalf("Error calculating F(%d): %v", n, err)
+		}
 
-			// GCD of the two indices
-			gcdMN := gcdUint64(m, n)
-			fGCD, err := calcF(calculator, gcdMN)
-			if err != nil {
-				return false
-			}
+		// GCD of the two indices
+		gcdMN := gcdUint64(m, n)
+		fGCD, err := calcF(calculator, gcdMN)
+		if err != nil {
+			rt.Fatalf("Error calculating F(gcd(%d,%d)=%d): %v", m, n, gcdMN, err)
+		}
 
-			// GCD of F(m) and F(n)
-			gcdResult := new(big.Int).GCD(nil, nil, fm, fn)
+		// GCD of F(m) and F(n)
+		gcdResult := new(big.Int).GCD(nil, nil, fm, fn)
 
-			return gcdResult.Cmp(fGCD) == 0
-		},
-		// Two INDEPENDENT generators over the same range, one per property
-		// parameter (m and n). Collapsing them would tie the two draws together.
-		gen.UInt64Range(1, 5000),
-		gen.UInt64Range(1, 5000), //nolint:gocritic // dupOption: independent draw, see above
-	))
-
-	properties.TestingRun(t)
+		if gcdResult.Cmp(fGCD) != 0 {
+			rt.Fatalf("GCD identity failed for m=%d n=%d", m, n)
+		}
+	})
 }
 
 // gcdUint64 computes the greatest common divisor of a and b.

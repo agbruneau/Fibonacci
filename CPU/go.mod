@@ -8,10 +8,10 @@ require (
 	github.com/charmbracelet/bubbles v1.0.0
 	github.com/charmbracelet/bubbletea v1.3.10
 	github.com/charmbracelet/lipgloss v1.1.0
-	github.com/leanovate/gopter v0.2.11
 	github.com/ncw/gmp v1.0.5
 	github.com/shirou/gopsutil/v4 v4.26.3
 	golang.org/x/sys v0.47.0
+	pgregory.net/rapid v1.3.0
 )
 
 require (
