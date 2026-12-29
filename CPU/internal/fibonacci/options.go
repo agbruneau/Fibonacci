@@ -128,7 +128,7 @@ func normalizeOptions(opts Options) Options {
 // Scope of what this actually affects: the cache is only consulted by
 // bigfft.Mul/MulTo/Sqr/SqrTo (fft_core.go fftmulTo/fftsqrTo) and
 // TransformCachedWithBump. The default Fast Doubling FFT steps
-// (executeTakahashiStepFFT, executeFFTProductInto, executeDoublingStepFFT)
+// (executeTakahashiStepFFT, executeFFTProductInto)
 // transform with TransformWithBump and never read the cache — so tuning these
 // knobs does not touch that path. The production callers it does reach are the
 // matrix-exponentiation calculator (matrix_ops.go) and

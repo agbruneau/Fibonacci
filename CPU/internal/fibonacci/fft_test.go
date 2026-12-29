@@ -9,94 +9,6 @@ import (
 	"github.com/agbruneau/Fib/CPU/internal/bigfft"
 )
 
-func TestExecuteDoublingStepFFT(t *testing.T) {
-	t.Parallel()
-
-	t.Run("Execute doubling step with FFT", func(t *testing.T) {
-		t.Parallel()
-		// Create a calculation state with values that will trigger FFT
-		// All fields must be initialized to avoid nil pointer dereference
-		state := &CalculationState{
-			FK:  new(big.Int).Exp(big.NewInt(2), big.NewInt(1000), nil), // Large number
-			FK1: new(big.Int).Exp(big.NewInt(2), big.NewInt(1000), nil), // Large number
-			T1:  new(big.Int),
-			T2:  new(big.Int),
-			T3:  new(big.Int),
-		}
-
-		// Capture operands before the step mutates state.
-		fk := new(big.Int).Set(state.FK)
-		fk1 := new(big.Int).Set(state.FK1)
-
-		err := executeDoublingStepFFT(context.Background(), state, false)
-		if err != nil {
-			t.Errorf("executeDoublingStepFFT returned unexpected error: %v", err)
-		}
-		assertDoublingProducts(t, state, fk, fk1)
-	})
-
-	t.Run("Execute doubling step with FFT in parallel", func(t *testing.T) {
-		t.Parallel()
-		// Create a calculation state with values that will trigger FFT
-		state := &CalculationState{
-			FK:  new(big.Int).Exp(big.NewInt(2), big.NewInt(1000), nil),
-			FK1: new(big.Int).Exp(big.NewInt(2), big.NewInt(1000), nil),
-			T1:  new(big.Int),
-			T2:  new(big.Int),
-			T3:  new(big.Int),
-		}
-
-		fk := new(big.Int).Set(state.FK)
-		fk1 := new(big.Int).Set(state.FK1)
-
-		err := executeDoublingStepFFT(context.Background(), state, true)
-		if err != nil {
-			t.Errorf("executeDoublingStepFFT returned unexpected error: %v", err)
-		}
-		assertDoublingProducts(t, state, fk, fk1)
-	})
-
-	t.Run("Execute doubling step with smaller numbers", func(t *testing.T) {
-		t.Parallel()
-		// Create a calculation state with smaller values
-		state := &CalculationState{
-			FK:  big.NewInt(5),
-			FK1: big.NewInt(8),
-			T1:  new(big.Int),
-			T2:  new(big.Int),
-			T3:  new(big.Int),
-		}
-
-		fk := new(big.Int).Set(state.FK)
-		fk1 := new(big.Int).Set(state.FK1)
-
-		err := executeDoublingStepFFT(context.Background(), state, false)
-		if err != nil {
-			t.Errorf("executeDoublingStepFFT returned unexpected error: %v", err)
-		}
-		assertDoublingProducts(t, state, fk, fk1)
-	})
-}
-
-// assertDoublingProducts verifies the three pointwise products computed by a
-// doubling step against fk/fk1 captured before the call:
-//
-//	T3 = FK * FK1
-//	T1 = FK1²
-//	T2 = FK²
-func assertDoublingProducts(t *testing.T, state *CalculationState, fk, fk1 *big.Int) {
-	t.Helper()
-	if want := new(big.Int).Mul(fk, fk1); state.T3.Cmp(want) != 0 {
-		t.Errorf("T3 = %s, want FK*FK1 = %s", state.T3.String(), want.String())
-	}
-	if want := new(big.Int).Mul(fk1, fk1); state.T1.Cmp(want) != 0 {
-		t.Errorf("T1 = %s, want FK1² = %s", state.T1.String(), want.String())
-	}
-	if want := new(big.Int).Mul(fk, fk); state.T2.Cmp(want) != 0 {
-		t.Errorf("T2 = %s, want FK² = %s", state.T2.String(), want.String())
-	}
-}
-
 // TestSmartMultiply_InPlace_BufferReuse verifies that smartMultiply reuses
 // the destination buffer when it has sufficient capacity.
 func TestSmartMultiply_InPlace_BufferReuse(t *testing.T) {
@@ -183,9 +95,9 @@ func TestAvgOperandBits(t *testing.T) {
 }
 
 // TestExecuteDoublingStepFFT_ZeroProductRetainsArena verifies that when FK == 0
-// (the initial doubling step of FFTBasedCalculator), zero products T3 = FK*FK1
-// and T2 = FK^2 preserve their arena-backed slice capacities instead of being
-// detached by (*Poly).IntTo returning nil (PERF-07, ANOM-03).
+// (the initial doubling step of FFTBasedCalculator), the zero product T1 = FK^2
+// preserves its arena-backed slice capacity instead of being detached by
+// (*Poly).IntTo returning nil (PERF-07, ANOM-03).
 func TestExecuteDoublingStepFFT_ZeroProductRetainsArena(t *testing.T) {
 	t.Parallel()
 
@@ -202,13 +114,13 @@ func TestExecuteDoublingStepFFT_ZeroProductRetainsArena(t *testing.T) {
 	_, slotWords, _ := acquireSizingForN(100_000)
 	wantCap := slotWords
 
-	if err := executeDoublingStepFFT(context.Background(), s, false); err != nil {
-		t.Fatalf("executeDoublingStepFFT(FK=0, FK1=1) error: %v", err)
+	if err := executeTakahashiStepFFT(context.Background(), s, false); err != nil {
+		t.Fatalf("executeTakahashiStepFFT(FK=0, FK1=1) error: %v", err)
 	}
-	if s.T3.Sign() != 0 || s.T2.Sign() != 0 || s.T1.Cmp(big.NewInt(1)) != 0 {
-		t.Fatalf("unexpected step-0 products: T3=%v T1=%v T2=%v, want 0, 1, 0", s.T3, s.T1, s.T2)
+	if s.T1.Sign() != 0 || s.T2.Cmp(big.NewInt(1)) != 0 {
+		t.Fatalf("unexpected step-0 products: T1=%v T2=%v, want 0, 1", s.T1, s.T2)
 	}
-	for name, slot := range map[string]*big.Int{"T1": s.T1, "T2": s.T2, "T3": s.T3} {
+	for name, slot := range map[string]*big.Int{"T1": s.T1, "T2": s.T2} {
 		if gotCap := cap(slot.Bits()); gotCap != wantCap {
 			t.Errorf("slot %s cap = %d after zero-product FFT step, want %d (arena backing detached)", name, gotCap, wantCap)
 		}
@@ -341,11 +253,11 @@ func TestSmallWordInPlaceAndTakahashiCombine(t *testing.T) {
 			T1: new(big.Int), T2: new(big.Int), T3: new(big.Int),
 		}
 		opts := Options{FFTThreshold: aRef.BitLen()}
-		if err := (&AdaptiveStrategy{}).executeTakahashiFinalStep(context.Background(), s, true, false, opts, false); err != nil {
-			t.Fatalf("executeTakahashiFinalStep boundary error: %v", err)
+		if err := (&AdaptiveStrategy{}).ExecuteFinalStep(context.Background(), s, true, false, opts, false); err != nil {
+			t.Fatalf("ExecuteFinalStep boundary error: %v", err)
 		}
 		if s.FK.Cmp(want) != 0 {
-			t.Error("executeTakahashiFinalStep odd boundary mismatch")
+			t.Error("ExecuteFinalStep odd boundary mismatch")
 		}
 	})
 

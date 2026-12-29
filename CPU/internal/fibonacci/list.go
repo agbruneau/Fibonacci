@@ -94,7 +94,7 @@ func CalculatePair(ctx context.Context, n uint64, opts Options) (fn, fn1 *big.In
 		fk1BitLen := s.FK1.BitLen()
 		shouldParallel := useParallel && shouldParallelizeMultiplicationCached(normalizedOpts, fkBitLen, fk1BitLen)
 
-		if err := strategy.executeTakahashiStep(ctx, s, normalizedOpts, shouldParallel); err != nil {
+		if err := strategy.ExecuteStep(ctx, s, normalizedOpts, shouldParallel); err != nil {
 			ReleaseState(s)
 			return nil, nil, fmt.Errorf("pair doubling step failed at bit %d/%d: %w", i, numBits-1, err)
 		}

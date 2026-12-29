@@ -349,7 +349,7 @@ func TestEstimateBumpCapacity(t *testing.T) {
 
 // TestEstimateBumpCapacityCoversAllConsumersAndK16 verifies analytically that
 // EstimateBumpCapacity(wordLen) never undershoots either fftmulTo or
-// executeDoublingStepFFT across all fftSizeThreshold boundaries, Fibonacci
+// executeTakahashiStepFFT across all fftSizeThreshold boundaries, Fibonacci
 // indices up to N = 10^8, and k = 16 operands (bits > 600 << 20), and never
 // overflows int on 32-bit or 64-bit targets (PERF-02, ANOM-02).
 func TestEstimateBumpCapacityCoversAllConsumersAndK16(t *testing.T) {
@@ -386,7 +386,7 @@ func TestEstimateBumpCapacityCoversAllConsumersAndK16(t *testing.T) {
 			t.Errorf("EstimateTransformBumpCapacity(%d) = %d, want %d", w, gotTr, got)
 		}
 
-		// Consumer 1: executeDoublingStepFFT uses GetFFTParams(wordLen + 2)
+		// Consumer 1: executeTakahashiStepFFT uses GetFFTParams(wordLen + 2)
 		// and performs sequential transforms reclaimed via ba.save/restore,
 		// needing peak (K + 2) * (n + 1) per phase (PERF-16).
 		kStep, mStep := GetFFTParams(w + 2)
@@ -400,7 +400,7 @@ func TestEstimateBumpCapacityCoversAllConsumersAndK16(t *testing.T) {
 		mulActual := max(((int64(1)<<kMul)+2)*(int64(nMul)+1), 8*int64(nMul)+3*(int64(nMul)+1))
 
 		if int64(got) < stepActual {
-			t.Errorf("wordLen=%d (kStep=%d): EstimateBumpCapacity=%d < executeDoublingStepFFT need=%d",
+			t.Errorf("wordLen=%d (kStep=%d): EstimateBumpCapacity=%d < executeTakahashiStepFFT need=%d",
 				w, kStep, got, stepActual)
 		}
 		if int64(got) < mulActual {
@@ -469,7 +469,7 @@ func TestBumpAllocatorNoFallbackRealOps(t *testing.T) {
 					words, baMul.fallbacks, baMul.Used(), len(baMul.buffer))
 			}
 
-			// Path 2: executeDoublingStepFFT-equivalent (2 forward transforms).
+			// Path 2: executeTakahashiStepFFT-equivalent (2 forward transforms).
 			kStep, mStep := GetFFTParams(2*words + 2)
 			nStep := ValueSize(kStep, mStep, 2)
 			baStep := AcquireBumpAllocator(EstimateBumpCapacity(2 * words))

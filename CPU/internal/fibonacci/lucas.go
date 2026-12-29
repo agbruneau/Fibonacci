@@ -33,13 +33,6 @@ type coreSequenceCalculator interface {
 	calculateSequenceCore(ctx context.Context, reporter progress.ProgressCallback, n uint64, opts Options) (SequenceResult, error)
 }
 
-// takahashiSequenceExecutor extends takahashiStepExecutor with Lucas and pair
-// final-step evaluation from (a, c) = (F(k), F(k-1)).
-type takahashiSequenceExecutor interface {
-	takahashiStepExecutor
-	executeTakahashiSequenceFinalStep(ctx context.Context, s *CalculationState, nOdd, signMinus bool, opts Options, inParallel bool, seq string) (SequenceResult, error)
-}
-
 // CalculateSequence computes F(n), L(n), or both using calc when it implements
 // PairCalculator, falling back to Calculate for custom calculators.
 func CalculateSequence(ctx context.Context, calc Calculator, progressChan chan<- progress.ProgressUpdate, calcIndex int, n uint64, opts Options) (SequenceResult, error) {
@@ -477,7 +470,9 @@ func executeTakahashiSequenceFinalFFT(
 	return SequenceResult{Fib: fibOut, Lucas: lucasOut}, nil
 }
 
-func (s *AdaptiveStrategy) executeTakahashiSequenceFinalStep(
+// ExecuteSequenceFinalStep computes F(n), L(n), or both on the final bit
+// from (a, c) = (F(k), F(k-1)).
+func (s *AdaptiveStrategy) ExecuteSequenceFinalStep(
 	ctx context.Context,
 	state *CalculationState,
 	nOdd, signMinus bool,
@@ -507,7 +502,9 @@ func (s *AdaptiveStrategy) executeTakahashiSequenceFinalStep(
 	return SequenceResult{Fib: fibOut, Lucas: lucasOut}, nil
 }
 
-func (s *FFTOnlyStrategy) executeTakahashiSequenceFinalStep(
+// ExecuteSequenceFinalStep computes F(n), L(n), or both on the final bit
+// via the FFT/NTT Takahashi path.
+func (s *FFTOnlyStrategy) ExecuteSequenceFinalStep(
 	ctx context.Context,
 	state *CalculationState,
 	nOdd, signMinus bool,
@@ -551,11 +548,7 @@ func (f *DoublingFramework) ExecuteDoublingLoopSequence(
 	defer releaseLargeCap()
 	currentOpts := normalizeOptions(opts)
 
-	if ts, ok := f.strategy.(takahashiSequenceExecutor); ok {
-		return executeDoublingLoopTakahashiSequence(ctx, reporter, n, numBits, currentOpts, s, useParallel, ts, seq)
-	}
-
-	return f.executeDoublingLoopGenericSequence(ctx, reporter, n, numBits, currentOpts, s, useParallel, seq)
+	return executeDoublingLoopTakahashiSequence(ctx, reporter, n, numBits, currentOpts, s, useParallel, f.strategy, seq)
 }
 
 func executeDoublingLoopTakahashiSequence(
@@ -566,7 +559,7 @@ func executeDoublingLoopTakahashiSequence(
 	currentOpts Options,
 	s *CalculationState,
 	useParallel bool,
-	ts takahashiSequenceExecutor,
+	strategy DoublingStepExecutor,
 	seq string,
 ) (SequenceResult, error) {
 	lastReportedProgress := -1.0
@@ -589,7 +582,7 @@ func executeDoublingLoopTakahashiSequence(
 		}
 		shouldParallel := useParallel && shouldParallelizeMultiplicationCached(currentOpts, s.FK.BitLen(), s.FK1.BitLen())
 		if i == 0 {
-			res, err := ts.executeTakahashiSequenceFinalStep(ctx, s, n&1 == 1, signMinus, currentOpts, shouldParallel, seq)
+			res, err := strategy.ExecuteSequenceFinalStep(ctx, s, n&1 == 1, signMinus, currentOpts, shouldParallel, seq)
 			if err != nil {
 				return SequenceResult{}, fmt.Errorf("final doubling step failed: %w", err)
 			}
@@ -604,7 +597,7 @@ func executeDoublingLoopTakahashiSequence(
 			return res, nil
 		}
 
-		if err := ts.executeTakahashiStep(ctx, s, currentOpts, shouldParallel); err != nil {
+		if err := strategy.ExecuteStep(ctx, s, currentOpts, shouldParallel); err != nil {
 			return SequenceResult{}, fmt.Errorf("doubling step failed at bit %d/%d: %w", i, numBits-1, err)
 		}
 		bitSet := (n>>i)&1 == 1
@@ -613,65 +606,6 @@ func executeDoublingLoopTakahashiSequence(
 		progress.ReportStepProgress(reporter, &lastReportedProgress, i, numBits)
 	}
 	return SequenceResult{}, nil
-}
-
-func (f *DoublingFramework) executeDoublingLoopGenericSequence(
-	ctx context.Context,
-	reporter progress.ProgressCallback,
-	n uint64,
-	numBits int,
-	currentOpts Options,
-	s *CalculationState,
-	useParallel bool,
-	seq string,
-) (SequenceResult, error) {
-	lastReportedProgress := -1.0
-	fkU64, fk1U64, startBit, _ := advanceUint64PrefixForSequence(n, numBits, true)
-	s.FK.SetUint64(fkU64)
-	s.FK1.SetUint64(fk1U64)
-
-	for i := startBit; i >= 1; i-- {
-		if err := ctx.Err(); err != nil {
-			return SequenceResult{}, fmt.Errorf("fast doubling calculation canceled at bit %d/%d: %w", i, numBits-1, err)
-		}
-		shouldParallel := useParallel && shouldParallelizeMultiplicationCached(currentOpts, s.FK.BitLen(), s.FK1.BitLen())
-		if err := f.strategy.ExecuteStep(ctx, s, currentOpts, shouldParallel); err != nil {
-			return SequenceResult{}, fmt.Errorf("doubling step failed at bit %d/%d: %w", i, numBits-1, err)
-		}
-		s.T3.Lsh(s.T3, 1)
-		s.T3.Sub(s.T3, s.T2)
-		s.T1.Add(s.T1, s.T2)
-		s.FK, s.FK1, s.T2, s.T3, s.T1 = s.T3, s.T1, s.FK, s.FK1, s.T2
-		if (n>>i)&1 == 1 {
-			s.T1.Add(s.FK, s.FK1)
-			s.FK, s.FK1, s.T1 = s.FK1, s.T1, s.FK
-		}
-		progress.ReportStepProgress(reporter, &lastReportedProgress, i, numBits)
-	}
-
-	// Final step from (s.FK, s.FK1) = (F(k), F(k+1)) where k = n >> 1.
-	nOdd := n&1 == 1
-	signMinus := ((n >> 1) & 1) == 1
-	// Convert to (a, c) = (F(k), F(k-1)) in place to reuse final-step builders.
-	s.T3.Sub(s.FK1, s.FK)
-	s.FK1.Set(s.T3)
-
-	var (
-		fibOut *big.Int
-		err    error
-	)
-	if seq == SequencePair {
-		fibOut, err = executeTakahashiFibFinalMultiplications(f.strategy, s, nOdd, signMinus, currentOpts)
-		if err != nil {
-			return SequenceResult{}, err
-		}
-	}
-	lucasOut, err := executeTakahashiLucasFinalMultiplications(f.strategy, s, nOdd, signMinus, currentOpts)
-	if err != nil {
-		return SequenceResult{}, err
-	}
-	progress.ReportStepProgress(reporter, &lastReportedProgress, 0, numBits)
-	return SequenceResult{Fib: fibOut, Lucas: lucasOut}, nil
 }
 
 // ExecuteMatrixLoopSequence computes F(n), L(n), or both from Q^(n-1):

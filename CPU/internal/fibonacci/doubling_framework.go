@@ -93,136 +93,6 @@ func executeParallel2(ctx context.Context, op1, op2 func() error) error {
 	return err2
 }
 
-// executeDoublingStepMultiplications performs the three multiplications required
-// for a doubling step, either sequentially or in parallel based on the inParallel flag.
-// This function encapsulates the parallelization logic to keep ExecuteDoublingLoop clean.
-//
-// It depends on the narrow Multiplier interface since it only calls Multiply and Square.
-//
-// Parameters:
-//   - ctx: The context for cancellation checking between sequential multiplications.
-//   - strategy: The Multiplier to use for Multiply/Square operations.
-//   - s: The calculation state containing operands and temporaries.
-//   - opts: Configuration options for the calculation.
-//   - inParallel: Whether to execute multiplications in parallel.
-//
-// Returns:
-//   - error: An error if any multiplication failed, with context about which operation failed.
-func executeDoublingStepMultiplications(ctx context.Context, strategy Multiplier, s *CalculationState, opts Options, inParallel bool) error {
-	if inParallel {
-		// Each goroutine writes to a disjoint destination (T3, T1, T2)
-		// and reads shared sources (FK, FK1) which are read-only here.
-		return executeParallel3(ctx,
-			func() error {
-				var err error
-				s.T3, err = strategy.Multiply(s.T3, s.FK, s.FK1, opts)
-				if err != nil {
-					return fmt.Errorf("parallel multiply FK * FK1 failed: %w", err)
-				}
-				return nil
-			},
-			func() error {
-				var err error
-				s.T1, err = strategy.Square(s.T1, s.FK1, opts)
-				if err != nil {
-					return fmt.Errorf("parallel square FK1 failed: %w", err)
-				}
-				return nil
-			},
-			func() error {
-				var err error
-				s.T2, err = strategy.Square(s.T2, s.FK, opts)
-				if err != nil {
-					return fmt.Errorf("parallel square FK failed: %w", err)
-				}
-				return nil
-			},
-		)
-	}
-
-	// Sequential execution with context checks between multiplications
-	var err error
-	s.T3, err = strategy.Multiply(s.T3, s.FK, s.FK1, opts)
-	if err != nil {
-		return fmt.Errorf("multiply FK * FK1 failed: %w", err)
-	}
-	if err = ctx.Err(); err != nil {
-		return fmt.Errorf("canceled after multiply: %w", err)
-	}
-	s.T1, err = strategy.Square(s.T1, s.FK1, opts)
-	if err != nil {
-		return fmt.Errorf("square FK1 failed: %w", err)
-	}
-	if err = ctx.Err(); err != nil {
-		return fmt.Errorf("canceled after square FK1: %w", err)
-	}
-	s.T2, err = strategy.Square(s.T2, s.FK, opts)
-	if err != nil {
-		return fmt.Errorf("square FK failed: %w", err)
-	}
-	return nil
-}
-
-// executeFinalDoublingStepMultiplications computes only F(n) on the final bit
-// (i == 0) using the narrow Multiplier interface, storing the result in s.FK.
-// Even n needs only 1 multiplication F(2k) = F(k)*(2*F(k+1)-F(k)); odd n needs
-// only 2 squarings F(2k+1) = F(k+1)^2 + F(k)^2 (PERF-08).
-func executeFinalDoublingStepMultiplications(ctx context.Context, strategy Multiplier, s *CalculationState, nOdd bool, opts Options, inParallel bool) error {
-	if !nOdd {
-		s.T1.Lsh(s.FK1, 1)
-		s.T1.Sub(s.T1, s.FK)
-		out, err := strategy.Multiply(new(big.Int), s.FK, s.T1, opts)
-		if err != nil {
-			return fmt.Errorf("final even multiply FK*(2*FK1-FK) failed: %w", err)
-		}
-		s.FK = out
-		s.detachedResult = out
-		return nil
-	}
-
-	if inParallel {
-		err := executeParallel2(ctx,
-			func() error {
-				var sqrErr error
-				s.T1, sqrErr = strategy.Square(s.T1, s.FK1, opts)
-				if sqrErr != nil {
-					return fmt.Errorf("parallel final square FK1 failed: %w", sqrErr)
-				}
-				return nil
-			},
-			func() error {
-				var sqrErr error
-				s.T2, sqrErr = strategy.Square(s.T2, s.FK, opts)
-				if sqrErr != nil {
-					return fmt.Errorf("parallel final square FK failed: %w", sqrErr)
-				}
-				return nil
-			},
-		)
-		if err != nil {
-			return err
-		}
-	} else {
-		var err error
-		s.T1, err = strategy.Square(s.T1, s.FK1, opts)
-		if err != nil {
-			return fmt.Errorf("final square FK1 failed: %w", err)
-		}
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return fmt.Errorf("canceled after final square FK1: %w", ctxErr)
-		}
-		s.T2, err = strategy.Square(s.T2, s.FK, opts)
-		if err != nil {
-			return fmt.Errorf("final square FK failed: %w", err)
-		}
-	}
-
-	out := new(big.Int).Add(s.T1, s.T2)
-	s.FK = out
-	s.detachedResult = out
-	return nil
-}
-
 // advanceUint64Prefix consumes the leading MSB bits of n in pure uint64
 // registers (fk, fk1) = (F(k), F(k+1)) while all intermediate products and
 // post-step outputs stay strictly within uint64:
@@ -835,7 +705,7 @@ func executeDoublingLoopTakahashi(
 	currentOpts Options,
 	s *CalculationState,
 	useParallel bool,
-	ts takahashiStepExecutor,
+	strategy DoublingStepExecutor,
 ) (*big.Int, error) {
 	lastReportedProgress := -1.0
 
@@ -863,7 +733,7 @@ func executeDoublingLoopTakahashi(
 		shouldParallel := useParallel && shouldParallelizeMultiplicationCached(currentOpts, fkBitLen, fk1BitLen)
 
 		if i == 0 {
-			if err := ts.executeTakahashiFinalStep(ctx, s, n&1 == 1, signMinus, currentOpts, shouldParallel); err != nil {
+			if err := strategy.ExecuteFinalStep(ctx, s, n&1 == 1, signMinus, currentOpts, shouldParallel); err != nil {
 				return nil, fmt.Errorf("final doubling step failed: %w", err)
 			}
 			progress.ReportStepProgress(reporter, &lastReportedProgress, 0, numBits)
@@ -871,7 +741,7 @@ func executeDoublingLoopTakahashi(
 		}
 
 		// Compute T1 = a^2 (sa) and T2 = c^2 (sc) using 2 squarings only.
-		if err := ts.executeTakahashiStep(ctx, s, currentOpts, shouldParallel); err != nil {
+		if err := strategy.ExecuteStep(ctx, s, currentOpts, shouldParallel); err != nil {
 			return nil, fmt.Errorf("doubling step failed at bit %d/%d: %w", i, numBits-1, err)
 		}
 
@@ -896,8 +766,6 @@ func executeDoublingLoopTakahashi(
 // recurrence (adopted under ADR-0015 D2 — see docs/audits/bench-takahashi-2026-12.txt,
 // REQ-PERF-02, PERF-09), and finally specializing the last bit (i == 0) to
 // compute only F(n) in 1 multiplication (PERF-08, PERF-09).
-// Custom DoublingStepExecutor implementations that do not implement the
-// internal Takahashi extension fall back cleanly to the 3-product loop.
 //
 // Parameters:
 //   - ctx: The context for managing cancellation and deadlines.
@@ -929,77 +797,5 @@ func (f *DoublingFramework) ExecuteDoublingLoop(ctx context.Context, reporter pr
 	// Normalize options to ensure consistent default threshold handling
 	currentOpts := normalizeOptions(opts)
 
-	// Takahashi 2-squaring recurrence adopted across all regimes per ADR-0015 D2
-	// verdict (a) (docs/audits/bench-takahashi-2026-12.txt, REQ-PERF-02, PERF-09).
-	if ts, ok := f.strategy.(takahashiStepExecutor); ok {
-		return executeDoublingLoopTakahashi(ctx, reporter, n, numBits, currentOpts, s, useParallel, ts)
-	}
-
-	lastReportedProgress := -1.0
-
-	// Consume the leading MSB bits in pure uint64 registers while all values
-	// fit in 64 bits, avoiding 6-7 big.Int/FFT iterations and per-step BitLen
-	// and strategy dispatch overhead (PERF-08).
-	fkU64, fk1U64, startBit, done := advanceUint64Prefix(n, numBits)
-	if done {
-		s.FK.SetUint64(fkU64)
-		progress.ReportStepProgress(reporter, &lastReportedProgress, 0, numBits)
-		return s.FK, nil
-	}
-	s.FK.SetUint64(fkU64)
-	s.FK1.SetUint64(fk1U64)
-
-	for i := startBit; i >= 0; i-- {
-		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("fast doubling calculation canceled at bit %d/%d: %w", i, numBits-1, err)
-		}
-
-		// Doubling Step — cache bit lengths once (BitLen() walks the rep).
-		fkBitLen := s.FK.BitLen()
-		fk1BitLen := s.FK1.BitLen()
-		shouldParallel := useParallel && shouldParallelizeMultiplicationCached(currentOpts, fkBitLen, fk1BitLen)
-
-		// On the final bit (i == 0), F(n+1) is discarded: specialize to 1
-		// multiplication (even n) or 2 squarings (odd n) (PERF-08).
-		if i == 0 {
-			if err := f.strategy.ExecuteFinalStep(ctx, s, n&1 == 1, currentOpts, shouldParallel); err != nil {
-				return nil, fmt.Errorf("final doubling step failed: %w", err)
-			}
-			progress.ReportStepProgress(reporter, &lastReportedProgress, 0, numBits)
-			break
-		}
-
-		// Execute the three multiplications: T3 = FK·FK1, T2 = FK², T1 = FK1².
-		if err := f.strategy.ExecuteStep(ctx, s, currentOpts, shouldParallel); err != nil {
-			return nil, fmt.Errorf("doubling step failed at bit %d/%d: %w", i, numBits-1, err)
-		}
-
-		// Post-multiply: F(2k) = 2·T3 - T2, F(2k+1) = T1 + T2.
-		s.T3.Lsh(s.T3, 1)
-		s.T3.Sub(s.T3, s.T2)
-		s.T1.Add(s.T1, s.T2)
-
-		// Rotate pointers so FK/FK1 hold F(2k)/F(2k+1) and the rest become temps.
-		s.FK, s.FK1, s.T2, s.T3, s.T1 = s.T3, s.T1, s.FK, s.FK1, s.T2
-
-		// Addition Step: if bit i of n is set, advance one extra index.
-		// i is a bit index in [0, bits.Len64(n)-1] ⊂ [0, 63]; Go accepts a
-		// signed shift count, so no uint conversion is needed.
-		if (n>>i)&1 == 1 {
-			s.T1.Add(s.FK, s.FK1)
-			s.FK, s.FK1, s.T1 = s.FK1, s.T1, s.FK
-		}
-
-		// Harmonized reporting via common utility function
-		progress.ReportStepProgress(reporter, &lastReportedProgress, i, numBits)
-	}
-	// P1-04 / PERF-02: do NOT "steal" an arena-aliased s.FK slot here.
-	// Interior slots alias s.arena's backing buffer, which the next
-	// AcquireStateForN resets and overwrites. Built-in strategies instead
-	// write the final-step F(n) into a freshly heap-allocated
-	// s.detachedResult (also assigned to s.FK), which ReleaseStateWithResult
-	// and releaseStateWithResult hand off zero-copy; any arena-aliased result
-	// (e.g. small-n uint64 prefix or custom strategy) is still deep-copied
-	// out of the arena at release time.
-	return s.FK, nil
+	return executeDoublingLoopTakahashi(ctx, reporter, n, numBits, currentOpts, s, useParallel, f.strategy)
 }

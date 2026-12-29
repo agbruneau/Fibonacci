@@ -33,15 +33,15 @@ func TestExecuteDoublingStepFFT_NoDataRace(t *testing.T) {
 		state.T2 = new(big.Int)
 		state.T3 = new(big.Int)
 
-		err := executeDoublingStepFFT(context.Background(), state, true)
+		err := executeTakahashiStepFFT(context.Background(), state, true)
 		if err != nil {
-			t.Logf("executeDoublingStepFFT returned error (may be expected for small test values): %v", err)
+			t.Logf("executeTakahashiStepFFT returned error (may be expected for small test values): %v", err)
 		}
 	}
 }
 
 // TestExecuteDoublingStepFFT_ConcurrentCalls verifies that multiple concurrent calls
-// to executeDoublingStepFFT do not interfere with each other.
+// to executeTakahashiStepFFT do not interfere with each other.
 func TestExecuteDoublingStepFFT_ConcurrentCalls(t *testing.T) {
 	t.Parallel()
 
@@ -64,7 +64,7 @@ func TestExecuteDoublingStepFFT_ConcurrentCalls(t *testing.T) {
 			}
 
 			// Run parallel FFT
-			_ = executeDoublingStepFFT(context.Background(), state, true)
+			_ = executeTakahashiStepFFT(context.Background(), state, true)
 		}()
 	}
 
@@ -73,8 +73,8 @@ func TestExecuteDoublingStepFFT_ConcurrentCalls(t *testing.T) {
 
 // A-17 — race-regression guard: arena aliasing on the parallel FFT path.
 //
-// The parallel FFT doubling step runs three big.Int operations concurrently
-// (T3 = FK·FK1, T1 = FK1², T2 = FK²) writing into slots that may be backed by
+// The parallel Takahashi FFT doubling step runs two big.Int squarings
+// concurrently (T1 = FK², T2 = FK1²) writing into slots that may be backed by
 // the state-bound CalculationArena. When the products outgrow the arena, the
 // big.Int implementation reallocates the destination OUTSIDE the arena while a
 // sibling goroutine may still be touching arena memory — exactly the aliasing
@@ -128,9 +128,9 @@ func independentFastDoubling(n uint64) *big.Int {
 	return a
 }
 
-// TestFFTRaceArenaAliasing_ParallelStep forces a single parallel FFT doubling
-// step with a deliberately undersized arena and checks the three doubling
-// products against an independent computation. A torn write from the
+// TestFFTRaceArenaAliasing_ParallelStep forces a single parallel Takahashi FFT
+// doubling step with a deliberately undersized arena and checks the two
+// squaring products against an independent computation. A torn write from the
 // arena-realloc race would corrupt one of the products and fail the Cmp.
 func TestFFTRaceArenaAliasing_ParallelStep(t *testing.T) {
 	t.Parallel()
@@ -161,23 +161,19 @@ func TestFFTRaceArenaAliasing_ParallelStep(t *testing.T) {
 		s.T2 = new(big.Int)
 		s.T3 = new(big.Int)
 
-		if err := executeDoublingStepFFT(context.Background(), s, true); err != nil {
-			t.Fatalf("iter %d: executeDoublingStepFFT(parallel) error: %v", it, err)
+		if err := executeTakahashiStepFFT(context.Background(), s, true); err != nil {
+			t.Fatalf("iter %d: executeTakahashiStepFFT(parallel) error: %v", it, err)
 		}
 
-		// Independent expectations for the three step products.
-		wantT3 := new(big.Int).Mul(fk, fk1)  // T3 = FK · FK1
-		wantT1 := new(big.Int).Mul(fk1, fk1) // T1 = FK1²
-		wantT2 := new(big.Int).Mul(fk, fk)   // T2 = FK²
+		// Independent expectations for the two Takahashi squaring products.
+		wantT1 := new(big.Int).Mul(fk, fk)   // T1 = FK²
+		wantT2 := new(big.Int).Mul(fk1, fk1) // T2 = FK1²
 
-		if s.T3.Cmp(wantT3) != 0 {
-			t.Fatalf("iter %d: T3 (FK·FK1) mismatch — arena aliasing corruption", it)
-		}
 		if s.T1.Cmp(wantT1) != 0 {
-			t.Fatalf("iter %d: T1 (FK1²) mismatch — arena aliasing corruption", it)
+			t.Fatalf("iter %d: T1 (FK²) mismatch — arena aliasing corruption", it)
 		}
 		if s.T2.Cmp(wantT2) != 0 {
-			t.Fatalf("iter %d: T2 (FK²) mismatch — arena aliasing corruption", it)
+			t.Fatalf("iter %d: T2 (FK1²) mismatch — arena aliasing corruption", it)
 		}
 	}
 }

@@ -64,8 +64,9 @@ const maxCachedArenaWords = 4_000_000
 //	F(2k+1) = F(k+1)² + F(k)²
 //
 // Algorithmic Complexity:
-// The loop runs bits.Len64(n) doubling steps — O(log n) arithmetic operations,
-// each step one product and two squares. The bit cost is not O(log n * M(n)):
+// The loop runs bits.Len64(n) doubling steps — O(log n) arithmetic operations
+// via Takahashi's 2-squaring recurrence (2 squarings per interior bit and 1
+// product on the final bit). The bit cost is not O(log n * M(n)):
 // F(n) has about 0.694*n bits and the operands double at every step, so for any
 // M with M(x)/x non-decreasing the steps form a geometric series and the total
 // is Θ(M(n)), at most 3*M(0.694*n). With the routines this package uses:
@@ -279,15 +280,15 @@ type CalculationState struct {
 	// identity: it travels with the state through the pool and the
 	// per-calculator cache slot, follows the arena's anti-bloat drop, and is
 	// released when the state is dropped (overLimit). It must never be
-	// shared with the goroutines of executeParallel3 (mono-goroutine
-	// forward phase only — see executeDoublingStepFFT).
+	// shared with the goroutines of executeParallel2 (mono-goroutine
+	// forward phase only — see executeTakahashiStepFFT).
 	bump *bigfft.BumpAllocator
 	// fftBumpCapWords is the bump capacity needed by the calculation's FINAL
 	// doubling step (set by prepareStateForN), so the first FFT step acquires
 	// the allocator once at full size instead of growing it on every step.
 	fftBumpCapWords int
 	// targetN records the calculation's target Fibonacci index n so
-	// executeTakahashiStepFFT / executeDoublingStepFFT can lazily warm bigfft's
+	// executeTakahashiStepFFT can lazily warm bigfft's
 	// sync.Pools once for the final step's peak operand size (n/2 + 2) upon
 	// first FFT entry (PERF-07, PERF-11, ANOM-05).
 	targetN uint64

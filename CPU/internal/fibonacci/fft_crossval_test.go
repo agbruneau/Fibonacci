@@ -10,7 +10,7 @@ import (
 // calculators in the default FFT regime, then recoups the result against an
 // independent modular oracle.
 //
-// The FFT branch of AdaptiveStrategy.ExecuteStep is taken when the operand
+// The FFT branch of AdaptiveStrategy.ExecuteStep is taken when a = F(k)
 // exceeds DefaultFFTThreshold (220_000 bits, tuned from 500_000 in PERF-14),
 // and the largest k a doubling loop reaches is about n/2. F(k) has about
 // 0.694·k bits, so n = 1_500_000 gives an operand of ≈ 520k bits on the last

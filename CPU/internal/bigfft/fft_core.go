@@ -69,7 +69,7 @@ func fftmul(x, y nat) (nat, error) {
 // exact coefficient values to have been transformed before under the same
 // (K, n) shape — see TransformCachedWithBump in fft_cache.go.
 //
-// It is NOT on the Fast Doubling FFT path: executeDoublingStepFFT
+// It is NOT on the Fast Doubling FFT path: executeTakahashiStepFFT
 // (internal/fibonacci/fft.go) transforms its operands with TransformWithBump
 // and never consults the cache. Production reaches here through
 // bigfft.Mul/MulTo, i.e. the matrix-exponentiation calculator (which reaches

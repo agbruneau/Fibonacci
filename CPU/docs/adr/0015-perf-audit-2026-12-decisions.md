@@ -6,6 +6,8 @@
 - **Context source**: `audit.md` (`ANOM-01` à `ANOM-14`, `REQ-PERF-01` à `REQ-PERF-12`) et son plan d'exécution `plan.md` (`PERF-00` à `PERF-15`) *(archivés dans l'historique Git, voir [`docs/audits/INDEX.md`](../audits/INDEX.md))*. Base : `main` à `42fbb06` ; exécution complète sur `perf/audit-2026-12` jusqu'à `d861483` + clôture `PERF-15`.
 
 > **Note historique post-convergence `"FIBC"` v1 (2026-12-09)** : cet ADR conserve l'enregistrement exact des décisions de `v5.1.0` (`47 arêtes`). Depuis la migration 100 % binaire `"FIBC"` v1, les fichiers `decimal.go` (`FormatDecimalFast`), `modular.go` (`--last-digits`) et le fuzzer `FuzzFastDoublingMod` ont été retirés au profit du paquet feuille `internal/fibc` et de `scientific.go` (**23 paquets / 48 arêtes**, **6 fuzzers**). Les relevés `docs/audits/*-2026-12.txt` sont archivés dans l'historique Git (voir [`docs/audits/INDEX.md`](../audits/INDEX.md)).
+>
+> **Addendum Phase 3a (`D2`, consolidation 2026-12-29)** : la phase 3a (`EX-C2.1`, `EX-C2.2`) a promu le contrat Takahashi à 2 carrés directement dans l'interface `DoublingStepExecutor` (`ExecuteStep`, `ExecuteFinalStep`, `ExecuteSequenceFinalStep`) et purgé les extensions internes redondantes (`takahashiStepExecutor`, `takahashiSequenceExecutor`) ainsi que le repli legacy à 3 produits (~470 LOC) après migration des 4 tests de sûreté vers `executeTakahashiStepFFT`.
 
 ## Context
 

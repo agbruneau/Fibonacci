@@ -178,93 +178,6 @@ func TestDoublingStepExecutorInterface(t *testing.T) {
 	var _ DoublingStepExecutor = &FFTOnlyStrategy{}
 }
 
-// TestExecuteFinalStep_EvenAndOdd verifies ExecuteFinalStep on both
-// AdaptiveStrategy (math/big and bigfft tiers) and FFTOnlyStrategy across even
-// (1 multiply) and odd (2 squarings) parities and sequential/parallel modes
-// (PERF-08).
-func TestExecuteFinalStep_EvenAndOdd(t *testing.T) {
-	t.Parallel()
-
-	// Build a large pair (FK, FK1) = (F(5000), F(5001)) (~3471 bits) so both
-	// math/big and bigfft paths exercise multi-word arithmetic cleanly.
-	fkRef := independentFastDoubling(5000)
-	fk1Ref := independentFastDoubling(5001)
-	// Expected F(10000) via the even doubling identity and F(10001) via the odd identity.
-	wantEven := new(big.Int).Lsh(fk1Ref, 1)
-	wantEven.Sub(wantEven, fkRef)
-	wantEven.Mul(wantEven, fkRef)
-	wantOdd := new(big.Int).Add(
-		new(big.Int).Mul(fk1Ref, fk1Ref),
-		new(big.Int).Mul(fkRef, fkRef),
-	)
-
-	configs := []struct {
-		name     string
-		strategy DoublingStepExecutor
-		opts     Options
-	}{
-		{
-			name:     "Adaptive_MathBig",
-			strategy: &AdaptiveStrategy{},
-			opts:     Options{ParallelThreshold: DefaultParallelThreshold, FFTThreshold: 1 << 20},
-		},
-		{
-			name:     "Adaptive_FFT",
-			strategy: &AdaptiveStrategy{},
-			opts:     Options{ParallelThreshold: DefaultParallelThreshold, FFTThreshold: 1000},
-		},
-		{
-			name:     "FFTOnly",
-			strategy: &FFTOnlyStrategy{},
-			opts:     Options{ParallelThreshold: DefaultParallelThreshold, FFTThreshold: DefaultFFTThreshold},
-		},
-	}
-
-	for _, cfg := range configs {
-		for _, nOdd := range []bool{false, true} {
-			for _, inParallel := range []bool{false, true} {
-				label := fmt.Sprintf("%s/odd=%v/parallel=%v", cfg.name, nOdd, inParallel)
-				t.Run(label, func(t *testing.T) {
-					t.Parallel()
-					s := &CalculationState{
-						FK: new(big.Int), FK1: new(big.Int),
-						T1: new(big.Int), T2: new(big.Int), T3: new(big.Int),
-					}
-					prepareStateForN(s, 10_002)
-					defer finalizeStateReleaseTo(s, func(*CalculationState) {})
-					s.FK.Set(fkRef)
-					s.FK1.Set(fk1Ref)
-
-					if err := cfg.strategy.ExecuteFinalStep(context.Background(), s, nOdd, cfg.opts, inParallel); err != nil {
-						t.Fatalf("ExecuteFinalStep(%s) error: %v", label, err)
-					}
-
-					want := wantEven
-					if nOdd {
-						want = wantOdd
-					}
-					if s.FK.Cmp(want) != 0 {
-						t.Errorf("ExecuteFinalStep(%s) mismatch", label)
-					}
-				})
-			}
-		}
-	}
-
-	// Verify canceled context fails cleanly on both even and odd FFT final steps.
-	canceledCtx, cancel := context.WithCancel(context.Background())
-	cancel()
-	for _, nOdd := range []bool{false, true} {
-		s := &CalculationState{
-			FK: new(big.Int).Set(fkRef), FK1: new(big.Int).Set(fk1Ref),
-			T1: new(big.Int), T2: new(big.Int), T3: new(big.Int),
-		}
-		if err := (&FFTOnlyStrategy{}).ExecuteFinalStep(canceledCtx, s, nOdd, Options{}, false); err == nil {
-			t.Errorf("ExecuteFinalStep(canceled, odd=%v) expected error, got nil", nOdd)
-		}
-	}
-}
-
 // TestTakahashiSteps_EvenOddAndSign verifies Takahashi's 2-squaring interior
 // step and 1-multiply final step for both even k (signMinus=false) and odd k
 // (signMinus=true), across AdaptiveStrategy (math/big & FFT) and
@@ -281,9 +194,9 @@ func TestTakahashiSteps_EvenOddAndSign(t *testing.T) {
 	}
 
 	strategies := []struct {
-		name string
-		ts   takahashiStepExecutor
-		opts Options
+		name     string
+		strategy DoublingStepExecutor
+		opts     Options
 	}{
 		{"Adaptive_MathBig", &AdaptiveStrategy{}, Options{ParallelThreshold: DefaultParallelThreshold, FFTThreshold: 1 << 20}},
 		{"Adaptive_FFT", &AdaptiveStrategy{}, Options{ParallelThreshold: DefaultParallelThreshold, FFTThreshold: 1000}},
@@ -312,11 +225,11 @@ func TestTakahashiSteps_EvenOddAndSign(t *testing.T) {
 					s.FK.Set(aRef)
 					s.FK1.Set(cRef)
 
-					if err := st.ts.executeTakahashiStep(context.Background(), s, st.opts, inParallel); err != nil {
-						t.Fatalf("executeTakahashiStep(%s) error: %v", label, err)
+					if err := st.strategy.ExecuteStep(context.Background(), s, st.opts, inParallel); err != nil {
+						t.Fatalf("ExecuteStep(%s) error: %v", label, err)
 					}
 					if s.T1.Cmp(wantA2) != 0 || s.T2.Cmp(wantC2) != 0 {
-						t.Errorf("executeTakahashiStep(%s) produced wrong squares", label)
+						t.Errorf("ExecuteStep(%s) produced wrong squares", label)
 					}
 				})
 			}
@@ -335,15 +248,15 @@ func TestTakahashiSteps_EvenOddAndSign(t *testing.T) {
 						s.FK.Set(aRef)
 						s.FK1.Set(cRef)
 
-						if err := st.ts.executeTakahashiFinalStep(context.Background(), s, nOdd, pair.signMinus, st.opts, inParallel); err != nil {
-							t.Fatalf("executeTakahashiFinalStep(%s) error: %v", label, err)
+						if err := st.strategy.ExecuteFinalStep(context.Background(), s, nOdd, pair.signMinus, st.opts, inParallel); err != nil {
+							t.Fatalf("ExecuteFinalStep(%s) error: %v", label, err)
 						}
 						want := wantEven
 						if nOdd {
 							want = wantOdd
 						}
 						if s.FK.Cmp(want) != 0 {
-							t.Errorf("executeTakahashiFinalStep(%s) mismatch", label)
+							t.Errorf("ExecuteFinalStep(%s) mismatch", label)
 						}
 					})
 				}
@@ -361,11 +274,11 @@ func TestTakahashiSteps_EvenOddAndSign(t *testing.T) {
 			FK: new(big.Int).Set(aRef), FK1: new(big.Int).Set(cRef),
 			T1: new(big.Int), T2: new(big.Int), T3: new(big.Int),
 		}
-		if err := (&AdaptiveStrategy{}).executeTakahashiStep(canceledCtx, s, Options{FFTThreshold: 1 << 20}, par); err == nil {
-			t.Errorf("Adaptive executeTakahashiStep(canceled, par=%v) expected error", par)
+		if err := (&AdaptiveStrategy{}).ExecuteStep(canceledCtx, s, Options{FFTThreshold: 1 << 20}, par); err == nil {
+			t.Errorf("Adaptive ExecuteStep(canceled, par=%v) expected error", par)
 		}
-		if err := (&FFTOnlyStrategy{}).executeTakahashiStep(canceledCtx, s, Options{}, par); err == nil {
-			t.Errorf("FFTOnly executeTakahashiStep(canceled, par=%v) expected error", par)
+		if err := (&FFTOnlyStrategy{}).ExecuteStep(canceledCtx, s, Options{}, par); err == nil {
+			t.Errorf("FFTOnly ExecuteStep(canceled, par=%v) expected error", par)
 		}
 	}
 	for _, nOdd := range []bool{false, true} {
@@ -373,76 +286,8 @@ func TestTakahashiSteps_EvenOddAndSign(t *testing.T) {
 			FK: new(big.Int).Set(aRef), FK1: new(big.Int).Set(cRef),
 			T1: new(big.Int), T2: new(big.Int), T3: new(big.Int),
 		}
-		if err := (&FFTOnlyStrategy{}).executeTakahashiFinalStep(canceledCtx, s, nOdd, false, Options{}, false); err == nil {
-			t.Errorf("FFTOnly executeTakahashiFinalStep(canceled, odd=%v) expected error", nOdd)
+		if err := (&FFTOnlyStrategy{}).ExecuteFinalStep(canceledCtx, s, nOdd, false, Options{}, false); err == nil {
+			t.Errorf("FFTOnly ExecuteFinalStep(canceled, odd=%v) expected error", nOdd)
 		}
-	}
-}
-
-// legacyOnlyStrategy wraps a DoublingStepExecutor without exposing the
-// internal takahashiStepExecutor extension so tests can exercise the
-// DoublingFramework 3-product fallback loop and exported ExecuteStep contract
-// directly (PERF-09).
-type legacyOnlyStrategy struct {
-	inner DoublingStepExecutor
-}
-
-func (l *legacyOnlyStrategy) Name() string { return l.inner.Name() }
-func (l *legacyOnlyStrategy) Multiply(z, x, y *big.Int, opts Options) (*big.Int, error) {
-	return l.inner.Multiply(z, x, y, opts)
-}
-func (l *legacyOnlyStrategy) Square(z, x *big.Int, opts Options) (*big.Int, error) {
-	return l.inner.Square(z, x, opts)
-}
-func (l *legacyOnlyStrategy) ExecuteStep(ctx context.Context, s *CalculationState, opts Options, inParallel bool) error {
-	return l.inner.ExecuteStep(ctx, s, opts, inParallel)
-}
-func (l *legacyOnlyStrategy) ExecuteFinalStep(ctx context.Context, s *CalculationState, nOdd bool, opts Options, inParallel bool) error {
-	return l.inner.ExecuteFinalStep(ctx, s, nOdd, opts, inParallel)
-}
-
-// TestDoublingFramework_FallbackStrategy verifies that custom
-// DoublingStepExecutor implementations that do not implement the internal
-// Takahashi extension still execute accurately through the 3-product doubling
-// loop and exported ExecuteStep contract (PERF-09).
-func TestDoublingFramework_FallbackStrategy(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	opts := Options{ParallelThreshold: 128, FFTThreshold: 10000}
-
-	for _, tc := range []struct {
-		name  string
-		inner DoublingStepExecutor
-		sizes []uint64
-	}{
-		{"Adaptive", &AdaptiveStrategy{}, []uint64{0, 1, 50, 93, 94, 95, 500, 5000, 5001, 20_000, 20_001}},
-		{"FFTOnly", &FFTOnlyStrategy{}, []uint64{100, 1000, 1001}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			fw := NewDoublingFramework(&legacyOnlyStrategy{inner: tc.inner})
-			for _, n := range tc.sizes {
-				s := AcquireStateForN(n)
-				raw, err := fw.ExecuteDoublingLoop(ctx, noopReporter, n, opts, s, true)
-				if err != nil {
-					ReleaseState(s)
-					t.Fatalf("%s fallback ExecuteDoublingLoop(%d) error: %v", tc.name, n, err)
-				}
-				got := ReleaseStateWithResult(s, raw)
-				want := independentFastDoubling(n)
-				if got.Cmp(want) != 0 {
-					t.Errorf("%s fallback ExecuteDoublingLoop(%d) mismatch", tc.name, n)
-				}
-			}
-
-			// Verify cancellation on the fallback loop.
-			cctx, cancel := context.WithCancel(ctx)
-			cancel()
-			s := AcquireStateForN(1000)
-			defer ReleaseState(s)
-			if _, err := fw.ExecuteDoublingLoop(cctx, noopReporter, 1000, opts, s, false); err == nil {
-				t.Errorf("%s fallback ExecuteDoublingLoop(canceled) expected error", tc.name)
-			}
-		})
 	}
 }

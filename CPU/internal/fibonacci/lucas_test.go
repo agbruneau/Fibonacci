@@ -150,32 +150,6 @@ func TestLucasAndPairLargeFFTCrossParity(t *testing.T) {
 	}
 }
 
-type stubNonTakahashiStrategy struct{}
-
-func (stubNonTakahashiStrategy) Multiply(z, x, y *big.Int, _ Options) (*big.Int, error) {
-	if z == nil {
-		z = new(big.Int)
-	}
-	return z.Mul(x, y), nil
-}
-
-func (stubNonTakahashiStrategy) Square(z, x *big.Int, _ Options) (*big.Int, error) {
-	if z == nil {
-		z = new(big.Int)
-	}
-	return z.Mul(x, x), nil
-}
-
-func (stubNonTakahashiStrategy) Name() string { return "stub" }
-
-func (s stubNonTakahashiStrategy) ExecuteStep(ctx context.Context, state *CalculationState, opts Options, inParallel bool) error {
-	return executeDoublingStepMultiplications(ctx, s, state, opts, inParallel)
-}
-
-func (s stubNonTakahashiStrategy) ExecuteFinalStep(ctx context.Context, state *CalculationState, nOdd bool, opts Options, inParallel bool) error {
-	return executeFinalDoublingStepMultiplications(ctx, s, state, nOdd, opts, inParallel)
-}
-
 type stubCoreOnlyCalc struct{}
 
 func (stubCoreOnlyCalc) Name() string { return "stub-core" }
@@ -196,22 +170,6 @@ func TestLucasFallbacksHelpersAndCancellation(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-
-	// Generic (non-Takahashi) DoublingFramework sequence fallback.
-	fw := NewDoublingFramework(stubNonTakahashiStrategy{})
-	for _, n := range []uint64{93, 94, 250, 251} {
-		wantF, wantL := iterFibAndLucasOracle(n)
-		s := AcquireStateForN(n)
-		res, err := fw.ExecuteDoublingLoopSequence(ctx, func(float64) {}, n, Options{Sequence: SequencePair}, s, false)
-		if err != nil {
-			ReleaseState(s)
-			t.Fatalf("generic pair(%d): %v", n, err)
-		}
-		fibOut := ReleaseStateWithResult(s, res.Fib)
-		if fibOut.Cmp(wantF) != 0 || res.Lucas.Cmp(wantL) != 0 {
-			t.Fatalf("generic pair(%d) mismatch", n)
-		}
-	}
 
 	// Custom CoreCalculator fallback (CalculateSequence & Calculate).
 	wrapped := MustNewCalculator(stubCoreOnlyCalc{})

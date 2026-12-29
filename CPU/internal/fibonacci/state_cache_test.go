@@ -200,7 +200,7 @@ func TestStateBump_PinnedAcrossCachedCalls(t *testing.T) {
 	noop := func(float64) {}
 	// F(1.5M) has ~1.04M bits, above the default FFT threshold, so both
 	// FastDoubling (final steps) and FFTBased (all steps) run
-	// executeDoublingStepFFT and acquire the bump scratch (PERF-07, ANOM-11).
+	// executeTakahashiStepFFT and acquire the bump scratch (PERF-07, ANOM-11).
 	opts := Options{ParallelThreshold: DefaultParallelThreshold, FFTThreshold: DefaultFFTThreshold}
 
 	cases := []struct {
