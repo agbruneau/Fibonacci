@@ -379,7 +379,8 @@ type rawWSLCheckpointItem struct {
 }
 
 type rawWSLCleanupResult struct {
-	Deleted bool `json:"deleted"`
+	Deleted bool     `json:"deleted"`
+	Errors  []string `json:"errors"`
 }
 
 // ListCheckpoints enumerates confined fibtitan-ckpt-v1 checkpoints across both
@@ -442,7 +443,11 @@ func (r *Runner) DeleteCheckpoint(ctx context.Context, id string) error {
 		}
 	}
 	if r.goos == "windows" && r.hasWSL() {
-		if r.deleteWSLCheckpoint(ctx, id) {
+		wslDeleted, wslErr := r.deleteWSLCheckpoint(ctx, id)
+		if wslErr != nil {
+			return wslErr
+		}
+		if wslDeleted {
 			deletedAny = true
 		}
 	}
@@ -487,10 +492,10 @@ func (r *Runner) listWSLCheckpoints(ctx context.Context) []domain.CheckpointItem
 	return out
 }
 
-func (r *Runner) deleteWSLCheckpoint(ctx context.Context, id string) bool {
+func (r *Runner) deleteWSLCheckpoint(ctx context.Context, id string) (bool, error) {
 	wslDir, err := artifacts.WSLCheckpointDir(id)
 	if err != nil {
-		return false
+		return false, err
 	}
 	delCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -500,12 +505,17 @@ func (r *Runner) deleteWSLCheckpoint(ctx context.Context, id string) bool {
 		Mode:          ProcessModeLocal,
 		CaptureStdout: true,
 	})
-	if proc.Err != nil || proc.ExitCode != 0 || len(proc.Stdout) == 0 {
-		return false
-	}
 	var res rawWSLCleanupResult
-	if err := json.Unmarshal(proc.Stdout, &res); err != nil {
-		return false
+	parsed := len(proc.Stdout) > 0 && json.Unmarshal(proc.Stdout, &res) == nil
+	if parsed && len(res.Errors) > 0 {
+		return false, fmt.Errorf("wsl checkpoint cleanup %s: %s", id, strings.Join(res.Errors, "; "))
 	}
-	return res.Deleted
+	if proc.Err != nil || proc.ExitCode != 0 {
+		msg := firstNonEmpty(strings.TrimSpace(proc.Stderr), errString(proc.Err), fmt.Sprintf("wsl cleanup exited %d", proc.ExitCode))
+		return false, fmt.Errorf("wsl checkpoint cleanup %s: %s", id, msg)
+	}
+	if !parsed {
+		return false, fmt.Errorf("wsl checkpoint cleanup %s: invalid supervisor response", id)
+	}
+	return res.Deleted, nil
 }

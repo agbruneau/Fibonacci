@@ -4,6 +4,7 @@ package adapters
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"os/exec"
 	"sync"
@@ -12,11 +13,14 @@ import (
 )
 
 const (
-	winCreateNewProcessGroup       = 0x00000200
-	winCtrlBreakEvent              = 1
-	winJobObjectExtendedLimitClass = 9
-	winJobObjectLimitKillOnClose   = 0x00002000
-	winProcessSetQuotaAndTerminate = 0x0101
+	winCreateNewProcessGroup         = 0x00000200
+	winCtrlBreakEvent                = 1
+	winJobObjectExtendedLimitClass   = 9
+	winJobObjectLimitKillOnClose     = 0x00002000
+	winProcessSetQuotaAndTerminate   = 0x0101
+	winProcessQueryLimitedInfo       = 0x1000
+	winProcessSetQuotaTerminateQuery = winProcessSetQuotaAndTerminate | winProcessQueryLimitedInfo
+	winProcessStillActive            = 259
 )
 
 var (
@@ -70,13 +74,50 @@ func configureColabProcess(cmd *exec.Cmd) {
 	}
 }
 
-func attachLocalJobObject(pid int) (terminate, release func(), err error) {
-	if pid <= 0 || pid > math.MaxUint32 {
-		return nil, nil, errors.New("adapters: invalid Windows process ID")
-	}
+var (
+	rootSupervisionOnce sync.Once
+	rootSupervisionErr  error
+	rootJobHandle       syscall.Handle
+)
+
+// InitProcessSupervision attaches the current process to a root Windows Job
+// Object configured with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE so descendants
+// inherit crash cleanup on Windows 8+ nested jobs. The root handle is never
+// closed while the process is alive because closing it terminates the caller.
+func InitProcessSupervision() error {
+	rootSupervisionOnce.Do(func() {
+		job, err := newPreallocatedJobObject()
+		if err != nil {
+			rootSupervisionErr = err
+			return
+		}
+		curProc, err := syscall.GetCurrentProcess()
+		if err != nil {
+			job.release()
+			rootSupervisionErr = err
+			return
+		}
+		r2, _, assignErr := procAssignProcessToJobObj.Call(uintptr(job.handle), uintptr(curProc))
+		if r2 == 0 {
+			job.release()
+			rootSupervisionErr = assignErr
+			return
+		}
+		rootJobHandle = job.handle
+	})
+	return rootSupervisionErr
+}
+
+type localJob struct {
+	handle    syscall.Handle
+	closeOnce sync.Once
+	termOnce  sync.Once
+}
+
+func newPreallocatedJobObject() (*localJob, error) {
 	jobHandle, _, createErr := procCreateJobObjectW.Call(0, 0)
 	if jobHandle == 0 {
-		return nil, nil, createErr
+		return nil, createErr
 	}
 	var limitInfo winJobObjectExtendedLimitInfo
 	limitInfo.BasicLimitInformation.LimitFlags = winJobObjectLimitKillOnClose
@@ -88,35 +129,59 @@ func attachLocalJobObject(pid int) (terminate, release func(), err error) {
 	)
 	if r1 == 0 {
 		_ = syscall.CloseHandle(syscall.Handle(jobHandle))
-		return nil, nil, setErr
+		return nil, setErr
 	}
+	return &localJob{handle: syscall.Handle(jobHandle)}, nil
+}
 
-	procHandle, openErr := syscall.OpenProcess(winProcessSetQuotaAndTerminate, false, uint32(pid))
+func (j *localJob) attach(pid int) error {
+	if j == nil || j.handle == 0 {
+		return errors.New("adapters: nil Windows job object")
+	}
+	if pid <= 0 || pid > math.MaxUint32 {
+		return errors.New("adapters: invalid Windows process ID")
+	}
+	procHandle, openErr := syscall.OpenProcess(winProcessSetQuotaTerminateQuery, false, uint32(pid))
 	if openErr != nil {
-		_ = syscall.CloseHandle(syscall.Handle(jobHandle))
-		return nil, nil, openErr
+		return openErr
 	}
-	r2, _, assignErr := procAssignProcessToJobObj.Call(jobHandle, uintptr(procHandle))
-	_ = syscall.CloseHandle(procHandle)
-	if r2 == 0 {
-		_ = syscall.CloseHandle(syscall.Handle(jobHandle))
-		return nil, nil, assignErr
-	}
+	defer func() { _ = syscall.CloseHandle(procHandle) }()
 
-	var closeOnce sync.Once
-	var termOnce sync.Once
-	release = func() {
-		closeOnce.Do(func() {
-			_ = syscall.CloseHandle(syscall.Handle(jobHandle))
-		})
+	r2, _, assignErr := procAssignProcessToJobObj.Call(uintptr(j.handle), uintptr(procHandle))
+	if r2 == 0 {
+		return assignErr
 	}
-	terminate = func() {
-		termOnce.Do(func() {
-			_, _, _ = procTerminateJobObject.Call(jobHandle, 1)
-		})
-		release()
+	var exitCode uint32
+	if err := syscall.GetExitCodeProcess(procHandle, &exitCode); err != nil {
+		return err
 	}
-	return terminate, release, nil
+	if exitCode != winProcessStillActive {
+		return fmt.Errorf("adapters: process %d exited with code %d before job attach", pid, exitCode)
+	}
+	return nil
+}
+
+func (j *localJob) release() {
+	if j == nil {
+		return
+	}
+	j.closeOnce.Do(func() {
+		if j.handle != 0 {
+			_ = syscall.CloseHandle(j.handle)
+		}
+	})
+}
+
+func (j *localJob) terminate() {
+	if j == nil {
+		return
+	}
+	j.termOnce.Do(func() {
+		if j.handle != 0 {
+			_, _, _ = procTerminateJobObject.Call(uintptr(j.handle), 1)
+		}
+	})
+	j.release()
 }
 
 func signalColabBreak(pid int) error {

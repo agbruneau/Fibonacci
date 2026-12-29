@@ -104,6 +104,10 @@ type serveOptions struct {
 }
 
 func serve(ctx context.Context, opts serveOptions) int {
+	if supErr := adapters.InitProcessSupervision(); supErr != nil {
+		_, _ = fmt.Fprintf(opts.Stderr, "warning: process supervision init failed: %v\n", supErr)
+	}
+
 	artMgr, err := artifacts.Open(opts.DataDir, opts.RepoRoot)
 	if err != nil {
 		_, _ = fmt.Fprintf(opts.Stderr, "error: open artifacts: %v\n", err)

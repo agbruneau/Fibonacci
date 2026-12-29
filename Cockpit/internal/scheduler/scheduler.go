@@ -310,7 +310,7 @@ func (s *Scheduler) Shutdown(ctx context.Context) error {
 	s.closed = true
 	cancels, flushSnaps := s.collectShutdownWorkLocked()
 	close(s.queue)
-	hadColab := s.colabTouched
+	hadColab := s.colabTouched || s.hasActiveColabTargetLocked()
 	s.mu.Unlock()
 
 	for _, c := range cancels {
@@ -335,12 +335,30 @@ func (s *Scheduler) Shutdown(ctx context.Context) error {
 		waitErr = ctx.Err()
 	}
 
+	s.mu.Lock()
+	hadColab = hadColab || s.colabTouched
+	s.mu.Unlock()
+
 	if hadColab && s.cfg.Executor != nil {
 		stopCtx, cancel := shutdownColabStopContext(ctx)
 		_ = s.cfg.Executor.ColabStop(stopCtx, domain.ColabStopRequestDTO{Scope: "orphans"})
 		cancel()
 	}
 	return waitErr
+}
+
+func (s *Scheduler) hasActiveColabTargetLocked() bool {
+	for _, mj := range s.jobs {
+		if mj.dto.Status != domain.JobStatusRunning {
+			continue
+		}
+		for i := range mj.dto.Targets {
+			if domain.IsColabTarget(mj.dto.Targets[i].TargetID) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *Scheduler) collectShutdownWorkLocked() (cancels []context.CancelFunc, flushSnaps []domain.JobDTO) {

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -31,6 +32,31 @@ const (
 // ColabGracePeriod is the cooperative shutdown grace period allowing fibcolab
 // SessionLease (colab stop with retries) to terminate remote VMs cleanly.
 const ColabGracePeriod = 35 * time.Second
+
+// DefaultWSLGracePeriod is the default SIGTERM-to-SIGKILL grace window used by wsl_supervisor.py.
+const DefaultWSLGracePeriod = 5 * time.Second
+
+// WSLSupervisorOuterMargin gives wsl_supervisor.py extra headroom beyond its
+// inner grace period to send SIGKILL and run safe_cleanup before hard kill.
+const WSLSupervisorOuterMargin = 3 * time.Second
+
+const (
+	minWSLGracePeriod = 1 * time.Second
+	maxWSLGracePeriod = 120 * time.Second
+)
+
+func clampWSLGracePeriod(d time.Duration) time.Duration {
+	if d <= 0 {
+		return DefaultWSLGracePeriod
+	}
+	if d < minWSLGracePeriod {
+		return minWSLGracePeriod
+	}
+	if d > maxWSLGracePeriod {
+		return maxWSLGracePeriod
+	}
+	return d
+}
 
 // WSLSupervisorScript returns the embedded Python stdlib WSL2 supervisor script.
 func WSLSupervisorScript() string {
@@ -64,12 +90,14 @@ type ProcessResult struct {
 type ProcessExecutor func(ctx context.Context, spec ProcessSpec) ProcessResult
 
 // BuildWSLSupervisedCommand builds argv for wsl.exe -e /usr/bin/python3 -I -c <script> ...
-func BuildWSLSupervisedCommand(wslBin, targetBin string, targetArgs, cleanupDirs []string) (bin string, args []string) {
+func BuildWSLSupervisedCommand(wslBin, targetBin string, targetArgs, cleanupDirs []string, gracePeriod time.Duration) (bin string, args []string) {
 	if wslBin == "" {
 		wslBin = "wsl.exe"
 	}
-	args = make([]string, 0, 8+len(cleanupDirs)*2+len(targetArgs))
-	args = append(args, "-e", "/usr/bin/python3", "-I", "-c", wslSupervisorScript)
+	innerGrace := clampWSLGracePeriod(gracePeriod)
+	args = make([]string, 0, 10+len(cleanupDirs)*2+len(targetArgs))
+	args = append(args, "-e", "/usr/bin/python3", "-I", "-c", wslSupervisorScript,
+		"--grace-seconds", strconv.FormatFloat(innerGrace.Seconds(), 'f', 1, 64))
 	for _, d := range cleanupDirs {
 		if d != "" {
 			args = append(args, "--cleanup-dir", d)
@@ -168,7 +196,7 @@ func RunProcess(ctx context.Context, spec ProcessSpec) ProcessResult {
 	bin := spec.Bin
 	args := spec.Args
 	if spec.Mode == ProcessModeWSLSupervised {
-		bin, args = BuildWSLSupervisedCommand(spec.WSLBinary, spec.Bin, spec.Args, spec.CleanupWSLDirs)
+		bin, args = BuildWSLSupervisedCommand(spec.WSLBinary, spec.Bin, spec.Args, spec.CleanupWSLDirs, spec.GracePeriod)
 	}
 
 	// Use a dedicated child context so cooperative/supervised cancel can close stdin
@@ -205,7 +233,15 @@ func RunProcess(ctx context.Context, spec ProcessSpec) ProcessResult {
 	}
 	cmd.Stderr = stderrWriter
 
+	preJob, preErr := newPreallocatedJobObject()
+	if preErr != nil {
+		_, _ = fmt.Fprintf(stderrWriter, "[cockpit] process supervision prealloc failed: %v\n", preErr)
+	}
+
 	if err := cmd.Start(); err != nil {
+		if preJob != nil {
+			preJob.release()
+		}
 		if stdinCloser != nil {
 			_ = stdinCloser.Close()
 		}
@@ -213,10 +249,13 @@ func RunProcess(ctx context.Context, spec ProcessSpec) ProcessResult {
 	}
 
 	var jobTerminate, jobRelease func()
-	if spec.Mode == ProcessModeLocal {
-		if termFn, relFn, err := attachLocalJobObject(cmd.Process.Pid); err == nil {
-			jobTerminate = termFn
-			jobRelease = relFn
+	if preJob != nil {
+		if attachErr := preJob.attach(cmd.Process.Pid); attachErr != nil {
+			preJob.release()
+			_, _ = fmt.Fprintf(stderrWriter, "[cockpit] process supervision attach failed: %v\n", attachErr)
+		} else {
+			jobTerminate = preJob.terminate
+			jobRelease = preJob.release
 		}
 	}
 
@@ -265,14 +304,15 @@ func awaitProcessWithCancel(
 		if stdinCloser != nil {
 			_ = stdinCloser.Close()
 		}
-		if grace <= 0 {
-			grace = 6 * time.Second
-		}
+		grace = clampWSLGracePeriod(spec.GracePeriod) + WSLSupervisorOuterMargin
 	case ProcessModeColabCooperative:
 		if grace <= 0 {
 			grace = ColabGracePeriod
 		}
 		if sigErr := signalColabBreak(cmd.Process.Pid); sigErr != nil {
+			if jobTerminate != nil {
+				jobTerminate()
+			}
 			_ = cmd.Process.Kill()
 			return <-waitCh
 		}
@@ -290,6 +330,9 @@ func awaitProcessWithCancel(
 	case err := <-waitCh:
 		return err
 	case <-timer.C:
+		if jobTerminate != nil {
+			jobTerminate()
+		}
 		_ = cmd.Process.Kill()
 		return <-waitCh
 	}

@@ -2,10 +2,13 @@ package adapters_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -239,7 +242,7 @@ func TestArgBuildersEnforcePRDContracts(t *testing.T) {
 	}
 
 	// WSL supervised command uses python3 -I and embedded script (0 shell).
-	wslBin, wslArgs := adapters.BuildWSLSupervisedCommand("", "/mnt/c/GPU/build/fibtitan", []string{"calc", "10"}, []string{"/var/tmp/fibcockpit/spill/j1"})
+	wslBin, wslArgs := adapters.BuildWSLSupervisedCommand("", "/mnt/c/GPU/build/fibtitan", []string{"calc", "10"}, []string{"/var/tmp/fibcockpit/spill/j1"}, adapters.DefaultWSLGracePeriod)
 	if wslBin != "wsl.exe" || !slices.Contains(wslArgs, "/usr/bin/python3") || !slices.Contains(wslArgs, "-I") || !strings.Contains(adapters.WSLSupervisorScript(), "os.killpg") {
 		t.Errorf("unexpected WSL supervisor command: %s %v", wslBin, wslArgs)
 	}
@@ -1391,5 +1394,219 @@ func TestRunnerResolvesConfinedStateFilePaths(t *testing.T) {
 	}, adapters.ExecutionCallbacks{})
 	if badColab.ErrorCode != domain.ErrCodeUsage {
 		t.Errorf("expected ERR_USAGE for absolute LeaseFile, got %+v", badColab)
+	}
+}
+
+func resolveWSLPythonLauncher(t *testing.T) (bin string, prefixArgs []string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		if _, err := exec.LookPath("wsl.exe"); err != nil {
+			t.Skip("wsl.exe not available on Windows")
+		}
+		chk := exec.CommandContext(t.Context(), "wsl.exe", "-e", "/usr/bin/python3", "--version")
+		if out, err := chk.CombinedOutput(); err != nil {
+			t.Skipf("WSL /usr/bin/python3 unavailable: %v (%s)", err, strings.TrimSpace(string(out)))
+		}
+		return "wsl.exe", []string{"-e", "/usr/bin/python3", "-I"}
+	}
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not available on host")
+	}
+	return py, []string{"-I"}
+}
+
+func TestWSLSupervisorGraceSecondsAndOuterMargin(t *testing.T) {
+	t.Parallel()
+
+	if adapters.DefaultWSLGracePeriod != 5*time.Second || adapters.WSLSupervisorOuterMargin != 3*time.Second {
+		t.Fatalf("unexpected grace constants: default=%v margin=%v", adapters.DefaultWSLGracePeriod, adapters.WSLSupervisorOuterMargin)
+	}
+
+	// Verify BuildWSLSupervisedCommand clamping and emission before "--".
+	cases := []struct {
+		name  string
+		grace time.Duration
+		want  string
+	}{
+		{"colab_35s", 35 * time.Second, "35.0"},
+		{"zero_default", 0, "5.0"},
+		{"negative_default", -2 * time.Second, "5.0"},
+		{"clamped_min", 500 * time.Millisecond, "1.0"},
+		{"clamped_max", 200 * time.Second, "120.0"},
+	}
+	for _, tc := range cases {
+		_, args := adapters.BuildWSLSupervisedCommand("", "/bin/true", []string{"arg1"}, nil, tc.grace)
+		sepIdx := slices.Index(args, "--")
+		graceIdx := slices.Index(args, "--grace-seconds")
+		if sepIdx < 0 || graceIdx < 0 || graceIdx+1 >= sepIdx || args[graceIdx+1] != tc.want {
+			t.Errorf("%s: expected --grace-seconds %s before -- in %v", tc.name, tc.want, args)
+		}
+	}
+
+	// Real Python validation of --grace-seconds bounds and non-finite inputs.
+	pyBin, pyPrefix := resolveWSLPythonLauncher(t)
+	script := adapters.WSLSupervisorScript()
+	for _, bad := range []string{"0.5", "121", "nan", "inf", "-inf", "abc"} {
+		args := append(slices.Clone(pyPrefix), "-c", script, "--grace-seconds", bad, "--", "/bin/true")
+		cmd := exec.CommandContext(t.Context(), pyBin, args...)
+		out, err := cmd.CombinedOutput()
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 2 {
+			t.Errorf("--grace-seconds %s: got err=%v (exit=%v) out=%q, want exit 2", bad, err, exitErr, string(out))
+		}
+	}
+
+	// Real end-to-end outerGrace > innerGrace check: target traps SIGTERM and sleeps 5s.
+	// With GracePeriod=1s, innerGrace=1s and outerGrace=4s; Python escalates to SIGKILL
+	// at ~1s (returning 128+9=137) before Go's 4s outer hard-kill fires.
+	cancelCtx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	defer cancel()
+	spec := adapters.ProcessSpec{
+		Bin:           "/bin/sh",
+		Args:          []string{"-c", "trap '' TERM; sleep 5"},
+		Mode:          adapters.ProcessModeWSLSupervised,
+		GracePeriod:   1 * time.Second,
+		CaptureStdout: true,
+		WSLBinary:     pyBin,
+	}
+	if runtime.GOOS != "windows" {
+		// On Linux, RunProcess uses wsl.exe if Mode==ProcessModeWSLSupervised; skip outer RunProcess if wsl.exe absent.
+		if _, err := exec.LookPath("wsl.exe"); err != nil {
+			return
+		}
+	}
+	res := adapters.RunProcess(cancelCtx, spec)
+	if res.ExitCode != 137 {
+		t.Errorf("expected wsl_supervisor SIGKILL exit 137 after 1s inner grace (< 4s outerGrace), got exit=%d err=%v stderr=%q",
+			res.ExitCode, res.Err, res.Stderr)
+	}
+}
+
+func TestWSLSupervisorRejectsIntermediateSymlinkAndReportsCleanupError(t *testing.T) {
+	t.Parallel()
+
+	pyBin, pyPrefix := resolveWSLPythonLauncher(t)
+	script := adapters.WSLSupervisorScript()
+
+	// Create unique /var/tmp/fibcockpit/test_sup_<id> in WSL/Linux and remove it on cleanup.
+	tag := fmt.Sprintf("test_sup_%d", time.Now().UnixNano())
+	baseDir := "/var/tmp/fibcockpit/" + tag
+	outsideDir := "/var/tmp/" + tag + "_outside"
+	t.Cleanup(func() {
+		cleanPy := fmt.Sprintf("import shutil; shutil.rmtree(%q, ignore_errors=True); shutil.rmtree(%q, ignore_errors=True)", baseDir, outsideDir)
+		args := append(slices.Clone(pyPrefix), "-c", cleanPy)
+		_ = exec.CommandContext(context.Background(), pyBin, args...).Run()
+	})
+
+	// 1. Intermediate symlink rejection: /var/tmp/fibcockpit/<tag>/link -> outsideDir,
+	//    probe /var/tmp/fibcockpit/<tag>/link/sub must return False and leave outsideDir intact.
+	symlinkProbe := fmt.Sprintf(`
+import json, os, sys
+ns = {}
+exec(%q, ns)
+base = %q
+outside = %q
+os.makedirs(base, exist_ok=True)
+os.makedirs(os.path.join(outside, "sub"), exist_ok=True)
+link = os.path.join(base, "link")
+os.symlink(outside, link)
+target = link + "/sub"
+allowed = ns["is_allowed_cleanup_path"](target)
+deleted, errs = ns["safe_cleanup"]([target])
+print(json.dumps({"allowed": allowed, "deleted": deleted, "errs": errs, "still_exists": os.path.isdir(os.path.join(outside, "sub"))}))
+`, script, baseDir, outsideDir)
+
+	args1 := append(slices.Clone(pyPrefix), "-c", symlinkProbe)
+	out1, err1 := exec.CommandContext(t.Context(), pyBin, args1...).CombinedOutput()
+	if err1 != nil {
+		t.Fatalf("python symlink probe failed: %v\n%s", err1, out1)
+	}
+	var symRes struct {
+		Allowed     bool     `json:"allowed"`
+		Deleted     bool     `json:"deleted"`
+		Errs        []string `json:"errs"`
+		StillExists bool     `json:"still_exists"`
+	}
+	if jErr := json.Unmarshal(out1, &symRes); jErr != nil {
+		t.Fatalf("decode symlink probe %q: %v", out1, jErr)
+	}
+	if symRes.Allowed || symRes.Deleted || !symRes.StillExists {
+		t.Fatalf("intermediate symlink was not rejected safely: %+v", symRes)
+	}
+
+	// 2. safe_cleanup on an already-absent path: deleted=False, errors=[], exit=0 -> ErrNotFound preserved.
+	absentPath := "/var/tmp/fibcockpit/checkpoints/absent_" + tag
+	args2 := append(slices.Clone(pyPrefix), "-c", script, "--cleanup-dir", absentPath, "--cleanup-only")
+	out2, err2 := exec.CommandContext(t.Context(), pyBin, args2...).CombinedOutput()
+	if err2 != nil {
+		t.Fatalf("--cleanup-only on absent path failed: %v\n%s", err2, out2)
+	}
+	var absentRes struct {
+		Deleted bool     `json:"deleted"`
+		Errors  []string `json:"errors"`
+	}
+	if jErr := json.Unmarshal(out2, &absentRes); jErr != nil {
+		t.Fatalf("decode absent cleanup %q: %v", out2, jErr)
+	}
+	if absentRes.Deleted || len(absentRes.Errors) != 0 {
+		t.Fatalf("expected {deleted:false, errors:[]}, got %+v", absentRes)
+	}
+
+	// 3. safe_cleanup on simulated OSError: deleted=False, non-empty errors, exit=1.
+	osErrProbe := fmt.Sprintf(`
+import os, shutil, sys
+ns = {"__name__": "wsl_supervisor_test"}
+exec(%q, ns)
+target = %q
+os.makedirs(target, exist_ok=True)
+def fail_rmtree(p, *a, **kw):
+    raise PermissionError(13, "Permission denied", p)
+ns["shutil"].rmtree = fail_rmtree
+sys.argv = ["wsl_supervisor.py", "--cleanup-dir", target, "--cleanup-only"]
+sys.exit(ns["main"]())
+`, script, baseDir+"/failtarget")
+	args3 := append(slices.Clone(pyPrefix), "-c", osErrProbe)
+	cmd3 := exec.CommandContext(t.Context(), pyBin, args3...)
+	var stdout3, stderr3 strings.Builder
+	cmd3.Stdout = &stdout3
+	cmd3.Stderr = &stderr3
+	err3 := cmd3.Run()
+	var exitErr3 *exec.ExitError
+	if !errors.As(err3, &exitErr3) || exitErr3.ExitCode() != 1 {
+		t.Fatalf("expected exit 1 on OSError in safe_cleanup, got err=%v stdout=%q stderr=%q", err3, stdout3.String(), stderr3.String())
+	}
+	var failRes struct {
+		Deleted bool     `json:"deleted"`
+		Errors  []string `json:"errors"`
+	}
+	if jErr := json.Unmarshal([]byte(stdout3.String()), &failRes); jErr != nil {
+		t.Fatalf("decode OSError cleanup stdout %q: %v", stdout3.String(), jErr)
+	}
+	if failRes.Deleted || len(failRes.Errors) == 0 {
+		t.Fatalf("expected deleted=false and non-empty errors, got %+v", failRes)
+	}
+
+	// 4. Verify Runner.DeleteCheckpoint preserves ErrNotFound on absent WSL path
+	//    and propagates an error (not ErrNotFound) on exit != 0 / non-empty errors.
+	art := openArtifactsForTest(t)
+	rAbsent := adapters.New(t.TempDir(), art).WithTestConfig("windows", func(_ context.Context, _ adapters.ProcessSpec) adapters.ProcessResult {
+		return adapters.ProcessResult{ExitCode: 0, Stdout: []byte(`{"deleted":false,"errors":[]}`)}
+	}, adapters.BinaryOverrides{WSLBin: "wsl.exe"})
+	if dErr := rAbsent.DeleteCheckpoint(t.Context(), "absent_id"); !errors.Is(dErr, artifacts.ErrNotFound) {
+		t.Errorf("DeleteCheckpoint(absent) = %v, want ErrNotFound", dErr)
+	}
+
+	rErr := adapters.New(t.TempDir(), art).WithTestConfig("windows", func(_ context.Context, _ adapters.ProcessSpec) adapters.ProcessResult {
+		return adapters.ProcessResult{
+			ExitCode: 1,
+			Stdout:   []byte(`{"deleted":false,"errors":["wsl_supervisor: cleanup failed: Permission denied"]}`),
+			Stderr:   "wsl_supervisor: cleanup failed: Permission denied",
+			Err:      errors.New("exit status 1"),
+		}
+	}, adapters.BinaryOverrides{WSLBin: "wsl.exe"})
+	dErr := rErr.DeleteCheckpoint(t.Context(), "locked_id")
+	if dErr == nil || errors.Is(dErr, artifacts.ErrNotFound) || !strings.Contains(dErr.Error(), "Permission denied") {
+		t.Errorf("DeleteCheckpoint(locked) = %v, want propagated cleanup error (not ErrNotFound)", dErr)
 	}
 }

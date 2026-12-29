@@ -531,3 +531,82 @@ func TestSchedulerShutdownSyncFlushesActiveAndQueuedComputeJobs(t *testing.T) {
 		t.Errorf("expected both running and queued jobs flushed as canceled, got %v", seen)
 	}
 }
+
+func TestShutdownColabTouchedRaceInvokesOrphanStop(t *testing.T) {
+	t.Parallel()
+
+	// Hold engineBuildMu[colab].Lock() via a build job so the concurrent Colab
+	// compute job transitions to Running but blocks inside acquireTargetLocks
+	// strictly before setting colabTouched = true.
+	buildStarted := make(chan struct{})
+	releaseBuild := make(chan struct{})
+	b := &fakeBuilder{
+		fn: func(_ context.Context, _ string, _ func(string, string)) error {
+			close(buildStarted)
+			<-releaseBuild
+			return nil
+		},
+	}
+
+	execStarted := make(chan struct{})
+	exec := &fakeExecutor{
+		fn: func(_ context.Context, _ string, _ domain.CreateJobRequestDTO, spec domain.TargetSpecDTO, _ adapters.ExecutionCallbacks) domain.TargetResultDTO {
+			select {
+			case execStarted <- struct{}{}:
+			default:
+			}
+			return domain.TargetResultDTO{
+				TargetID:  spec.TargetID,
+				Engine:    domain.EngineForTargetID(spec.TargetID),
+				Status:    domain.JobStatusCompleted,
+				ErrorCode: domain.ErrCodeOK,
+			}
+		},
+	}
+
+	s := scheduler.New(scheduler.Config{
+		Executor: exec,
+		Builder:  b,
+	})
+	defer close(releaseBuild)
+
+	if _, err := s.SubmitBuild(domain.BuildColabWin); err != nil {
+		t.Fatalf("SubmitBuild: %v", err)
+	}
+	<-buildStarted
+
+	colabJob, err := s.SubmitCompute(domain.CreateJobRequestDTO{
+		N: "100",
+		Targets: []domain.TargetSpecDTO{
+			{TargetID: domain.TargetColabGPU, GPUTier: "L4", ConfirmSpendCU: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SubmitCompute: %v", err)
+	}
+
+	// Wait until the Colab job is Running (inside runJob/runSingleTarget waiting on build lock).
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		j, gErr := s.Get(colabJob.JobID)
+		if gErr == nil && j.Status == domain.JobStatusRunning {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(25 * time.Millisecond)
+
+	// Trigger Shutdown with a short context that expires before wg.Wait() finishes.
+	shortCtx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	shErr := s.Shutdown(shortCtx)
+	if !errors.Is(shErr, context.DeadlineExceeded) {
+		t.Fatalf("expected Shutdown to expire with DeadlineExceeded while build held lock, got %v", shErr)
+	}
+
+	// Now release the build so the Colab target advances past acquireTargetLocks
+	// (setting colabTouched = true) and verify ColabStop(orphans) was invoked.
+	if exec.orphanStops.Load() < 1 {
+		t.Fatalf("expected Shutdown to invoke ColabStop(orphans) despite colabTouched race, got %d", exec.orphanStops.Load())
+	}
+}
