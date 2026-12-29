@@ -93,7 +93,7 @@ via runtime `golang.org/x/sys/cpu` BMI2/ADX dispatch; full 20-kernel decision ma
   `1.777 ms → 1.749 ms` (**`−1.58 %`**), **`0/9` regressions** (`~`, all `p > 0.05`).
 - **`arm64` parity**: `arith_arm64.s` (`9` kernels) and `ntt_kernels_arm64.s` (`20` kernels)
   use baseline ARMv8 (`MUL`/`UMULH`/`ADDS`/`ADCS`/`SUBS`/`SBCS`/`CSEL`), validated by native
-  `-race` execution in CI job `#11 cpu-arm64` (`ubuntu-24.04-arm`).
+  `-race` execution in the former CI job `#11 cpu-arm64` (`ubuntu-24.04-arm`, retired in `e4603dc`).
 
 ### Scale & Cross-Engine Benchmarks (`1M..10B`, `2026-12-08`, `ADR-0016`)
 
@@ -451,7 +451,7 @@ fibcalc -list 0..10000 -format sci -precision 7 -q
 
 ### 10. Profile-Guided Optimization (`cmd/fibcalc/default.pgo`)
 
-`cmd/fibcalc/default.pgo` was refreshed on `2026-12-23` for the `github.com/agbruneau/Fib/CPU` module path (`72,226` bytes; replacing the prior `2026-12-08` `ADR-0016` `402,411`-byte profile). Both Windows and WSL2 `-pgo=auto` / `-pgo=cmd/fibcalc/default.pgo` builds and the reproducible `CPU/Dockerfile` + SLSA release workflow consume it automatically.
+`cmd/fibcalc/default.pgo` was refreshed on `2026-12-23` for the `github.com/agbruneau/Fib/CPU` module path (`72,226` bytes; replacing the prior `2026-12-08` `ADR-0016` `402,411`-byte profile). Both Windows and WSL2 `-pgo=auto` / `-pgo=cmd/fibcalc/default.pgo` builds and the reproducible `CPU/Dockerfile` consume it automatically.
 
 ## Tuning Guide
 

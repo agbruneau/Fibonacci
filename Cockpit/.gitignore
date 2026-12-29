@@ -15,6 +15,7 @@ coverage.html
 *.cert.json
 *.fibc
 *.lucc
+*.pair
 *.key
 *.pem
 *.pub
@@ -28,3 +29,4 @@ web/coverage/
 web/test-results/
 web/playwright-report/
 web/.vite/
+*.tsbuildinfo

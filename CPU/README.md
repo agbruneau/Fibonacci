@@ -20,9 +20,9 @@ commit est dans [`CHANGELOG.md`](CHANGELOG.md), les décisions dans
 [`docs/adr/`](docs/adr/) (`0001`–`0018`), et l'index des identifiants dans
 [`docs/audits/INDEX.md`](docs/audits/INDEX.md).
 
-**État vérifié (`2026-12-28`, monorepo `v2.0.0` : noyaux ASM NTT/Garner `amd64` BMI2/ADX & `arm64` [ADR-0018](docs/adr/0018-ntt-asm-amd64-arm64.md), suites Lucas `L(N)` / `LUCC` v1 / `TitanCert v1.2`, progression `stderr` universelle et portabilité 32 bits complète)** dans [`agbruneau/Fibonacci`](https://github.com/agbruneau/Fibonacci) *(module Go `github.com/agbruneau/Fib/CPU`)*
-(Intel Core Ultra 9 275HX 24 threads, 63,38 Gio DDR5, WSL2 `52G` RAM `go1.27.5` + Windows 11 natif `go1.27.5`, `golangci-lint v2.15.0`, `govulncheck v1.7.0`, `0 CU`, `0` swap) :
-`bash scripts/check.sh` et `scripts/check.ps1` verts sur les **24 paquets** (`22` de production, **50 arêtes d'import exactes** dans `internal/arch_test.go`, `157` fichiers `.go` prod / `36 145` LOC + `4` fichiers assembleur `.s` / `3 495` LOC [`arith_amd64.s`, `arith_arm64.s`, `ntt_kernels_amd64.s`, `ntt_kernels_arm64.s`], `165` fichiers `*_test.go` / `44 869` LOC, `1 024` tests, `62` benchmarks, `7` fuzzers dont `FuzzNTTMulSqr`, `18` ADR `0001`–`0018`, **`0` `//nolint` en production** + `16` `#nosec` locaux justifiés et vérifiés par `invariants_test.go`, **`0` `unsafe` en production**, **`0` instruction AVX-512 `zmm`** sur `1 354` symboles module), `-tags gmp` (parité `fib`/`lucas`/`pair`), `-tags purego -race` et `GOARCH=386` (`24/24` paquets) verts, couverture **92,0 %** Windows / **92,0 %** WSL2 (plancher 90 %, `internal/fibc` **96,5 %**, `internal/oracle` **95,7–95,8 %**, `internal/bigfft` **94,4–94,5 %**), et certification croisée cryptographique `TitanCert v1.1/v1.2` (`"FIBC"` v1, `"LUCC"` v1, `BoundarySHA256`, Merkle RFC 6962 `16 MiB`, Ed25519, `M1`/`M2`, Pell, `sci` `P=1/7/15/34`) contre `GPU/` (`fibtitan`).
+**État vérifié (`2026-12-29`, monorepo `v2.1.0`, Phases 1–4 `T1`–`T15` : dé-sédimentation `DoublingStepExecutor` / `fibc/scientific_words.go`, calibration ABBA `v6`, migration `pgregory.net/rapid`, noyaux ASM NTT/Garner `amd64` BMI2/ADX & `arm64` [ADR-0018](docs/adr/0018-ntt-asm-amd64-arm64.md), suites Lucas `L(N)` / `LUCC` v1 / `TitanCert v1.2` et vérification formelle `Z3`/`TLA+`/`rapid`)** dans [`agbruneau/Fibonacci`](https://github.com/agbruneau/Fibonacci) *(module Go `github.com/agbruneau/Fib/CPU`)*
+(Intel Core Ultra 9 275HX 24 threads, 63,38 Gio DDR5, Windows 11 natif `go1.27.5` + WSL2 `52G` RAM, `golangci-lint v2.15.0`, `govulncheck v1.7.0`, `0 CU`, `0` swap) :
+`scripts/check.ps1` et `bash scripts/check.sh` verts sur les **24 paquets** (`22` de production, **50 arêtes d'import exactes** dans `internal/arch_test.go`, `155` fichiers `.go` prod / `35 729` LOC + `4` fichiers assembleur `.s` / `3 495` LOC [`arith_amd64.s`, `arith_arm64.s`, `ntt_kernels_amd64.s`, `ntt_kernels_arm64.s`], `166` fichiers `*_test.go` / `45 975` LOC, `1 041` `func Test*`, `61` `func Benchmark*`, `7` fuzzers dont `FuzzNTTMulSqr`, `4` fichiers / `10` `rapid.Check` `pgregory.net/rapid`, `18` ADR `0001`–`0018`, **`0` `//nolint` (prod + tests)** + `17` `#nosec` locaux justifiés [`16` prod + `1` test] vérifiés par `invariants_test.go` / [`../scripts/verify_invariants.go`](../scripts/verify_invariants.go), **`0` `unsafe` en production**, **`0` instruction AVX-512 `zmm`** sur `1 354` symboles module), `-tags gmp` (parité `fib`/`lucas`/`pair`), `-tags purego -race` et `GOARCH=386` (`24/24` paquets) verts, couverture **92,0 %** (`Gate 1` `2026-12-29` `0f03fba`, plancher 90 %, `internal/fibc` **96,5 %**, `internal/oracle` **95,7–95,8 %**, `internal/bigfft` **94,4–94,5 %**), et certification croisée cryptographique `TitanCert v1.1/v1.2` (`"FIBC"` v1, `"LUCC"` v1, `BoundarySHA256`, Merkle RFC 6962 `16 MiB`, Ed25519, `M1`/`M2`, Pell, `sci` `P=1/7/15/34`) contre `GPU/` (`fibtitan`).
 Relevés antérieurs : 2026-12-23 (couv. 93,9 % Win / 93,8 % WSL2, `TitanCert v1.1` `10B` contre `fibtitan --engine cuda` RTX 5080), 2026-12-17 (couv. 92,4 % Win / 92,1 % WSL2), 2026-12-08 (`ADR-0016`, `5b93e9a`, couv. 93,1 % WSL2 / 93,3 % Win), 2026-12-04 (`v5.1.0`, Linux 2 vCPUs, couv. 93,3 %), 2026-11-07 (`642e7ae`, Windows 11, couv. 94,3 %) et 2026-10-11 (`0590ab8`, couv. 96,0 %). À la racine comme dans `CPU/`, les portes locales [`scripts/check.ps1`](../scripts/check.ps1) / [`scripts/check.sh`](../scripts/check.sh) et [`CPU/scripts/check.ps1`](scripts/check.ps1) / [`CPU/scripts/check.sh`](scripts/check.sh) orchestrent la validation complète (tests `-race`, couverture, cross-build 32 bits, `golangci-lint`, `govulncheck`, interop et invariants documentaires ; backend `gmp` vérifié sous Linux/WSL2).
 
 ⚠ **Limites déclarées.** Le backend `gmp` exige les en-têtes `libgmp-dev` (vérifié sous Linux/WSL2 avec `-tags gmp` ; sauté sous Windows natif sans MinGW/WSL2). `govulncheck v1.7.0` passe sous Windows natif (`check.ps1`) comme sous WSL2 (`check.sh`) avec `0` vulnérabilité atteignable. Les cibles 32 bits compilent depuis le 2026-09-07
@@ -358,7 +358,7 @@ Une variable `FIBCALC_*` n'est lue que si le flag correspondant est absent de la
 > `ParseConfig` (`internal/app/app.go:New`), et celle-ci consulte les marqueurs posés par `ParseConfig`
 > pour laisser intact ce qui a été fixé explicitement (`internal/config/thresholds.go`).
 > Le profil est lu à `--calibration-profile`, ou à `~/.fibcalc_calibration.json` par défaut ; il n'est
-> retenu que si `IsValid()` passe (version de profil **5**, nombre de CPU, `GOARCH`, taille de mot, clé
+> retenu que si `IsValid()` passe (version de profil **6**, nombre de CPU, `GOARCH`, taille de mot, clé
 > heuristique SIMD) et si la config résultante valide encore. Sans profil valide,
 > `ApplyAdaptiveThresholds` ne remplit que les seuils laissés à 0.
 >
@@ -381,9 +381,9 @@ Liste complète : [`.env.example`](.env.example) (`27` variables `FIBCALC_*`). P
   `go run <pkg>@<version>` : rien à installer, et un binaire ne peut plus périmer en silence
   contre la chaîne Go (c'est ce qui avait cassé le lint, puis `govulncheck`, `gosec` et
   `staticcheck` d'un coup).
-- **Suite de tests et fuzzing** : `165` fichiers `*_test.go` (`44 869` LOC), **`1 024` tests**, **`62` benchmarks**, **`7` cibles fuzz** (`FuzzMul`, `FuzzSqr`, `FuzzNTTMulSqr`, `FuzzFastDoublingConsistency`, `FuzzFFTBasedConsistency`, `FuzzFibonacciIdentities`, `FuzzProgressMonotonicity`), `4` propriétés `pgregory.net/rapid` et `26` vecteurs golden (`N <= 200 000`).
-- **Couverture** : plancher garanti **90 %** via `make coverage-check`, `check.sh`/`check.ps1` et la CI ;
-  dernière mesure **92,0 %** des instructions sous Windows natif et **92,0 %** en WSL2 (passe `2026-12-28`, `go1.27.5`, **24 paquets / 50 arêtes**, `internal/fibc` **96,5 %**, `internal/oracle` **95,7–95,8 %**, `internal/bigfft` **94,4–94,5 %**). Le chiffre est daté, pas figé ; le plancher,
+- **Suite de tests et fuzzing** : `166` fichiers `*_test.go` (`45 975` LOC), **`1 041` `func Test*`**, **`61` `func Benchmark*`**, **`7` cibles fuzz** (`FuzzMul`, `FuzzSqr`, `FuzzNTTMulSqr`, `FuzzFastDoublingConsistency`, `FuzzFFTBasedConsistency`, `FuzzFibonacciIdentities`, `FuzzProgressMonotonicity`), `4` fichiers / `10` propriétés `rapid.Check` (`pgregory.net/rapid`) et `26` vecteurs golden (`N <= 200 000`).
+- **Couverture** : plancher garanti **90 %** via `make coverage-check` et `check.sh`/`check.ps1` ;
+  dernière mesure **92,0 %** des instructions (`Gate 1` `2026-12-29` `0f03fba`, `go1.27.5`, **24 paquets / 50 arêtes**, `internal/fibc` **96,5 %**, `internal/oracle` **95,7–95,8 %**, `internal/bigfft` **94,4–94,5 %**). Le chiffre est daté, pas figé ; le plancher,
   relevé de 80 à 90 % le 2026-09-23, reste strictement bloquant. Détail, commande de re-datation et
   angles morts : [`docs/TESTING.md` § Coverage](docs/TESTING.md#coverage).
 - **Golden tests immuables** : `internal/fibonacci/testdata/fibonacci_golden.json` est l'oracle de
@@ -405,10 +405,7 @@ Liste complète : [`.env.example`](.env.example) (`27` variables `FIBCALC_*`). P
     --build-arg BUILD_DATE="${BUILD_DATE}" \
     -t fibcalc:local .
   ```
-- **Vérification de provenance SLSA v1 Build L2 (`v2.0.0+`)** : les archives publiées sur le dépôt GitHub public `agbruneau/Fibonacci` (distinct du préfixe de module Go `github.com/agbruneau/Fib/CPU`) portent une attestation de provenance vérifiable hors-ligne/CLI :
-  ```bash
-  gh attestation verify <archive> --repo agbruneau/Fibonacci
-  ```
+- **Note historique — Provenance SLSA v1 Build L2** : le workflow `.github/workflows/release.yml` ayant été retiré dans `e4603dc`, aucune publication d'attestation SLSA automatisée n'est active ; les éventuelles archives déjà publiées sur `agbruneau/Fibonacci` demeurent vérifiables par `gh attestation verify <archive> --repo agbruneau/Fibonacci`.
 - Environnement de développement : [`.devcontainer/`](.devcontainer/devcontainer.json) (Go + CGO + libgmp +
   benchstat).
 - Décisions architecturales : [`docs/adr/`](docs/adr/) (`0001`–`0018`, plus `0000-template.md`).
@@ -434,7 +431,7 @@ make benchmark       # benchmarks fibonacci    (équiv. : go test -bench=. -benc
 make bench-baseline  # rafraîchit docs/audits/bench-baseline.txt (chauffe 1x + -count=8 -benchtime=3x)
 make build-pgo       # build avec PGO
 make build-all       # cross-compilation linux/windows/darwin (amd64 + arm64)
-make stats           # décompte canonique packages/LOC (24 paquets [22 prod], 157 fichiers .go / 36 145 LOC prod + 4 .s / 3 495 LOC, 165 fichiers / 44 869 LOC test)
+make stats           # décompte canonique packages/LOC (24 paquets [22 prod], 155 fichiers .go / 35 729 LOC prod + 4 .s / 3 495 LOC, 166 fichiers / 45 975 LOC test)
 ```
 
 Stratégie de test (table-driven, `t.Parallel()`, doubles de test, fuzzing, golden, property-based) :
@@ -446,7 +443,7 @@ Stratégie de test (table-driven, `t.Parallel()`, doubles de test, fuzzing, gold
 
 ## Contribution et licence
 
-- Changements notables : [`CHANGELOG.md`](CHANGELOG.md) (format Keep-a-Changelog, SemVer — release monorepo courante : **`v2.0.0`** ; historique autonome `CPU/` jusqu'à `v5.1.0`).
+- Changements notables : [`CHANGELOG.md`](CHANGELOG.md) (format Keep-a-Changelog, SemVer — release monorepo courante : **`v2.1.0`** ; historique autonome `CPU/` jusqu'à `v5.1.0`).
 - Workflow de contribution : [`CONTRIBUTING.md`](CONTRIBUTING.md) — test rouge → fix → vert,
   validation locale complète avant chaque commit.
 - Langue des documents : narratif (README, CHANGELOG, ADR, `docs/audits/`) en français, référence
@@ -475,4 +472,4 @@ du dépôt 2026-11-07, audit de performance et de profilage 2026-12-04 (`v5.1.0`
 (112 constats, `−15,98 %` geomean `sec/op`, `−43,40 %` `allocs/op`, `F(10B)` certifié `5/5` contre `FibGPU`),
 et mise à l'échelle hybride Fermat + NTT 3×64 bits `5-smooth` du 2026-12-15 ([ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md) :
 `F(10B)` `8,13 s` Win / `8,78 s` WSL2, `F(50B)` `58,36 s` WSL2, `F(100B)` **`1m 59,78 s`** Direct `40,39 Gio` /
-**`2m 35,72 s`** Compact `28,32 Gio`, parité SHA-256 `64/64` avec `FibCPUGPU` CUDA), suivie en `v2.0.0` (2026-12-28) par les noyaux ASM NTT/Garner `amd64`/`arm64` ([ADR-0018](docs/adr/0018-ntt-asm-amd64-arm64.md)) et le support Lucas `L(N)` / `LUCC` v1 / `TitanCert v1.2`.
+**`2m 35,72 s`** Compact `28,32 Gio`, parité SHA-256 `64/64` avec `FibCPUGPU` CUDA), suivie en `v2.0.0` (2026-12-28) par les noyaux ASM NTT/Garner `amd64`/`arm64` ([ADR-0018](docs/adr/0018-ntt-asm-amd64-arm64.md)) et le support Lucas `L(N)` / `LUCC` v1 / `TitanCert v1.2`, puis consolidée en `v2.1.0` (2026-12-29, Phases 1–4 `T1`–`T15` : dé-sédimentation `CPU/`, contrats `error_code`, invariants unifiés et vérification formelle `Z3`/`TLA+`/`rapid`).

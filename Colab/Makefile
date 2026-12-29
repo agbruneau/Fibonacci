@@ -40,7 +40,8 @@ vulncheck:
 	@GOTOOLCHAIN=local $(GO) run $(GOVULNCHECK) ./...
 
 clean:
-	@rm -rf $(BUILD_DIR) coverage.out coverage.html
+	@rm -rf $(BUILD_DIR) coverage.out coverage.html coverage_local \
+		internal/colabcli/embedded/__pycache__ notebooks/.ipynb_checkpoints
 	@GOTOOLCHAIN=local $(GO) clean
 
 help:

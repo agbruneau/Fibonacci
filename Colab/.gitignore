@@ -16,6 +16,7 @@ coverage.html
 *.pub
 *.fibc
 *.lucc
+*.pair
 *.cert.json
 __pycache__/
 *.pyc

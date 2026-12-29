@@ -2,7 +2,7 @@
 
 `FibColab` (`module github.com/agbruneau/Fib/Colab`, Go `1.26.1`, `0` dépendance tierce Go, `0` `go.sum`) pilote en boîte noire les binaires compilés de [`../CPU/`](../CPU/README.md) (`fibcalc`) et [`../GPU/`](../GPU/README.md) (`fibtitan`, `fibtitan-cuda`, `fibtitan-cpu`) sur une VM Google Colab éphémère (`--provider colab`, défaut) ou sur une VM GPU NVMe distante via OpenSSH (`--provider ssh`, `0` dépendance Go tierce), sans aucun import Go croisé ni couplage dans `CPU/` ou `GPU/`.
 
-> **Politique `0 CU / 0 USD` par défaut** : toute allocation de VM Colab exige `--yes-spend-cu` (`--max-cu` défaut `10.0`, `--timeout <= 50m`) ; toute connexion SSH payante (`--provider ssh`) exige `--yes-spend-usd`, `--hourly-rate-usd > 0`, `--max-usd` (défaut `5.00`, borné `(0, 100.0]`), `--timeout <= 12h` par calcul/palier et `--campaign-timeout <= 24h`. Purge distante `/dev/shm` + `<work_dir>/<run_id>` garantie (`D-08`). **`100 %` des tests automatisés et jobs CI consomment `0 CU / 0 USD`.**
+> **Politique `0 CU / 0 USD` par défaut** : toute allocation de VM Colab exige `--yes-spend-cu` (`--max-cu` défaut `10.0`, `--timeout <= 50m`) ; toute connexion SSH payante (`--provider ssh`) exige `--yes-spend-usd`, `--hourly-rate-usd > 0`, `--max-usd` (défaut `5.00`, borné `(0, 100.0]`), `--timeout <= 12h` par calcul/palier et `--campaign-timeout <= 24h`. Purge distante `/dev/shm` + `<work_dir>/<run_id>` garantie (`D-08`). **`100 %` des tests automatisés et portes locales consomment `0 CU / 0 USD`.**
 
 ## Prérequis (`0 CU`)
 

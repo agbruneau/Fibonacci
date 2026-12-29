@@ -50,7 +50,9 @@ vulncheck:
 	@GOTOOLCHAIN=local $(GO) run $(GOVULNCHECK) ./...
 
 clean:
-	@rm -rf $(BUILD_DIR) internal/webui/dist coverage.out coverage.html
+	@rm -rf $(BUILD_DIR) internal/webui/dist coverage.out coverage.html \
+		web/coverage web/test-results web/playwright-report web/.vite \
+		internal/adapters/embedded/__pycache__
 	@GOTOOLCHAIN=local $(GO) clean
 
 help:

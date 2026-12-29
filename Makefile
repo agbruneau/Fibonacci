@@ -87,6 +87,8 @@ clean:
 	@$(MAKE) -C Cockpit clean
 	@if [ -f GPU/engines/cpu/Makefile ]; then $(MAKE) -C GPU/engines/cpu clean; fi
 	@if [ -f GPU/engines/cuda/Makefile ]; then $(MAKE) -C GPU/engines/cuda clean; fi
-	@rm -rf build dist coverage.out coverage.html
+	@rm -rf build dist coverage.out coverage.html \
+		formal/tla/states formal/tla/*_TTrace_* \
+		scripts/wasm-verifier-e2e/test-results scripts/wasm-verifier-e2e/playwright-report
 
 .DEFAULT_GOAL := help

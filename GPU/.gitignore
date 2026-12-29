@@ -23,6 +23,7 @@ campaign_profile_*/
 !contracts/fib_*.fibc
 *.lucc
 !contracts/lucas_*.lucc
+*.pair
 *.fibs
 *.fibm
 *.zst

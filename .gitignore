@@ -38,15 +38,24 @@ coverage_*
 *.test
 *.exe
 *.log
+rapid-*.fail
 
-# Web/E2E test outputs and Python bytecode
+# Web/E2E dependencies, caches, test outputs, and Python bytecode
+node_modules/
+*.tsbuildinfo
 test-results/
 playwright-report/
 __pycache__/
 *.pyc
 
+# TLA+ TLC model-checker state and trace outputs
+formal/tla/states/
+formal/tla/*_TTrace_*.tla
+formal/tla/*_TTrace_*.bin
+
 # Local calculation, verification, and campaign outputs (keep GPU/contracts/ golden vectors)
 /*.fibc
 /*.lucc
+*.pair
 *.cert.json
 campaign_profile_*/

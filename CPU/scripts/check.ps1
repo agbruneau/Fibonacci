@@ -37,8 +37,7 @@
 #      - linters.settings.gosec.excludes (G104 only, duplicate of errcheck;
 #        G115 is active globally);
 #   2. in-source annotations audited by TestRepoInvariants/NoUnjustifiedNolint:
-#      0 production //nolint directives (1 test-only //nolint in
-#      fibonacci/fibonacci_property_test.go) plus targeted #nosec G115 / G304
+#      0 //nolint directives (prod + tests) plus targeted #nosec G115 / G304
 #      annotations with documented bounds/rationale.
 # Anything golangci-lint still reports outside those two sets is a real finding.
 #
@@ -132,7 +131,7 @@ Set-Location $RepoRoot
 $CoverageFloor = 90.0
 $CoverageFile = Join-Path ([System.IO.Path]::GetTempPath()) ("fibcpu-coverage-" + [System.Guid]::NewGuid().ToString("N") + ".out")
 
-# Pinned tool versions -- same file check.sh, the Makefile and the CI read.
+# Pinned tool versions -- same file check.sh and the Makefile read.
 $ToolsEnv = @{}
 foreach ($line in Get-Content (Join-Path $PSScriptRoot 'tools.env')) {
     if ($line -match '^\s*([A-Z_][A-Z0-9_]*)=(.+?)\s*$') {

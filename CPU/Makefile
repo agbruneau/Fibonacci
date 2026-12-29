@@ -186,8 +186,8 @@ install:
 ## clean: Remove build artifacts
 clean:
 	@echo "Cleaning..."
-	@rm -rf $(BUILD_DIR)
-	@rm -f coverage.out coverage.html
+	@rm -rf $(BUILD_DIR) coverage_*
+	@rm -f coverage.out coverage.html *.prof rapid-*.fail
 	@$(GO) clean
 	@echo "Clean complete"
 

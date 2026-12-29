@@ -35,8 +35,7 @@
 #      - linters.settings.gosec.excludes (G104 only, duplicate of errcheck;
 #        G115 is active globally);
 #   2. in-source annotations audited by TestRepoInvariants/NoUnjustifiedNolint:
-#      0 production //nolint directives (1 test-only //nolint in
-#      fibonacci/fibonacci_property_test.go) plus targeted #nosec G115 / G304
+#      0 //nolint directives (prod + tests) plus targeted #nosec G115 / G304
 #      annotations with documented bounds/rationale.
 # Anything golangci-lint still reports outside those two sets is a real finding.
 
@@ -115,8 +114,7 @@ if [ "${1:-}" = "--print-go" ]; then
     exit 0
 fi
 
-# Pinned tool versions (single source of truth, shared with check.ps1, the
-# Makefile and the CI workflow).
+# Pinned tool versions (single source of truth, shared with check.ps1 and the Makefile).
 # shellcheck source=tools.env
 . "${SCRIPT_DIR}/tools.env"
 

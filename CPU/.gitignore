@@ -31,6 +31,7 @@ dist/
 *.coverprofile
 profile.cov
 test_results.txt
+rapid-*.fail
 
 # Go profile-guided optimization files
 *.pgo
@@ -70,6 +71,7 @@ Thumbs.db
 # Binary calculation outputs (FIBC / LUCC frames) and TitanCert attestations
 *.fibc
 *.lucc
+*.pair
 *.cert.json
 
 # Cryptographic keys and local calibration profiles
