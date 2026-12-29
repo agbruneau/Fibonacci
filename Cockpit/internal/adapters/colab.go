@@ -393,6 +393,8 @@ type preparedColabRun struct {
 	sessionName string
 	certID      string
 	certArg     string
+	errCode     string
+	errMsg      string
 }
 
 func (r *Runner) prepareColabRun(
@@ -401,27 +403,27 @@ func (r *Runner) prepareColabRun(
 	spec *domain.TargetSpecDTO,
 	isSSH bool,
 	cb ExecutionCallbacks,
-) (preparedColabRun, string, string) {
+) preparedColabRun {
 	if consentErr := validateRemoteSpendConsent(*spec, isSSH); consentErr != "" {
-		return preparedColabRun{}, domain.ErrCodeUsage, consentErr
+		return preparedColabRun{errCode: domain.ErrCodeUsage, errMsg: consentErr}
 	}
 	n, nErr := parseRemoteTargetIndex(req, *spec)
 	if nErr != nil {
-		return preparedColabRun{}, domain.ErrCodeUsage, nErr.Error()
+		return preparedColabRun{errCode: domain.ErrCodeUsage, errMsg: nErr.Error()}
 	}
 	bin, useWSL, err := r.fibColabBin()
 	if err != nil {
-		return preparedColabRun{}, domain.ErrCodeBinaryMissing, err.Error()
+		return preparedColabRun{errCode: domain.ErrCodeBinaryMissing, errMsg: err.Error()}
 	}
 	sessionName := prepareRemoteSessionName(*spec, isSSH, cb)
 	certID, certArg, certErr := r.prepareColabCertPath(jobID, spec.TargetID, useWSL)
 	if certErr != nil {
-		return preparedColabRun{}, domain.ErrCodeUsage, certErr.Error()
+		return preparedColabRun{errCode: domain.ErrCodeUsage, errMsg: certErr.Error()}
 	}
 	if spec.LeaseFile != "" {
 		resolvedLease, lErr := r.resolveLeaseFilePath(spec.LeaseFile, useWSL)
 		if lErr != nil {
-			return preparedColabRun{}, domain.ErrCodeUsage, lErr.Error()
+			return preparedColabRun{errCode: domain.ErrCodeUsage, errMsg: lErr.Error()}
 		}
 		spec.LeaseFile = resolvedLease
 	}
@@ -432,7 +434,7 @@ func (r *Runner) prepareColabRun(
 		sessionName: sessionName,
 		certID:      certID,
 		certArg:     certArg,
-	}, "", ""
+	}
 }
 
 func (r *Runner) executeColab(
@@ -458,10 +460,10 @@ func (r *Runner) executeColab(
 		Logs:         []string{},
 	}
 
-	prep, errCode, errMsg := r.prepareColabRun(jobID, req, &spec, isSSH, cb)
-	if errCode != "" {
-		res.ErrorCode = errCode
-		res.ErrorMessage = errMsg
+	prep := r.prepareColabRun(jobID, req, &spec, isSSH, cb)
+	if prep.errCode != "" {
+		res.ErrorCode = prep.errCode
+		res.ErrorMessage = prep.errMsg
 		res.ElapsedMS = elapsedMS(start)
 		return res
 	}
