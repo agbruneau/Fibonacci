@@ -25,7 +25,7 @@ var defaultStrassenThresholdBits atomic.Int32
 // knob: see defaultStrassenThresholdBits — the production threshold comes from
 // normalized Options, which this init value never overrides.
 func init() {
-	defaultStrassenThresholdBits.Store(256)
+	defaultStrassenThresholdBits.Store(DefaultStrassenThreshold)
 }
 
 // SetDefaultStrassenThreshold sets the test-only fallback Strassen threshold in

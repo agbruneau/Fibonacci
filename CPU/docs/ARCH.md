@@ -199,7 +199,7 @@ layer are in the later sections of this document.
 ```mermaid
 flowchart TD
   A["cmd/fibcalc/main.go — run()"] --> B["app.New — ParseConfig: flags, then FIBCALC_*"]
-  B --> C{"Calibration profile v5<br/>loaded and valid?"}
+  B --> C{"Calibration profile v6<br/>loaded and valid?"}
   C -->|yes| D["applyProfileThresholds<br/>fills the thresholds left unset"]
   C -->|no| E["ApplyAdaptiveThresholds<br/>calibrated heuristics: 16384/32768, 220K/110K, 1024/2048"]
   D --> F["Application.Run — dispatch<br/>completion · calibrate · tui · calculate"]
@@ -223,7 +223,7 @@ flowchart TD
    (`app.HasVersionFlag`). Otherwise `app.New` builds the application; it only fails while parsing or
    validating the configuration, so its error maps to code 4 (`ExitErrorConfig`) — except `--help`, which is 0.
 2. **`internal/app/app.go` — `New`.** `config.ParseConfig` reads the flags, then the `FIBCALC_*` variables
-   for those absent from the command line. The three thresholds are resolved right after: a valid v5 calibration
+   for those absent from the command line. The three thresholds are resolved right after: a valid v6 calibration
    profile fills the ones you did not set; failing that,
    `config.ApplyAdaptiveThresholds` applies the calibrated heuristics (`Parallelism`: `16,384`/`32,768`,
    `FFT`: `220,000` 64-bit / `110,000` 32-bit, `Strassen`: `1,024`/`2,048`, `PERF-05`/`PERF-14`).
@@ -323,7 +323,7 @@ internal/
 │   ├── arith_arm64.go, .s       # native baseline ARMv8 9-kernel parity (arm64 && !purego, ADR-0018)
 │   ├── arith_purego.go          # pure-Go math/bits fallback ((!amd64 && !arm64) || purego, EVAL-21)
 │   └── arith.go                 # Word alias + AddVV/SubVV/AddMulVVW test-oracle wrappers
-├── calibration/                 # Threshold benchmarking (warm-up + 3-trial median) + v5 profile
+├── calibration/                 # Threshold benchmarking (warm-up + 3-trial ABBA median) + v6 profile
 ├── cli/                         # CLI output/presenter/spinner, O(1) --details, 256 KiB bufio, TitanCert v1.1/v1.2, stderr progress
 │   └── completion/              # Shell completion generators (bash/zsh/fish/powershell)
 ├── clock/                       # High-resolution interval timing (GetSystemTimePreciseAsFileTime on Windows, 0 unsafe)
@@ -360,19 +360,19 @@ internal/
 - **Key types/functions:** `Application`, `New`, `Run`, `runCalculate`, `runList`, `runTUI`, `runCalibration`, `runAutoCalibrationIfEnabled`.
 - **DI support:** `AppOption` functional options, `WithFactory()` for injecting a custom `CalculatorRegistry` — consumer-defined (`orchestration.CalculatorSource` plus `GetAll`) ; `fibonacci.DefaultFactory` satisfies it.
 - **Logging:** `--log-level` (or `FIBCALC_LOG_LEVEL`) builds one `*slog.Logger` on stderr (`internal/app/logging.go`, JSON without timestamps under `--machine`) and injects it through `fibonacci.Options.Logger` and `bigfft.SetTransformCacheLogger`. `off`, the default, injects nothing ; the domain falls back to `slog.DiscardHandler`.
-- **Lifecycle flow:** `New()` → parse config → load v5 calibration profile (or apply adaptive thresholds) → `Run()` → mode dispatch.
+- **Lifecycle flow:** `New()` → parse config → load v6 calibration profile (or apply adaptive thresholds) → `Run()` → mode dispatch.
 
 ## `internal/config`
 - **Responsibility:** parse CLI flags, validate configuration, apply `FIBCALC_` env overrides, apply calibrated adaptive thresholds (`PERF-05`, `PERF-14`).
 - **Key types:** `AppConfig` (42 fields: 36 runtime/config/crypto parameters + 6 `*Explicit` markers — `internal/config/config.go`), `HardwareHeuristic` / `SIMDKind` (CPU class for calibration profile invalidation keys).
 - **Key functions:** `ParseConfig`, `ApplyAdaptiveThresholds`, `DetectHardwareHeuristic`, `EstimateOptimalParallelThreshold` (`0`/`16384`/`32768`), `EstimateOptimalFFTThreshold` (`220,000` 64-bit / `110,000` 32-bit), `EstimateOptimalStrassenThreshold` (`1024`/`2048`).
-- **Precedence chain:** CLI flags > env vars (`applyEnvOverrides`) > valid v5 cached calibration profile > calibrated hardware heuristics > static defaults.
+- **Precedence chain:** CLI flags > env vars (`applyEnvOverrides`) > valid v6 cached calibration profile > calibrated hardware heuristics > static defaults.
 
 ## `internal/calibration`
-- **Responsibility:** full/quick calibration (untimed warm-up + 3-trial interleaved median + `Confidence = 0.33` for partial sweeps, `PERF-14`), adaptive threshold candidate generation, micro-benchmarks, v5 profile file persistence (`CurrentProfileVersion = 5`, `ADR-0015 D6`).
+- **Responsibility:** full/quick calibration (untimed warm-up + 3-trial ABBA interleaved median + honest multi-dimension `Confidence`), adaptive threshold candidate generation, micro-benchmarks, v6 profile file persistence (`CurrentProfileVersion = 6`).
 - **Key types:** `CalibrationProfile`, `CalibrationOptions`, `MicroBenchmark`, `ThresholdResults` (per-pass rows use `calibrationResult`), and the `Reporter` port (`Notice`, `Warning`, `Error`, `Summary` ; `NopReporter` by default).
 - **Key functions:** `RunCalibration`, `AutoCalibrate`, `AutoCalibrateWithProfile`, `LoadCachedCalibration`, `LoadOrCreateProfile`, `SaveProfile`, `(*MicroBenchmark).RunQuick`, `GenerateParallelThresholds` (widened to `65536`), `GenerateFFTThresholds` (bracketing `220,000`), `GenerateQuickStrassenThresholds` (`768..4096`).
-- **Three-tier calibration:** (1) cached v5 profile → (2) quick micro-benchmarks (`FastStrategy`, 400 ms cap) → (3) full benchmark with adaptive threshold search (`CompleteStrategy`). Tier detail: [CALIBRATION.md](CALIBRATION.md#auto-calibration).
+- **Three-tier calibration:** (1) cached v6 profile → (2) quick micro-benchmarks (`FastStrategy`, 400 ms cap) → (3) full benchmark with adaptive threshold search (`CompleteStrategy`). Tier detail: [CALIBRATION.md](CALIBRATION.md#auto-calibration).
 
 ## `internal/orchestration`
 - **Responsibility:** execute calculators concurrently, collect durations/errors/results, compare consistency, present summary, and stream lists/ranges (`list.go`).
@@ -847,7 +847,7 @@ CLI flag / FIBCALC_* value                               ← HIGHEST
    │  ParseConfig sets ThresholdExplicit / FFTThresholdExplicit /
    │  StrassenThresholdExplicit (markExplicitThresholds)
    ↓ marker false
-Valid v5 cached calibration profile (~/.fibcalc_calibration.json, CurrentProfileVersion = 5)
+Valid v6 cached calibration profile (~/.fibcalc_calibration.json, CurrentProfileVersion = 6)
    │  applyProfileThresholds fills ONLY the non-explicit fields.
    ↓ no valid profile → config.ApplyAdaptiveThresholds()
 Calibrated heuristics (Parallel 0/16384/32768, FFT 220000/110000, Strassen 1024/2048)
@@ -881,7 +881,7 @@ internal/orchestration (defines interfaces)
 Three-tier calibration approach:
 
 1. CACHED PROFILE (one file read, no benchmark)
-   LoadOrCreateProfile(path) → check IsValid() (ProfileVersion == 5, ADR-0015 D6) → apply thresholds
+   LoadOrCreateProfile(path) → check IsValid() (ProfileVersion == 6) → apply thresholds
 
 2. QUICK MICRO-BENCHMARKS (MicroBenchTimeout = 400 ms)
    NewMicroBenchmark().RunQuick(ctx) → escalates to tier 3 when confidence < 0.5
@@ -891,7 +891,7 @@ Three-tier calibration approach:
    ├─ Untimed warm-up pass + 3 interleaved forward/reverse trials collapsed via medianDuration
    ├─ Progress channel nil (no concurrent terminal UI redraw inside timed window)
    ├─ FFT / Strassen filled from calibrated heuristics (220K / 1024-2048); Confidence = 0.33
-   └─ SaveProfile(path) → persists v5 profile
+   └─ SaveProfile(path) → persists v6 profile
 ```
 
 `CompleteStrategy.Calibrate` (`--auto-calibrate` escalation) sweeps `GenerateQuickParallelThresholds()`, `GenerateFFTThresholds()` (12 candidates bracketing `220,000` bits), and `GenerateQuickStrassenThresholds()` (`768..4096`).
@@ -913,7 +913,7 @@ Three-tier calibration approach:
 | `-threshold` | Parallelism threshold (bits), `0` = auto (`16384`/`32768`), `-1` = disabled |
 | `-fft-threshold` | FFT threshold (bits), `0` = auto (`220000` 64b / `110000` 32b), `-1` = disabled |
 | `-strassen-threshold` | Strassen threshold (bits), `0` = auto (`1024`/`2048`). **No `-1`** |
-| `-calibrate` / `-auto-calibrate` | Full calibration / startup calibration (v5 profile) |
+| `-calibrate` / `-auto-calibrate` | Full calibration / startup calibration (v6 profile) |
 | `-calibration-profile` | Profile path override |
 | `-tui` | Launch TUI mode (non-STW `runtime/metrics` telemetry) |
 | `-format` | Output format: `none`, `bin` (`"FIBC"` v1 / `"LUCC"` v1 binary), or `sci` ($O(1)$ scientific) |
@@ -948,8 +948,8 @@ Supported keys include:
 Also honors standard `NO_COLOR` behavior.
 
 ### Calibration profiles
-- File-backed JSON profile (`~/.fibcalc_calibration.json` by default), **format v5** (`CurrentProfileVersion = 5`, `ADR-0015 D6`).
-- Validity checks: `ProfileVersion == 5`, `NumCPU`, `GOARCH`, `WordSize`, and `CPUHeuristicKey`.
+- File-backed JSON profile (`~/.fibcalc_calibration.json` by default), **format v6** (`CurrentProfileVersion = 6`).
+- Validity checks: `ProfileVersion == 6`, `NumCPU`, `GOARCH`, `WordSize`, and `CPUHeuristicKey`.
 
 ### Performance-Tuning Constants
 
@@ -1131,7 +1131,7 @@ From `go.mod`, direct dependencies are:
 
 ### ADR-009: Hardware heuristic for the default thresholds
 - **Context:** Thresholds left at 0 (auto) should reflect empirical crossover behavior without needing a benchmark on every run.
-- **Decision:** `internal/config/thresholds.go` sets calibrated heuristics (`Parallel`: `0`/`16384`/`32768`; `FFT`: `220,000` 64-bit / `110,000` 32-bit; `Strassen`: `1,024`/`2,048`, `PERF-05` & `PERF-14`). Calibration profiles use `CurrentProfileVersion = 5` (`ADR-0015 D6`) and carry `cpu_heuristic_key` to invalidate stale caches.
+- **Decision:** `internal/config/thresholds.go` sets calibrated heuristics (`Parallel`: `0`/`16384`/`32768`; `FFT`: `220,000` 64-bit / `110,000` 32-bit; `Strassen`: `1,024`/`2,048`, `PERF-05` & `PERF-14`). Calibration profiles use `CurrentProfileVersion = 6` and carry `cpu_heuristic_key` to invalidate stale caches.
 
 ### ADR-010: Arithmetic backends other than GMP (research decision)
 - **Context:** external libraries (FLINT and others) could be evaluated for research comparison; build load, licences and heterogeneous CI.

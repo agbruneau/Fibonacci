@@ -497,11 +497,11 @@ func AutoCalibrateWithProfile(parentCtx context.Context, cfg config.AppConfig, r
 // tool's own guess at what the user did not specify; it does not outrank what
 // the user did specify.
 //
-// It applies to the two paths that REPLAY a stored profile
-// (LoadCachedCalibration and applyCachedProfile). It deliberately does not
-// apply to a fresh --calibrate / --auto-calibrate sweep, where the user asked
-// for a measurement, the measured value is announced on screen, and it is that
-// measured value — not the pin — that gets persisted.
+// It applies both when replaying a stored profile (LoadCachedCalibration and
+// applyCachedProfile) and after a fresh sweep (finalizeStrategyResult), after
+// the raw measured profile has been persisted to disk — so explicit CLI/env
+// overrides always win at runtime on Run 1 as well as Run 2 without polluting
+// the saved profile.
 func applyProfileThresholds(cfg config.AppConfig, profile *CalibrationProfile) config.AppConfig {
 	updated := cfg
 	if !cfg.ThresholdExplicit {
@@ -565,17 +565,15 @@ func runStrategy(parentCtx context.Context, strategy CalibrationStrategy, stratO
 	return finalizeStrategyResult(stratOpts.BaseConfig, profile, profilePath, stratOpts.Reporter, announce), true
 }
 
-// finalizeStrategyResult merges a strategy's *CalibrationProfile back
-// into the running config, persists it for future startups, and
-// optionally prints the human-facing summary. Persistence failures are
-// non-fatal (saveCalibrationProfile already logs a warning).
+// finalizeStrategyResult persists the raw measured *CalibrationProfile to
+// profilePath, applies its thresholds onto cfg while honoring any explicit
+// CLI/env overrides, and optionally prints the human-facing summary.
+// Persistence failures are non-fatal (logged as a warning).
 func finalizeStrategyResult(cfg config.AppConfig, profile *CalibrationProfile, profilePath string, rep Reporter, announce bool) config.AppConfig {
-	updated := cfg
-	updated.Threshold = profile.OptimalParallelThreshold
-	updated.FFTThreshold = profile.OptimalFFTThreshold
-	updated.StrassenThreshold = profile.OptimalStrassenThreshold
-
-	saveCalibrationProfile(updated, profilePath, rep, profile.Confidence, profile.CalibrationTime)
+	if err := profile.SaveProfile(profilePath); err != nil {
+		rep.Warning("could not save calibration profile: %v", err)
+	}
+	updated := applyProfileThresholds(cfg, profile)
 	if announce {
 		printCalibrationOutput(updated, rep)
 	}
@@ -628,25 +626,4 @@ func applyCalibrationResults(cfg config.AppConfig, bestPar int, bestParDur time.
 		updated.StrassenThreshold = bestStrassen
 	}
 	return updated, true
-}
-
-// saveCalibrationProfile saves the calibration results to a profile.
-//
-// Parameters:
-//   - cfg: The updated configuration with calibration results.
-//   - profilePath: The path to save the profile.
-//   - rep: The Reporter for warning messages.
-//   - confidence: The confidence score of the calibration.
-func saveCalibrationProfile(cfg config.AppConfig, profilePath string, rep Reporter, confidence float64, calibrationTime string) {
-	profile := NewProfile()
-	profile.OptimalParallelThreshold = cfg.Threshold
-	profile.OptimalFFTThreshold = cfg.FFTThreshold
-	profile.OptimalStrassenThreshold = cfg.StrassenThreshold
-	profile.CalibrationN = CalibrationN
-	profile.CalibrationTime = calibrationTime
-	profile.Confidence = confidence
-
-	if err := profile.SaveProfile(profilePath); err != nil {
-		rep.Warning("could not save calibration profile: %v", err)
-	}
 }

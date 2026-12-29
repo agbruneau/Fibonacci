@@ -7,6 +7,7 @@ package calibration
 import (
 	"context"
 	"errors"
+	"math"
 	"time"
 
 	"github.com/agbruneau/Fib/CPU/internal/clock"
@@ -78,14 +79,14 @@ func (s CompleteStrategy) Calibrate(ctx context.Context, opts StrategyOptions) (
 		})
 	}
 
-	bestPar, bestParDur := runner.findBest(fastCalc, GenerateQuickParallelThresholds(), base.Threshold,
+	bestPar, bestParDur, parRounds := runner.findBest(fastCalc, GenerateQuickParallelThresholds(), base.Threshold,
 		func(t int) fibonacci.Options { return fibonacci.Options{ParallelThreshold: t} })
-	bestFFT, bestFFTDur := runner.findBest(fastCalc, GenerateFFTThresholds(), base.FFTThreshold,
+	bestFFT, bestFFTDur, fftRounds := runner.findBest(fastCalc, GenerateFFTThresholds(), base.FFTThreshold,
 		func(t int) fibonacci.Options { return fibonacci.Options{ParallelThreshold: bestPar, FFTThreshold: t} })
 
-	bestStrassen, bestStrassenDur := base.StrassenThreshold, noTiming
+	bestStrassen, bestStrassenDur, strassenRounds := base.StrassenThreshold, noTiming, 0
 	if matCalc := opts.CalculatorRegistry["matrix"]; matCalc != nil {
-		bestStrassen, bestStrassenDur = runner.findBest(matCalc, GenerateQuickStrassenThresholds(), base.StrassenThreshold,
+		bestStrassen, bestStrassenDur, strassenRounds = runner.findBest(matCalc, GenerateQuickStrassenThresholds(), base.StrassenThreshold,
 			func(t int) fibonacci.Options {
 				return fibonacci.Options{
 					ParallelThreshold: bestPar,
@@ -103,13 +104,30 @@ func (s CompleteStrategy) Calibrate(ctx context.Context, opts StrategyOptions) (
 		return nil, 0, ErrNoUsefulResults
 	}
 
+	trials := runner.trials
+	measuredDims := 0
+	minRounds := trials
+	if bestParDur != noTiming {
+		measuredDims++
+		minRounds = min(minRounds, parRounds)
+	}
+	if bestFFTDur != noTiming {
+		measuredDims++
+		minRounds = min(minRounds, fftRounds)
+	}
+	if bestStrassenDur != noTiming {
+		measuredDims++
+		minRounds = min(minRounds, strassenRounds)
+	}
+	conf := math.Round(((float64(measuredDims)/3.0)*(float64(minRounds)/float64(trials)))*100) / 100
+
 	profile := NewProfile()
 	profile.OptimalParallelThreshold = updated.Threshold
 	profile.OptimalFFTThreshold = updated.FFTThreshold
 	profile.OptimalStrassenThreshold = updated.StrassenThreshold
 	profile.CalibrationN = CalibrationN
 	profile.CalibrationTime = clock.Since(start).Round(time.Millisecond).String()
-	profile.Confidence = 1.0
+	profile.Confidence = conf
 
-	return profile, 1.0, nil
+	return profile, Confidence(conf), nil
 }

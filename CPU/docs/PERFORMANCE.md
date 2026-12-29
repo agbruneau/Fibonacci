@@ -284,13 +284,13 @@ To compare performance across Git revisions on the **same machine**, use a fixed
 
 ## Hardware heuristic defaults
 
-When CLI thresholds are left at **0** (auto) and no valid v5 calibration profile is loaded, FibCalc applies `internal/config.ApplyAdaptiveThresholds`, which calls `EstimateOptimalParallelThreshold`, `EstimateOptimalFFTThreshold`, and `EstimateOptimalStrassenThreshold` (realigned to empirical crossovers in `PERF-05` and `PERF-14`):
+When CLI thresholds are left at **0** (auto) and no valid v6 calibration profile is loaded, FibCalc applies `internal/config.ApplyAdaptiveThresholds`, which calls `EstimateOptimalParallelThreshold`, `EstimateOptimalFFTThreshold`, and `EstimateOptimalStrassenThreshold` (realigned to empirical crossovers in `PERF-05` and `PERF-14`):
 
 - **Parallel (`parallelThresholdFromCPUCount`)**: `0` (single-core sequential), **`16,384` bits** (`2–16` CPUs), **`32,768` bits** (`> 16` CPUs). SIMD no longer subtracts from the parallel threshold (`ANOM-07`).
 - **FFT (`estimateFFTThresholdForHeuristic`)**: **`220,000` bits** on 64-bit targets (`DefaultFFTThreshold`, calibrated by `docs/audits/bench-fft-threshold-2026-12.txt` in Git history — see [`docs/audits/INDEX.md`](audits/INDEX.md)), **`110,000` bits** on 32-bit targets.
 - **Strassen (`estimateStrassenThresholdForHeuristic`)**: **`1,024` bits** (`>= 4` CPUs), **`2,048` bits** (`< 4` CPUs).
 
-Cached calibration profiles store `cpu_heuristic_key` and use **profile format v5** (`CurrentProfileVersion = 5`, `ADR-0015 D6`) so stale or biased pre-`v5.1.0` JSON profiles are automatically invalidated — see [CALIBRATION.md](CALIBRATION.md).
+Cached calibration profiles store `cpu_heuristic_key` and use **profile format v6** (`CurrentProfileVersion = 6`) so stale or biased pre-v6 JSON profiles are automatically invalidated — see [CALIBRATION.md](CALIBRATION.md).
 
 ## Implemented Optimizations
 
@@ -460,7 +460,7 @@ fibcalc -list 0..10000 -format sci -precision 7 -q
 The calibration system (`internal/calibration`) tests different thresholds and determines optimal values for your hardware:
 
 ```bash
-# Full threshold sweep (warm-up + 3 interleaved trials, saves v5 ~/.fibcalc_calibration.json)
+# Full threshold sweep (warm-up + 3 interleaved trials, saves v6 ~/.fibcalc_calibration.json)
 fibcalc --calibrate
 
 # Quick startup calibration with cached-profile fallback

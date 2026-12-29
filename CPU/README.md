@@ -114,7 +114,7 @@ du routage. Bibliographie : [`docs/REFERENCES.md`](docs/REFERENCES.md).
 > **1 étape FFT** à `347 121` bits, contre 0 avec l'ancien défaut `500 000`, d'où `−40,81 %` sur
 > `FastDoubling/1M`). Sur `matrix`, le même seuil déclenche la FFT dès **`n = 841 183`** ; `fft` ne lit
 > aucun seuil. Pour mesurer un seuil propre à votre hôte, utilisez `-auto-calibrate` ou `-calibrate`
-> (format de profil **v5** depuis `v5.1.0`). Mécanisme complet :
+> (format de profil **v6**). Mécanisme complet :
 > [`docs/algorithms/FFT.md` § FFT Routing](docs/algorithms/FFT.md#fft-routing).
 
 ### Ingénierie de performance
@@ -126,7 +126,7 @@ du routage. Bibliographie : [`docs/REFERENCES.md`](docs/REFERENCES.md).
 - **Parallélisme hybride P/E-cores ([ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md) D3)** : `maxParallelFFTDepth = max(3, ceil(log2(GOMAXPROCS)))` (`5` sur 24 threads), work-stealing atomique lock-free `parallelSteal`, `prepareTransformInput`/`IntTo` parallèles, fenêtre outer-parallel `(1M, 4M]` bits, `//go:noescape`.
 - **Cache LRU de transformées FFT ([ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md) D5)** : clé `hash/maphash` à séparation de domaine incluant `p.M` et les longueurs de tranches (`0 alloc/op`, `REV-14`), plafonné à `512 MiB` (`FFTCacheMaxBytesCap`), copie hors verrou et partage local `localFFTCache` sur `matrix`.
 - **Formatage binaire `FIBC` v1 optimisé et notation scientifique $O(1)$ ([ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md) D4 / [ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md) D5)** : zéro conversion base 10 sur les résultats Fibonacci ; `-format bin` émet le format binaire canonique `FIBC` v1 (`internal/fibc`, tampons poolés `4 KiB` pour petits entiers et `256 KiB` pour grands flux, déroulés `4×` via `binary.LittleEndian.PutUint64`, `0 unsafe`), `-format sci` / `-d` calcule la notation scientifique exacte en $O(1)$ (`1..34` chiffres significatifs, arrondi half-to-even, zéro `float64`), et `-o` écrit atomiquement.
-- **Auto-calibration** (`-calibrate` / `-auto-calibrate`) stabilisée par chauffe + médiane sur 3 essais entrelacés (contournant `TransformCache` via `bigfft.MulUncached` pour mesurer la FFT à froid), profil **v5** aligné `GOMAXPROCS(0)` ([`docs/CALIBRATION.md`](docs/CALIBRATION.md)).
+- **Auto-calibration** (`-calibrate` / `-auto-calibrate`) stabilisée par chauffe + médiane sur 3 essais entrelacés (contournant `TransformCache` via `bigfft.MulUncached` pour mesurer la FFT à froid), profil **v6** aligné `GOMAXPROCS(0)` ([`docs/CALIBRATION.md`](docs/CALIBRATION.md)).
 - **PGO** : `make build-pgo` (profil `cmd/fibcalc/default.pgo` régénéré le `2026-12-23` pour `github.com/agbruneau/Fib/CPU`, `72 226` octets).
 - **Mode listes et plages (`-list`, `-range`)** : calcul en streaming de `0..N`, `A..B` (1 seul Fast Doubling initial + additions binaires en place sur 2 tampons roulants, $O(B)$ RAM, 0 alloc/terme) ou d'indices arbitraires `n1,n2,...` en formats `none`, `bin` (`FIBC` v1) ou `sci`.
 
@@ -309,7 +309,7 @@ fibcalc [flags]
 | `-log-level` | | `off` | Diagnostics sur stderr : `off`, `error`, `warn`, `info`, `debug` |
 | `-threshold` / `-fft-threshold` | | `0` (auto) | Seuils en bits (0 = heuristiques calibrées `16384/32768` et `220000` [64b] / `110000` [32b] ; `-1` = désactive) |
 | `-strassen-threshold` | | `0` (auto) | Seuil en bits (0 = heuristique `1024` [≥4 CPU] / `2048` [<4 CPU] ; `-1` invalide, voir ci-dessous) |
-| `-calibrate` / `-auto-calibrate` | | `false` | Calibration des seuils pour cet hôte (chauffe + médiane sur 3 essais entrelacés, profil v5) |
+| `-calibrate` / `-auto-calibrate` | | `false` | Calibration des seuils pour cet hôte (chauffe + médiane sur 3 essais entrelacés, profil v6) |
 | `-calibration-profile` | | | Chemin du profil de calibration |
 | `-profile-max-age` | | `168h` | Âge maximal d'un profil de calibration en cache avant recalibration |
 | `-cpuprofile` / `-memprofile` | | | Profils pprof (CPU pendant le calcul, tas après) écrits dans le fichier donné |

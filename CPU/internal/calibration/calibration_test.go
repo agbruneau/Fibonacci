@@ -511,25 +511,31 @@ func TestCalibrationRunner(t *testing.T) {
 	calc := &MockCalculator{name: "fast"}
 
 	// Test findBestParallelThreshold
-	bestPar, parDur := runner.findBest(calc, GenerateQuickParallelThresholds(), 4096, func(t int) fibonacci.Options { return fibonacci.Options{ParallelThreshold: t} })
+	bestPar, parDur, parRounds := runner.findBest(calc, GenerateQuickParallelThresholds(), 4096, func(t int) fibonacci.Options { return fibonacci.Options{ParallelThreshold: t} })
 	if bestPar == 0 {
 		t.Error("findBestParallelThreshold should return a non-zero threshold")
 	}
 	if parDur == 0 {
 		t.Error("findBestParallelThreshold should return a non-zero duration")
 	}
+	if parRounds != calibrationPassTrials {
+		t.Errorf("findBestParallelThreshold rounds = %d, want %d", parRounds, calibrationPassTrials)
+	}
 
 	// Test findBestFFTThreshold
-	bestFFT, fftDur := runner.findBest(calc, GenerateFFTThresholds(), 1000000, func(t int) fibonacci.Options { return fibonacci.Options{ParallelThreshold: bestPar, FFTThreshold: t} })
+	bestFFT, fftDur, fftRounds := runner.findBest(calc, GenerateFFTThresholds(), 1000000, func(t int) fibonacci.Options { return fibonacci.Options{ParallelThreshold: bestPar, FFTThreshold: t} })
 	if bestFFT == 0 {
 		t.Error("findBestFFTThreshold should return a non-zero threshold")
 	}
 	if fftDur == 0 {
 		t.Error("findBestFFTThreshold should return a non-zero duration")
 	}
+	if fftRounds != calibrationPassTrials {
+		t.Errorf("findBestFFTThreshold rounds = %d, want %d", fftRounds, calibrationPassTrials)
+	}
 
 	// Test findBestStrassenThreshold
-	bestStr, strDur := runner.findBest(calc, GenerateQuickStrassenThresholds(), 256, func(t int) fibonacci.Options {
+	bestStr, strDur, strRounds := runner.findBest(calc, GenerateQuickStrassenThresholds(), 256, func(t int) fibonacci.Options {
 		return fibonacci.Options{ParallelThreshold: bestPar, StrassenThreshold: t}
 	})
 	if bestStr == 0 {
@@ -537,6 +543,9 @@ func TestCalibrationRunner(t *testing.T) {
 	}
 	if strDur == 0 {
 		t.Error("findBestStrassenThreshold should return a non-zero duration")
+	}
+	if strRounds != calibrationPassTrials {
+		t.Errorf("findBestStrassenThreshold rounds = %d, want %d", strRounds, calibrationPassTrials)
 	}
 }
 
@@ -984,5 +993,57 @@ func TestMedianDuration(t *testing.T) {
 				t.Errorf("medianDuration mutated caller slice: got %v, want %v", tt.in, snapshot)
 			}
 		})
+	}
+}
+
+func TestFinalizeStrategyResult_PreservesExplicitFlagsWithoutPollutingProfile(t *testing.T) {
+	t.Parallel()
+	profilePath := filepath.Join(t.TempDir(), "profile.json")
+
+	cfg := config.AppConfig{
+		Threshold:                 111,
+		ThresholdExplicit:         true,
+		FFTThreshold:              222222,
+		FFTThresholdExplicit:      true,
+		StrassenThreshold:         333,
+		StrassenThresholdExplicit: false,
+	}
+
+	measured := NewProfile()
+	measured.OptimalParallelThreshold = 8192
+	measured.OptimalFFTThreshold = 500000
+	measured.OptimalStrassenThreshold = 1024
+	measured.Confidence = 0.67
+	measured.CalibrationTime = "120ms"
+
+	updated := finalizeStrategyResult(cfg, measured, profilePath, newTestReporter(io.Discard), false)
+
+	// Run 1 must preserve explicit CLI/env flags while adopting measured implicit thresholds.
+	if updated.Threshold != 111 {
+		t.Errorf("updated.Threshold = %d, want 111 (explicit flag must win on Run 1)", updated.Threshold)
+	}
+	if updated.FFTThreshold != 222222 {
+		t.Errorf("updated.FFTThreshold = %d, want 222222 (explicit flag must win on Run 1)", updated.FFTThreshold)
+	}
+	if updated.StrassenThreshold != 1024 {
+		t.Errorf("updated.StrassenThreshold = %d, want 1024 (implicit threshold uses measured value)", updated.StrassenThreshold)
+	}
+
+	// On-disk profile must contain the raw measured values, not the user's CLI pins.
+	persisted, err := loadProfile(profilePath)
+	if err != nil {
+		t.Fatalf("loadProfile failed: %v", err)
+	}
+	if persisted.OptimalParallelThreshold != 8192 {
+		t.Errorf("persisted.OptimalParallelThreshold = %d, want raw measured 8192", persisted.OptimalParallelThreshold)
+	}
+	if persisted.OptimalFFTThreshold != 500000 {
+		t.Errorf("persisted.OptimalFFTThreshold = %d, want raw measured 500000", persisted.OptimalFFTThreshold)
+	}
+	if persisted.OptimalStrassenThreshold != 1024 {
+		t.Errorf("persisted.OptimalStrassenThreshold = %d, want raw measured 1024", persisted.OptimalStrassenThreshold)
+	}
+	if persisted.Confidence != 0.67 {
+		t.Errorf("persisted.Confidence = %v, want 0.67", persisted.Confidence)
 	}
 }

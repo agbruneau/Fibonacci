@@ -239,7 +239,7 @@ Full calibration runs a real Fibonacci calculation (`N=10,000,000`, defined by `
 3. `runInterleavedTrials()` executes **`calibrationPassTrials = 3` interleaved alternating forward/reverse rounds** across all candidates with progress channel set to `nil` (suppressing concurrent terminal UI redraws inside the timed window).
 4. `summarizePassSamples()` collapses each candidate's samples via **`medianDuration`** and selects the shortest median duration.
 5. FFT and Strassen thresholds are filled from the calibrated hardware heuristics (`EstimateOptimalFFTThreshold()`, `EstimateOptimalStrassenThreshold()`); because only `OptimalParallelThreshold` is empirically swept on this path, `persistCalibrationProfile` records an honest **`partialCalibrationConfidence = 0.33`** (instead of `1.0`).
-6. Results are printed as a formatted table and the v5 profile is saved to `--calibration-profile` (default: `~/.fibcalc_calibration.json`).
+6. Results are printed as a formatted table and the v6 profile is saved to `--calibration-profile` (default: `~/.fibcalc_calibration.json`).
 
 ```
 --- Calibration Summary ---
@@ -286,7 +286,7 @@ thresholds, re-calibrating"` and fall through to the escalation chain.
 
 `IsValid()` checks **five** conditions, all of which must hold (`internal/calibration/profile.go:CalibrationProfile.IsValid`):
 
-1. `ProfileVersion == CurrentProfileVersion` (**5** since `v5.1.0` / `PERF-14` / `ADR-0015 D6`; the bump invalidates v4 profiles produced without warm-up/median stabilization or with inflated `Confidence = 1.0`)
+1. `ProfileVersion == CurrentProfileVersion` (**6**; invalidates v5 and earlier profiles)
 2. `NumCPU == runtime.NumCPU()`
 3. `GOARCH == runtime.GOARCH`
 4. `WordSize` matches the host's (32 or 64)
@@ -462,7 +462,7 @@ type CalibrationProfile struct {
 }
 ```
 
-`NewProfile()` populates the hardware fields from `runtime`, sets `CPUHeuristicKey` from `config.CurrentHardwareHeuristicKey()` (the SIMD-class / arch tag that drives the hardware signature), and sets `ProfileVersion` to `CurrentProfileVersion` (**5** since `v5.1.0` / `PERF-14` / `ADR-0015 D6`, invalidating v4 profiles written without warm-up/median stabilization or with inflated `Confidence = 1.0`).
+`NewProfile()` populates the hardware fields from `runtime`, sets `CPUHeuristicKey` from `config.CurrentHardwareHeuristicKey()` (the SIMD-class / arch tag that drives the hardware signature), and sets `ProfileVersion` to `CurrentProfileVersion` (**6**, invalidating v5 and earlier profiles).
 
 ### Validation
 
@@ -470,15 +470,15 @@ type CalibrationProfile struct {
 
 | Field | Comparison |
 |-------|-----------|
-| `ProfileVersion` | Must equal `CurrentProfileVersion` (**5**) |
+| `ProfileVersion` | Must equal `CurrentProfileVersion` (**6**) |
 | `NumCPU` | Must equal `runtime.NumCPU()` |
 | `GOARCH` | Must equal `runtime.GOARCH` |
 | `WordSize` | Must equal system word size (32 or 64) |
 | `CPUHeuristicKey` | Must equal `config.CurrentHardwareHeuristicKey()` (ex. `amd64-avx2`, `amd64-generic`) |
 
-If any field differs, the profile is invalid and a fresh calibration is triggered. **v2**, **v3**, and **v4** profiles are automatically rejected after the v5 bump.
+If any field differs, the profile is invalid and a fresh calibration is triggered. **v2**, **v3**, **v4**, and **v5** profiles are automatically rejected after the v6 bump.
 
-**Migration:** delete or rename `~/.fibcalc_calibration.json` when upgrading from an earlier binary, or re-run `--calibrate` / `--auto-calibrate` to regenerate a v5 profile.
+**Migration:** delete or rename `~/.fibcalc_calibration.json` when upgrading from an earlier binary, or re-run `--calibrate` / `--auto-calibrate` to regenerate a v6 profile.
 
 `IsStale(maxAge time.Duration)` provides time-based invalidation. A profile older than `maxAge` is considered stale. This can be used to trigger periodic re-calibration.
 
@@ -491,7 +491,7 @@ File: `internal/calibration/profile.go` (save/load methods) and `internal/calibr
 - `LoadOrCreateProfile(path)`: Loads an existing valid profile, or returns `NewProfile(), false`. That fallback profile is **not empty** — `NewProfile()` populates nine fields from the running host (`CPUModel`, `NumCPU`, `GOARCH`, `GOOS`, `GoVersion`, `WordSize`, `CPUHeuristicKey`, `CalibratedAt`, `ProfileVersion` — `internal/calibration/profile.go:NewProfile`). Only the three `Optimal*Threshold` values and `Confidence` are left at zero.
 - `GetDefaultProfilePath()`: Returns `~/.fibcalc_calibration.json` (falls back to the current directory if `$HOME` is unavailable).
 
-Example v5 profile on disk (`json.MarshalIndent` emits keys in struct-declaration order):
+Example v6 profile on disk (`json.MarshalIndent` emits keys in struct-declaration order):
 
 ```json
 {
@@ -509,7 +509,7 @@ Example v5 profile on disk (`json.MarshalIndent` emits keys in struct-declaratio
   "calibration_n": 10000000,
   "calibration_time": "12.4s",
   "confidence": 0.33,
-  "profile_version": 5
+  "profile_version": 6
 }
 ```
 
@@ -609,7 +609,7 @@ Each sweep returns the best threshold and its duration. If all trials fail (time
 | `calibration.go` | Entry points: `RunCalibration()`, `AutoCalibrate()`, `AutoCalibrateWithProfile()`, `LoadCachedCalibration()` |
 | `adaptive.go` | CPU-adaptive candidate-list generation only (`Generate*Thresholds`). It holds no estimation code: the `EstimateOptimal*` heuristics live in `internal/config/thresholds.go` |
 | `microbench.go` | Quick micro-benchmarking engine (`MicroBenchmark`, `RunQuick()`) |
-| `profile.go` | `CalibrationProfile` data structure, validation (`CurrentProfileVersion = 5`), serialization |
+| `profile.go` | `CalibrationProfile` data structure, validation (`CurrentProfileVersion = 6`), serialization |
 | `io.go` | Result formatting and output (`printCalibrationResults()`, `printCalibrationOutput()`) |
 | `runner.go` | `calibrationRunner` with the shared `findBest()` sweep |
 | `strategy.go` | `CalibrationStrategy` interface (Strategy pattern) |
@@ -626,7 +626,7 @@ Each sweep returns the best threshold and its duration. If all trials fail (time
 | Low memory (< 8 GB) | 16,384+ | 500,000+ | 2,048 | Higher FFT threshold delays FFT transform buffer allocation |
 | 32-bit system | 16,384 | 110,000 | 1,024–2,048 | Half-sized words halve `bigfft`'s `defaultFFTThresholdWords` (1800-word) bit floor |
 
-For most users, running `fibcalc --auto-calibrate` once (or relying on the `v5.1.0` defaults) is sufficient. The saved v5 profile will be reused on subsequent runs until the hardware configuration changes.
+For most users, running `fibcalc --auto-calibrate` once (or relying on the `v5.1.0` defaults) is sufficient. The saved v6 profile will be reused on subsequent runs until the hardware configuration changes.
 
 ## Environment Variables
 

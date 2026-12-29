@@ -55,15 +55,19 @@ const (
 	// version-3 profile can carry a value that the current code would never
 	// produce. Invalidating them forces one re-calibration instead of pinning
 	// a figure that was noise.
-	// Version 5 is also a semantic bump (ADR-0015 D6): version-4 profiles
+	// Version 5 was a semantic bump (ADR-0015 D6): version-4 profiles
 	// produced by --calibrate were timed from a single cold run per candidate
 	// with concurrent terminal progress I/O (biasing the first candidate),
 	// swept grids that omitted higher parallel thresholds up to 65,536 bits
 	// and the measured Strassen crossover around 1,024 bits, and recorded
 	// Confidence = 1.0 even when FFT and Strassen values came from unmeasured
-	// static heuristics (PERF-14, ANOM-13). Invalidating version-4 profiles
-	// forces a clean re-measurement instead of replaying biased thresholds.
-	CurrentProfileVersion = 5
+	// static heuristics (PERF-14, ANOM-13).
+	// Version 6 invalidates version-5 profiles that may have been persisted by
+	// CompleteStrategy using single-pass linear sweeps with hardcoded
+	// Confidence = 1.0, by FastStrategy with OptimalStrassenThreshold = 0 and
+	// uncapped persisted Confidence, or polluted by explicit CLI/env pins on
+	// Run 1.
+	CurrentProfileVersion = 6
 
 	// DefaultProfileFileName is the default name for the calibration profile file.
 	DefaultProfileFileName = ".fibcalc_calibration.json"

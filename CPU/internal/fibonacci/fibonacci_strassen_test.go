@@ -121,6 +121,15 @@ func TestStrassenOptionsPrecedence(t *testing.T) {
 	}
 }
 
+func TestDefaultStrassenThresholdBitsMatchesConstant(t *testing.T) {
+	if got := defaultStrassenThresholdBits.Load(); got != DefaultStrassenThreshold {
+		t.Fatalf("defaultStrassenThresholdBits.Load() = %d, want DefaultStrassenThreshold (%d)", got, DefaultStrassenThreshold)
+	}
+	if DefaultStrassenThreshold != 1024 {
+		t.Fatalf("DefaultStrassenThreshold = %d, want 1024", DefaultStrassenThreshold)
+	}
+}
+
 func naiveMatrixMul(m1, m2 *matrix) *matrix {
 	return &matrix{
 		a: new(big.Int).Add(new(big.Int).Mul(m1.a, m2.a), new(big.Int).Mul(m1.b, m2.c)),

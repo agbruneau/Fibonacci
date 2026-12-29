@@ -348,7 +348,14 @@ func TestProfileIsValid(t *testing.T) {
 	v4Profile := NewProfile()
 	v4Profile.ProfileVersion = 4
 	if v4Profile.IsValid() {
-		t.Error("Expected version-4 profile to be invalid after v5 bump")
+		t.Error("Expected version-4 profile to be invalid after v6 bump")
+	}
+
+	// Invalid: version-5 profile invalidated by v6 bump
+	v5Profile := NewProfile()
+	v5Profile.ProfileVersion = 5
+	if v5Profile.IsValid() {
+		t.Error("Expected version-5 profile to be invalid after v6 bump")
 	}
 
 	// Nil profile
@@ -358,24 +365,26 @@ func TestProfileIsValid(t *testing.T) {
 	}
 }
 
-func TestCurrentProfileVersionIsV5AndRejectsV4(t *testing.T) {
+func TestProfileVersion6InvalidatesV5(t *testing.T) {
 	t.Parallel()
 
-	if CurrentProfileVersion != 5 {
-		t.Fatalf("CurrentProfileVersion = %d, want 5", CurrentProfileVersion)
+	if CurrentProfileVersion != 6 {
+		t.Fatalf("CurrentProfileVersion = %d, want 6", CurrentProfileVersion)
 	}
 
-	profilePath := filepath.Join(t.TempDir(), "v4_profile.json")
+	profilePath := filepath.Join(t.TempDir(), "v5_profile.json")
 	legacy := NewProfile()
-	legacy.ProfileVersion = 4
-	legacy.OptimalParallelThreshold = 2048
+	legacy.ProfileVersion = 5
+	legacy.OptimalParallelThreshold = 4096
+	legacy.OptimalFFTThreshold = 220000
+	legacy.OptimalStrassenThreshold = 1024
 	if err := legacy.SaveProfile(profilePath); err != nil {
 		t.Fatalf("SaveProfile failed: %v", err)
 	}
 
 	loaded, ok := LoadOrCreateProfile(profilePath)
 	if ok {
-		t.Fatal("LoadOrCreateProfile should reject a version-4 profile")
+		t.Fatal("LoadOrCreateProfile should reject a version-5 profile")
 	}
 	if loaded.ProfileVersion != CurrentProfileVersion {
 		t.Errorf("fallback ProfileVersion = %d, want %d", loaded.ProfileVersion, CurrentProfileVersion)

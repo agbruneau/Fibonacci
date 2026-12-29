@@ -342,11 +342,11 @@ it aligns directly with `DefaultFFTThreshold` and scales by machine word size:
 
 **2. Timed calibration** — `internal/calibration` runs micro-benchmarks
 (`FastStrategy`) and full sweeps (`CompleteStrategy` over `GenerateFFTThresholds()`,
-bracketing `220,000` from `150K` to `1M` bits alongside `-1`), writing a **v5**
-profile (`CurrentProfileVersion = 5`, `ADR-0015 D6`). See [CALIBRATION.md](../CALIBRATION.md).
+bracketing `220,000` from `150K` to `1M` bits alongside `-1`), writing a **v6**
+profile (`CurrentProfileVersion = 6`). See [CALIBRATION.md](../CALIBRATION.md).
 
 **Resolution order.** Highest first:
-CLI flags (`--fft-threshold`) → environment (`FIBCALC_FFT_THRESHOLD`) → valid v5
+CLI flags (`--fft-threshold`) → environment (`FIBCALC_FFT_THRESHOLD`) → valid v6
 cached profile → hardware heuristic (`220,000` / `110,000`) → static default
 `DefaultFFTThreshold = 220_000` in `internal/fibonacci/constants.go`.
 

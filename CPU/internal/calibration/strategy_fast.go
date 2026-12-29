@@ -8,6 +8,8 @@ package calibration
 import (
 	"context"
 	"time"
+
+	"github.com/agbruneau/Fib/CPU/internal/config"
 )
 
 // FastStrategy estimates thresholds via the in-process micro-benchmarks
@@ -20,10 +22,14 @@ import (
 // the parallel crossover used as fallback when no cached profile is
 // available.
 //
-// The Strassen threshold is left at the caller-provided default
-// because micro-benchmarks intentionally do not exercise matrix
-// multiplication; only CompleteStrategy can tune it.
-type FastStrategy struct{}
+// The Strassen threshold falls back to config.EstimateOptimalStrassenThreshold()
+// when BaseConfig.StrassenThreshold <= 0 because micro-benchmarks intentionally
+// do not exercise matrix multiplication; persisted profile.Confidence is capped
+// at partialCalibrationConfidence (0.33) while the returned Confidence preserves
+// results.Confidence for escalation decisions.
+type FastStrategy struct {
+	runQuick func(context.Context) (ThresholdResults, error)
+}
 
 // NewFastStrategy returns a ready-to-use FastStrategy. The type is
 // stateless; the constructor exists for symmetry with
@@ -36,7 +42,8 @@ func (FastStrategy) Name() string { return "fast" }
 // Calibrate implements CalibrationStrategy.
 //
 // It runs (*MicroBenchmark).RunQuick, converts the produced ThresholdResults into
-// a *CalibrationProfile (preserving the original confidence score),
+// a *CalibrationProfile (capping persisted Confidence at partialCalibrationConfidence
+// while returning Confidence(results.Confidence) for escalation),
 // and reports a single informational line through opts.Reporter. The wording of
 // the historical "Quick calibration (..): ..." message is preserved; the color
 // is now the adapter's decision (audit ARC-01).
@@ -44,19 +51,27 @@ func (FastStrategy) Name() string { return "fast" }
 // On context cancellation or micro-benchmark failure, Calibrate returns
 // (nil, 0, err) so the orchestrator can escalate to CompleteStrategy.
 func (s FastStrategy) Calibrate(ctx context.Context, opts StrategyOptions) (*CalibrationProfile, Confidence, error) {
-	results, err := NewMicroBenchmark().RunQuick(ctx)
+	run := s.runQuick
+	if run == nil {
+		run = NewMicroBenchmark().RunQuick
+	}
+	results, err := run(ctx)
 	if err != nil {
 		return nil, 0, err
+	}
+
+	strassen := opts.BaseConfig.StrassenThreshold
+	if strassen <= 0 {
+		strassen = config.EstimateOptimalStrassenThreshold()
 	}
 
 	profile := NewProfile()
 	profile.OptimalParallelThreshold = results.ParallelThreshold
 	profile.OptimalFFTThreshold = results.FFTThreshold
-	// Micro-benchmarks do not test Strassen; preserve the caller's value.
-	profile.OptimalStrassenThreshold = opts.BaseConfig.StrassenThreshold
+	profile.OptimalStrassenThreshold = strassen
 	profile.CalibrationN = CalibrationN
 	profile.CalibrationTime = results.Duration.String()
-	profile.Confidence = float64(results.Confidence)
+	profile.Confidence = min(float64(results.Confidence), partialCalibrationConfidence)
 
 	opts.Reporter.Notice("Quick calibration (%v): parallelism=%s, FFT=%s (confidence: %.0f%%)",
 		results.Duration.Round(time.Millisecond),
