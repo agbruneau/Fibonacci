@@ -186,7 +186,7 @@ func compareSciFields(rep *CompareReport, a, b *TitanCertificate, bothFib, bothL
 	}
 }
 
-func compareChallengeResidues(rep *CompareReport, a, b *TitanCertificate, bothFib, bothLucas bool) {
+func checkChallengeResidueLengths(rep *CompareReport, a, b *TitanCertificate, bothFib, bothLucas bool) bool {
 	fibLenMismatch := bothFib && (len(a.ChallengePrimes) != len(a.Residues) || len(b.ChallengePrimes) != len(b.Residues))
 	if fibLenMismatch {
 		rep.addDiff("challenge_residues_len",
@@ -199,7 +199,11 @@ func compareChallengeResidues(rep *CompareReport, a, b *TitanCertificate, bothFi
 			fmt.Sprintf("%d/%d", len(a.ChallengePrimes), len(a.LucasResidues)),
 			fmt.Sprintf("%d/%d", len(b.ChallengePrimes), len(b.LucasResidues)))
 	}
-	if fibLenMismatch || lucasLenMismatch {
+	return fibLenMismatch || lucasLenMismatch
+}
+
+func compareChallengeResidues(rep *CompareReport, a, b *TitanCertificate, bothFib, bothLucas bool) {
+	if checkChallengeResidueLengths(rep, a, b, bothFib, bothLucas) {
 		return
 	}
 

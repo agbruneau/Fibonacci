@@ -193,71 +193,37 @@ func isAllowedBaseEnvKey(upperKey string) bool {
 // RunProcess executes spec directly (no shell), enforcing OS-specific
 // supervision, bounded output capture, and cooperative teardown.
 func RunProcess(ctx context.Context, spec ProcessSpec) ProcessResult {
-	bin := spec.Bin
-	args := spec.Args
-	if spec.Mode == ProcessModeWSLSupervised {
-		bin, args = BuildWSLSupervisedCommand(spec.WSLBinary, spec.Bin, spec.Args, spec.CleanupWSLDirs, spec.GracePeriod)
-	}
-
 	// Use a dedicated child context so cooperative/supervised cancel can close stdin
 	// (WSL) or deliver CTRL_BREAK_EVENT (Colab) before escalating to hard kill.
 	procCtx, procCancel := context.WithCancel(context.Background())
 	defer procCancel()
-	cmd := exec.CommandContext(procCtx, bin, args...)
-	cmd.Env = BuildSanitizedEnv(os.Environ(), spec.ExtraEnv)
-	switch spec.Mode {
-	case ProcessModeColabCooperative:
-		configureColabProcess(cmd)
-	default:
-		configureLocalProcess(cmd)
-	}
-
-	var stdinCloser io.WriteCloser
-	if spec.Mode == ProcessModeWSLSupervised {
-		pipe, err := cmd.StdinPipe()
-		if err != nil {
-			return ProcessResult{ExitCode: -1, Err: fmt.Errorf("adapters: stdin pipe: %w", err)}
-		}
-		stdinCloser = pipe
-	}
 
 	var stdoutBuf limitedBuffer
 	stdoutBuf.limit = MaxJSONOutputBytes
 	stdoutWriter := NewLineCapWriter(spec.OnStdoutLine)
 	stderrWriter := NewLineCapWriter(spec.OnStderrLine)
 
-	if spec.CaptureStdout {
-		cmd.Stdout = io.MultiWriter(&stdoutBuf, stdoutWriter)
-	} else {
-		cmd.Stdout = stdoutWriter
+	cmd, stdinCloser, err := buildSupervisedCmd(procCtx, spec, &stdoutBuf, stdoutWriter, stderrWriter)
+	if err != nil {
+		return ProcessResult{ExitCode: -1, Err: err}
 	}
-	cmd.Stderr = stderrWriter
 
 	preJob, preErr := newPreallocatedJobObject()
 	if preErr != nil {
 		_, _ = fmt.Fprintf(stderrWriter, "[cockpit] process supervision prealloc failed: %v\n", preErr)
 	}
 
-	if err := cmd.Start(); err != nil {
+	if startErr := cmd.Start(); startErr != nil {
 		if preJob != nil {
 			preJob.release()
 		}
 		if stdinCloser != nil {
 			_ = stdinCloser.Close()
 		}
-		return ProcessResult{ExitCode: -1, Err: err}
+		return ProcessResult{ExitCode: -1, Err: startErr}
 	}
 
-	var jobTerminate, jobRelease func()
-	if preJob != nil {
-		if attachErr := preJob.attach(cmd.Process.Pid); attachErr != nil {
-			preJob.release()
-			_, _ = fmt.Fprintf(stderrWriter, "[cockpit] process supervision attach failed: %v\n", attachErr)
-		} else {
-			jobTerminate = preJob.terminate
-			jobRelease = preJob.release
-		}
-	}
+	jobTerminate, jobRelease := attachPreallocatedJob(preJob, cmd.Process.Pid, stderrWriter)
 
 	waitCh := make(chan error, 1)
 	go func() {
@@ -274,14 +240,64 @@ func RunProcess(ctx context.Context, spec ProcessSpec) ProcessResult {
 	stdoutWriter.Flush()
 	stderrWriter.Flush()
 
-	exitCode := extractExitCode(waitErr)
 	return ProcessResult{
 		Stdout:   stdoutBuf.Bytes(),
 		Stderr:   stderrWriter.Joined(),
 		Logs:     mergeLogs(stdoutWriter.Lines(), stderrWriter.Lines()),
-		ExitCode: exitCode,
+		ExitCode: extractExitCode(waitErr),
 		Err:      waitErr,
 	}
+}
+
+func buildSupervisedCmd(
+	procCtx context.Context,
+	spec ProcessSpec,
+	stdoutBuf *limitedBuffer,
+	stdoutWriter, stderrWriter *LineCapWriter,
+) (*exec.Cmd, io.WriteCloser, error) {
+	bin := spec.Bin
+	args := spec.Args
+	if spec.Mode == ProcessModeWSLSupervised {
+		bin, args = BuildWSLSupervisedCommand(spec.WSLBinary, spec.Bin, spec.Args, spec.CleanupWSLDirs, spec.GracePeriod)
+	}
+
+	cmd := exec.CommandContext(procCtx, bin, args...)
+	cmd.Env = BuildSanitizedEnv(os.Environ(), spec.ExtraEnv)
+	switch spec.Mode {
+	case ProcessModeColabCooperative:
+		configureColabProcess(cmd)
+	default:
+		configureLocalProcess(cmd)
+	}
+
+	var stdinCloser io.WriteCloser
+	if spec.Mode == ProcessModeWSLSupervised {
+		pipe, err := cmd.StdinPipe()
+		if err != nil {
+			return nil, nil, fmt.Errorf("adapters: stdin pipe: %w", err)
+		}
+		stdinCloser = pipe
+	}
+
+	if spec.CaptureStdout {
+		cmd.Stdout = io.MultiWriter(stdoutBuf, stdoutWriter)
+	} else {
+		cmd.Stdout = stdoutWriter
+	}
+	cmd.Stderr = stderrWriter
+	return cmd, stdinCloser, nil
+}
+
+func attachPreallocatedJob(preJob *localJob, pid int, stderrWriter io.Writer) (terminate, release func()) {
+	if preJob == nil {
+		return nil, nil
+	}
+	if attachErr := preJob.attach(pid); attachErr != nil {
+		preJob.release()
+		_, _ = fmt.Fprintf(stderrWriter, "[cockpit] process supervision attach failed: %v\n", attachErr)
+		return nil, nil
+	}
+	return preJob.terminate, preJob.release
 }
 
 func awaitProcessWithCancel(

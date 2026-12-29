@@ -108,6 +108,10 @@ func InitProcessSupervision() error {
 	return rootSupervisionErr
 }
 
+func hasRootJobHandle() bool {
+	return rootJobHandle != 0
+}
+
 type localJob struct {
 	handle    syscall.Handle
 	closeOnce sync.Once

@@ -116,6 +116,84 @@ func (r *Runner) planCPU(n uint64, algo string) domain.CPUPlanDTO {
 	return plan
 }
 
+type cpuExecutionSpec struct {
+	bin     string
+	args    []string
+	mode    ProcessMode
+	certID  string
+	fibcID  string
+	errCode string
+	errMsg  string
+}
+
+func (r *Runner) resolveCPUExecutionSpec(
+	jobID string,
+	req domain.CreateJobRequestDTO,
+	spec domain.TargetSpecDTO,
+	algo, seq string,
+	isListOrRange bool,
+) cpuExecutionSpec {
+	var n uint64
+	if !isListOrRange {
+		parsed, err := domain.ParseIndex(req.N)
+		if err != nil {
+			return cpuExecutionSpec{errCode: domain.ErrCodeUsage, errMsg: err.Error()}
+		}
+		n = parsed
+	}
+
+	useWSL := algo == "gmp" && r.goos == "windows"
+	bin, err := r.resolveCPUBinary(algo, useWSL)
+	if err != nil {
+		return cpuExecutionSpec{errCode: domain.ErrCodeBinaryMissing, errMsg: err.Error()}
+	}
+
+	certID, certArg, fibcID, fibcArg, pathErr := r.prepareCPUArtifactPaths(jobID, seq, isListOrRange, req.ExportFIBC, useWSL)
+	if pathErr != nil {
+		return cpuExecutionSpec{errCode: domain.ErrCodeUsage, errMsg: pathErr.Error()}
+	}
+
+	if err := r.resolveCPUCalibrationProfile(&spec, useWSL); err != nil {
+		return cpuExecutionSpec{errCode: domain.ErrCodeUsage, errMsg: err.Error()}
+	}
+
+	mode := ProcessModeLocal
+	if useWSL {
+		mode = ProcessModeWSLSupervised
+	}
+	return cpuExecutionSpec{
+		bin:    bin,
+		args:   BuildFibCalcArgs(req, spec, n, certArg, fibcArg),
+		mode:   mode,
+		certID: certID,
+		fibcID: fibcID,
+	}
+}
+
+func (r *Runner) resolveCPUCalibrationProfile(spec *domain.TargetSpecDTO, useWSL bool) error {
+	if spec.CalibrationProfile == "" {
+		return nil
+	}
+	if err := domain.ValidateStateFileID("calibration_profile", spec.CalibrationProfile); err != nil {
+		return err
+	}
+	if r.artifacts == nil {
+		return nil
+	}
+	p, err := r.artifacts.ProfilePath(spec.CalibrationProfile)
+	if err != nil {
+		return err
+	}
+	if useWSL {
+		p, err = r.toLinuxPathIfWindows(p)
+		if err != nil {
+			return err
+		}
+	}
+	spec.CalibrationProfile = p
+	return nil
+}
+
 func (r *Runner) executeCPU(
 	ctx context.Context,
 	jobID string,
@@ -141,73 +219,18 @@ func (r *Runner) executeCPU(
 	}
 
 	isListOrRange := strings.TrimSpace(req.List) != "" || strings.TrimSpace(req.Range) != ""
-	var n uint64
-	if !isListOrRange {
-		parsed, err := domain.ParseIndex(req.N)
-		if err != nil {
-			res.ErrorCode = domain.ErrCodeUsage
-			res.ErrorMessage = err.Error()
-			res.ElapsedMS = elapsedMS(start)
-			return res
-		}
-		n = parsed
-	}
-
-	useWSL := algo == "gmp" && r.goos == "windows"
-	bin, err := r.resolveCPUBinary(algo, useWSL)
-	if err != nil {
-		res.ErrorCode = domain.ErrCodeBinaryMissing
-		res.ErrorMessage = err.Error()
+	execSpec := r.resolveCPUExecutionSpec(jobID, req, spec, algo, seq, isListOrRange)
+	if execSpec.errCode != "" {
+		res.ErrorCode = execSpec.errCode
+		res.ErrorMessage = execSpec.errMsg
 		res.ElapsedMS = elapsedMS(start)
 		return res
-	}
-
-	certID, certArg, fibcID, fibcArg, pathErr := r.prepareCPUArtifactPaths(jobID, seq, isListOrRange, req.ExportFIBC, useWSL)
-	if pathErr != nil {
-		res.ErrorCode = domain.ErrCodeUsage
-		res.ErrorMessage = pathErr.Error()
-		res.ElapsedMS = elapsedMS(start)
-		return res
-	}
-
-	if spec.CalibrationProfile != "" {
-		if vErr := domain.ValidateStateFileID("calibration_profile", spec.CalibrationProfile); vErr != nil {
-			res.ErrorCode = domain.ErrCodeUsage
-			res.ErrorMessage = vErr.Error()
-			res.ElapsedMS = elapsedMS(start)
-			return res
-		}
-		if r.artifacts != nil {
-			p, pErr := r.artifacts.ProfilePath(spec.CalibrationProfile)
-			if pErr != nil {
-				res.ErrorCode = domain.ErrCodeUsage
-				res.ErrorMessage = pErr.Error()
-				res.ElapsedMS = elapsedMS(start)
-				return res
-			}
-			if useWSL {
-				p, pErr = r.toLinuxPathIfWindows(p)
-				if pErr != nil {
-					res.ErrorCode = domain.ErrCodeUsage
-					res.ErrorMessage = pErr.Error()
-					res.ElapsedMS = elapsedMS(start)
-					return res
-				}
-			}
-			spec.CalibrationProfile = p
-		}
-	}
-
-	args := BuildFibCalcArgs(req, spec, n, certArg, fibcArg)
-	mode := ProcessModeLocal
-	if useWSL {
-		mode = ProcessModeWSLSupervised
 	}
 
 	procRes := r.execFn(ctx, ProcessSpec{
-		Bin:           bin,
-		Args:          args,
-		Mode:          mode,
+		Bin:           execSpec.bin,
+		Args:          execSpec.args,
+		Mode:          execSpec.mode,
 		CaptureStdout: true,
 		WSLBinary:     r.wslBin(),
 		OnStdoutLine:  makeStreamLogger(cb.OnLog, "stdout"),
@@ -216,7 +239,7 @@ func (r *Runner) executeCPU(
 
 	res.Logs = procRes.Logs
 	res.ElapsedMS = elapsedMS(start)
-	return r.finalizeCPUResult(ctx, res, req, isListOrRange, certID, fibcID, procRes)
+	return r.finalizeCPUResult(ctx, res, req, isListOrRange, execSpec.certID, execSpec.fibcID, procRes)
 }
 
 func (r *Runner) finalizeCPUResult(

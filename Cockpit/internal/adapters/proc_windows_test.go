@@ -28,12 +28,12 @@ func TestWindowsHelperProcess(t *testing.T) {
 		if _, err := reader.ReadString('\n'); err != nil {
 			os.Exit(2)
 		}
-		exe, err := os.Executable()
-		if err != nil {
+		exe, exeErr := os.Executable()
+		if exeErr != nil {
 			os.Exit(3)
 		}
 		gc := exec.CommandContext(context.Background(), exe, "-test.run=^TestWindowsHelperProcess$", "--", "sleep-forever")
-		if err := gc.Start(); err != nil {
+		if gcErr := gc.Start(); gcErr != nil {
 			os.Exit(4)
 		}
 		fmt.Printf("GRANDCHILD_PID=%d\n", gc.Process.Pid)
@@ -47,8 +47,10 @@ func TestWindowsHelperProcess(t *testing.T) {
 
 func TestWindowsNestedJobObjectKillsGrandchild(t *testing.T) {
 	// Root Job Object handle must remain open for process lifetime; never close it.
-	if err := InitProcessSupervision(); err != nil {
-		t.Logf("InitProcessSupervision returned non-fatal error: %v", err)
+	if supErr := InitProcessSupervision(); supErr != nil {
+		t.Logf("InitProcessSupervision returned non-fatal error: %v", supErr)
+	} else if !hasRootJobHandle() {
+		t.Fatal("expected non-zero rootJobHandle after InitProcessSupervision")
 	}
 	// Second call must be idempotent and return identical result without failing.
 	_ = InitProcessSupervision()
@@ -78,20 +80,20 @@ func TestWindowsNestedJobObjectKillsGrandchild(t *testing.T) {
 		t.Fatalf("StdoutPipe: %v", err)
 	}
 
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("cmd.Start: %v", err)
+	if startErr := cmd.Start(); startErr != nil {
+		t.Fatalf("cmd.Start: %v", startErr)
 	}
-	if err := job.attach(cmd.Process.Pid); err != nil {
+	if attachErr := job.attach(cmd.Process.Pid); attachErr != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		t.Fatalf("job.attach(%d): %v", cmd.Process.Pid, err)
+		t.Fatalf("job.attach(%d): %v", cmd.Process.Pid, attachErr)
 	}
 
 	// Signal child to spawn grandchild strictly after job.attach completes.
-	if _, err := stdinPipe.Write([]byte("go\n")); err != nil {
+	if _, writeErr := stdinPipe.Write([]byte("go\n")); writeErr != nil {
 		job.terminate()
 		_ = cmd.Wait()
-		t.Fatalf("stdinPipe.Write: %v", err)
+		t.Fatalf("stdinPipe.Write: %v", writeErr)
 	}
 	_ = stdinPipe.Close()
 
@@ -124,10 +126,10 @@ func TestWindowsNestedJobObjectKillsGrandchild(t *testing.T) {
 	defer func() { _ = syscall.CloseHandle(gcHandle) }()
 
 	var code uint32
-	if err := syscall.GetExitCodeProcess(gcHandle, &code); err != nil {
+	if exitErr := syscall.GetExitCodeProcess(gcHandle, &code); exitErr != nil {
 		job.terminate()
 		_ = cmd.Wait()
-		t.Fatalf("GetExitCodeProcess grandchild %d: %v", gcPID, err)
+		t.Fatalf("GetExitCodeProcess grandchild %d: %v", gcPID, exitErr)
 	}
 	if code != winProcessStillActive {
 		job.terminate()

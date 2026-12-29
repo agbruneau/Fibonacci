@@ -15,13 +15,13 @@ var (
 	workerProgressLineRe  = regexp.MustCompile(`^\[worker\]\s+phase=`)
 	reStructuredErrorLine = regexp.MustCompile(`^\[error\]\s+code=([A-Z0-9_]+)(?:\s|$)`)
 	reExplicitOOM         = regexp.MustCompile(`(?i)\boom\b|out of memory|oom-killer|cannot allocate memory`)
-	reBinaryMissing      = regexp.MustCompile(`(?i)\b(?:native\s+)?worker\s+(?:binary\s+)?(?:not found|disallowed)\b|executable file not found|\bbinary not found\b|no such file or directory.*(?:fibcalc|fibtitan|fibcolab|colab)`)
-	rePreflightDisk      = regexp.MustCompile(`(?i)\benospc\b|no space left|disk space|disk budget|spill filesystem|spill fs|\bfat32\b|\b9p\b|\bdrvfs\b|\bpunch_hole\b|/tmp.*(?:full|no space|disk)`)
-	rePreflightRAM       = regexp.MustCompile(`(?i)\bram\b|\bvram\b|\boom\b|out of memory|memory error|memory[- ]limit|inproc ram|insufficient.*memory`)
-	reAuthColab          = regexp.MustCompile(`(?i)\bauth(?:entication|enticate|orization|orize)?\b|\bscopes?\b|\badc\b|\btoken\b|\blogin\b|\bcredentials?\b|\bgcloud\b`)
-	reQuotaColab         = regexp.MustCompile(`(?i)\bquota\b|\bassignments?\b|\bbalance\b|compute unit|\bexhausted\b|\bcapacity\b|rate limit`)
-	reUnmeasuredRange    = regexp.MustCompile(`(?i)\bunmeasured\b|allow-unmeasured`)
-	reToolchainMissing   = regexp.MustCompile(`(?i)\btoolchain\b|\bnvcc\b|(?:^|[^a-z0-9_])g\+\+(?:$|[^a-z0-9_])|\bavx2\b|\bx86-64-v3\b|\bcompiler\b`)
+	reBinaryMissing       = regexp.MustCompile(`(?i)\b(?:native\s+)?worker\s+(?:binary\s+)?(?:not found|disallowed)\b|executable file not found|\bbinary not found\b|no such file or directory.*(?:fibcalc|fibtitan|fibcolab|colab)`)
+	rePreflightDisk       = regexp.MustCompile(`(?i)\benospc\b|no space left|disk space|disk budget|spill filesystem|spill fs|\bfat32\b|\b9p\b|\bdrvfs\b|\bpunch_hole\b|/tmp.*(?:full|no space|disk)`)
+	rePreflightRAM        = regexp.MustCompile(`(?i)\bram\b|\bvram\b|\boom\b|out of memory|memory error|memory[- ]limit|inproc ram|insufficient.*memory`)
+	reAuthColab           = regexp.MustCompile(`(?i)\bauth(?:entication|enticate|orization|orize)?\b|\bscopes?\b|\badc\b|\btoken\b|\blogin\b|\bcredentials?\b|\bgcloud\b`)
+	reQuotaColab          = regexp.MustCompile(`(?i)\bquota\b|\bassignments?\b|\bbalance\b|compute unit|\bexhausted\b|\bcapacity\b|rate limit`)
+	reUnmeasuredRange     = regexp.MustCompile(`(?i)\bunmeasured\b|allow-unmeasured`)
+	reToolchainMissing    = regexp.MustCompile(`(?i)\btoolchain\b|\bnvcc\b|(?:^|[^a-z0-9_])g\+\+(?:$|[^a-z0-9_])|\bavx2\b|\bx86-64-v3\b|\bcompiler\b`)
 )
 
 func stripWorkerProgressLines(stderr string) string {
@@ -101,8 +101,7 @@ func ExtractStructuredErrorCode(stdout []byte, stderr string) string {
 	}
 	var lastCode string
 	for line := range strings.SplitSeq(stderr, "\n") {
-		m := reStructuredErrorLine.FindStringSubmatch(strings.TrimSpace(line))
-		if m != nil && isCanonicalFailureCode(m[1]) {
+		if m := reStructuredErrorLine.FindStringSubmatch(strings.TrimSpace(line)); len(m) > 1 && isCanonicalFailureCode(m[1]) {
 			lastCode = m[1]
 		}
 	}

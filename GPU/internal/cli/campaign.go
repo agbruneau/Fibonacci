@@ -231,7 +231,6 @@ func (r *runner) runCampaign(ctx context.Context, cmd *Command, stdout, stderr i
 	if err != nil {
 		return err
 	}
-
 	host, err := r.probeFn(ctx, cmd.SpillDir, cmd.WorkerDir)
 	if err != nil {
 		return err
@@ -241,34 +240,13 @@ func (r *runner) runCampaign(ctx context.Context, cmd *Command, stdout, stderr i
 	}
 
 	specs := resolveCampaignStepSpecs(cmd)
-	campSeq := ""
-	if cmd.Sequence != "" && cmd.Sequence != "fib" {
-		campSeq = cmd.Sequence
-	}
-	report := &CampaignReport{
-		SchemaVersion: CampaignSchemaVersion,
-		Sequence:      campSeq,
-		Profile:       cmd.Profile,
-		DryRun:        cmd.DryRun,
-		StartedAt:     time.Now().UTC().Format(time.RFC3339),
-		LocalCUCost:   0,
-		HostTelemetry: CampaignHostTelemetry{
-			MaxTBWGiB: float64(cmd.MaxTBWGiB),
-		},
-		Steps:         make([]CampaignStepReport, len(specs)),
-		OverallStatus: "FAIL",
-	}
+	report := newCampaignReport(cmd, len(specs))
 
 	plans, preflightErr := r.preflightCampaignSteps(cmd, specs, host, report)
 	if preflightErr != nil {
 		report.OverallStatus = "FAIL"
-		report.ErrorCode = ClassifyErrorCode(preflightErr)
 		report.StopReason = preflightErr.Error()
-		_ = emitCampaignOutput(stdout, cmd, report)
-		if cmd.JSON && emittedJSON != nil {
-			*emittedJSON = true
-		}
-		return preflightErr
+		return finishCampaignOutput(stdout, cmd, report, preflightErr, emittedJSON)
 	}
 
 	if cmd.DryRun {
@@ -282,14 +260,38 @@ func (r *runner) runCampaign(ctx context.Context, cmd *Command, stdout, stderr i
 			execErr = wErr
 		}
 	}
-	if execErr != nil {
-		report.ErrorCode = ClassifyErrorCode(execErr)
+	return finishCampaignOutput(stdout, cmd, report, execErr, emittedJSON)
+}
+
+func newCampaignReport(cmd *Command, stepCount int) *CampaignReport {
+	campSeq := ""
+	if cmd.Sequence != "" && cmd.Sequence != "fib" {
+		campSeq = cmd.Sequence
+	}
+	return &CampaignReport{
+		SchemaVersion: CampaignSchemaVersion,
+		Sequence:      campSeq,
+		Profile:       cmd.Profile,
+		DryRun:        cmd.DryRun,
+		StartedAt:     time.Now().UTC().Format(time.RFC3339),
+		LocalCUCost:   0,
+		HostTelemetry: CampaignHostTelemetry{
+			MaxTBWGiB: float64(cmd.MaxTBWGiB),
+		},
+		Steps:         make([]CampaignStepReport, stepCount),
+		OverallStatus: "FAIL",
+	}
+}
+
+func finishCampaignOutput(stdout io.Writer, cmd *Command, report *CampaignReport, err error, emittedJSON *bool) error {
+	if err != nil {
+		report.ErrorCode = ClassifyErrorCode(err)
 	}
 	_ = emitCampaignOutput(stdout, cmd, report)
 	if cmd.JSON && emittedJSON != nil {
 		*emittedJSON = true
 	}
-	return execErr
+	return err
 }
 
 func validateCampaignHost(cmd *Command, host *sysinfo.HostInfo) error {

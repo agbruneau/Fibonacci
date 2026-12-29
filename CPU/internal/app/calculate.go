@@ -355,6 +355,10 @@ func (a *Application) analyzeResultsWithOutput(results []orchestration.Calculati
 	return exitCode
 }
 
+type mismatchError struct{}
+
+func (mismatchError) Error() string { return orchestration.MismatchMessage }
+
 func (a *Application) present(
 	results []orchestration.CalculationResult,
 	best *orchestration.CalculationResult,
@@ -363,27 +367,7 @@ func (a *Application) present(
 	out io.Writer,
 ) int {
 	if (outputCfg.Quiet || rawStdout) && best != nil {
-		if orchestration.HasResultMismatch(results) {
-			fmt.Fprintf(a.ErrWriter, "%s\n", orchestration.MismatchMessage)
-			a.emitMachineError(apperrors.ErrCodeVerifyFailed, apperrors.ExitErrorMismatch, errors.New(orchestration.MismatchMessage))
-			return apperrors.ExitErrorMismatch
-		}
-		if outputCfg.OutputFile != "" && outputCfg.Format == config.FormatBin {
-			return apperrors.ExitSuccess
-		}
-		stdoutFmt := outputCfg.Format
-		if stdoutFmt == "" {
-			stdoutFmt = config.FormatNone
-		}
-		if stdoutFmt == config.FormatNone && outputCfg.Quiet && !outputCfg.FormatExplicit {
-			stdoutFmt = config.FormatSci
-		}
-		if err := cli.WriteFormattedSequenceOutput(out, best.Result, best.LucasResult, a.Config.N, outputCfg.Sequence, stdoutFmt, outputCfg.Precision); err != nil {
-			fmt.Fprintf(a.ErrWriter, "Error writing result: %v\n", err)
-			a.emitMachineError(apperrors.ErrorCodeFor(err), apperrors.ExitErrorGeneric, err)
-			return apperrors.ExitErrorGeneric
-		}
-		return apperrors.ExitSuccess
+		return a.presentQuietOrRaw(results, best, outputCfg, out)
 	}
 
 	presOpts := orchestration.PresentationOptions{
@@ -410,15 +394,49 @@ func (a *Application) present(
 		a.emitMachineError(apperrors.ErrorCodeFor(writeErr), apperrors.ExitErrorGeneric, writeErr)
 		return apperrors.ExitErrorGeneric
 	}
-	if code != apperrors.ExitSuccess {
-		if code == apperrors.ExitErrorMismatch {
-			a.emitMachineError(apperrors.ErrCodeVerifyFailed, code, errors.New(orchestration.MismatchMessage))
-		} else {
-			rootErr := firstRootCalculationError(results)
-			a.emitMachineError(apperrors.ErrorCodeFor(rootErr), code, rootErr)
-		}
-	}
+	a.emitComparisonFailure(code, results)
 	return code
+}
+
+func (a *Application) presentQuietOrRaw(
+	results []orchestration.CalculationResult,
+	best *orchestration.CalculationResult,
+	outputCfg cli.OutputConfig,
+	out io.Writer,
+) int {
+	if orchestration.HasResultMismatch(results) {
+		fmt.Fprintf(a.ErrWriter, "%s\n", orchestration.MismatchMessage)
+		a.emitMachineError(apperrors.ErrCodeVerifyFailed, apperrors.ExitErrorMismatch, mismatchError{})
+		return apperrors.ExitErrorMismatch
+	}
+	if outputCfg.OutputFile != "" && outputCfg.Format == config.FormatBin {
+		return apperrors.ExitSuccess
+	}
+	stdoutFmt := outputCfg.Format
+	if stdoutFmt == "" {
+		stdoutFmt = config.FormatNone
+	}
+	if stdoutFmt == config.FormatNone && outputCfg.Quiet && !outputCfg.FormatExplicit {
+		stdoutFmt = config.FormatSci
+	}
+	if err := cli.WriteFormattedSequenceOutput(out, best.Result, best.LucasResult, a.Config.N, outputCfg.Sequence, stdoutFmt, outputCfg.Precision); err != nil {
+		fmt.Fprintf(a.ErrWriter, "Error writing result: %v\n", err)
+		a.emitMachineError(apperrors.ErrorCodeFor(err), apperrors.ExitErrorGeneric, err)
+		return apperrors.ExitErrorGeneric
+	}
+	return apperrors.ExitSuccess
+}
+
+func (a *Application) emitComparisonFailure(code int, results []orchestration.CalculationResult) {
+	if code == apperrors.ExitSuccess {
+		return
+	}
+	if code == apperrors.ExitErrorMismatch {
+		a.emitMachineError(apperrors.ErrCodeVerifyFailed, code, mismatchError{})
+		return
+	}
+	rootErr := firstRootCalculationError(results)
+	a.emitMachineError(apperrors.ErrorCodeFor(rootErr), code, rootErr)
 }
 
 func firstRootCalculationError(results []orchestration.CalculationResult) error {
