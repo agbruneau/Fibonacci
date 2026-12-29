@@ -245,7 +245,7 @@ Read the rule as an order-of-magnitude justification for the table's shape, not
 as its formula: at the smallest reachable size the table picks K nearly **4×
 below** what the rule would ask for, and the two only converge (ratio 0.8–1.0)
 past a few hundred million bits. The same table is also read by `GetFFTParams`, which
-`internal/fibonacci/fft.go:executeDoublingStepFFT` calls with no 1800-word gate
+`internal/fibonacci/fft.go:executeTakahashiStepFFT` calls with no 1800-word gate
 at all — so on the FFT-only calculator path even smaller sizes are reachable,
 where the divergence is larger still.
 
@@ -527,7 +527,7 @@ Twenty-nine (**29**) non-test files (**25** `.go` + **4** `.s` assembly files: `
 
 Production files outside `internal/bigfft` importing it:
 
-- `internal/fibonacci/fft.go` -- `smartMultiply`/`smartSquare`, `executeTakahashi*StepFFT`, `executeTakahashiStepNTT` / `executeTakahashiFinalStepNTT` (`SqrNTTTo`, `MulNTTFinalTo`, `NTTThresholdWords`, `DiscardBumpAllocator`, `PurgeLargeWordPools`), `executeDoublingStepFFT`, lazy `warmFFTPoolsForOperandBits`
+- `internal/fibonacci/fft.go` -- `smartMultiply`/`smartSquare`, `executeTakahashi*StepFFT`, `executeTakahashiStepNTT` / `executeTakahashiFinalStepNTT` (`SqrNTTTo`, `MulNTTFinalTo`, `NTTThresholdWords`, `DiscardBumpAllocator`, `PurgeLargeWordPools`), lazy `warmFFTPoolsForOperandBits`
 - `internal/fibonacci/fastdoubling.go` -- holds `*bigfft.BumpAllocator` on `CalculationState`; `EstimateTransformBumpCapacity`, `ReserveLargeWordCap`, `ReleaseBumpAllocator`, `DiscardBumpAllocator`, `PurgeLargeWordPools`
 - `internal/fibonacci/strategy.go` -- `FFTOnlyStrategy.Multiply`/`Square` → `bigfft.MulTo`/`SqrTo`
 - `internal/fibonacci/options.go` -- `configureFFTCache` → `DefaultTransformCacheConfig` / `SetTransformCacheConfig`

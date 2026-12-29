@@ -391,7 +391,7 @@ internal/
   - `CoreCalculator` (exported extension point) — pure algorithm computation with callback-based progress
   - no registry interface of its own : `DefaultFactory` is consumed through `orchestration.CalculatorSource` and `app.CalculatorRegistry`, both defined by their consumers
   - `Multiplier` (narrow ISP) — multiply/square only
-  - `DoublingStepExecutor` (wide) — extends `Multiplier` with `ExecuteStep` and `ExecuteFinalStep` (`PERF-08`); internal `takahashiStepExecutor` extension powers Takahashi 2-squaring (`PERF-09`)
+  - `DoublingStepExecutor` (wide) — extends `Multiplier` with `ExecuteStep`, `ExecuteFinalStep`, and `ExecuteSequenceFinalStep` (`PERF-08`, `PERF-09`), directly powering Takahashi 2-squaring
 - **Key types:**
   - `FibCalculator` (decorator) — wraps `CoreCalculator` with GC control, FFT cache config, pure-`uint64` small-N fast path (`n <= 93`), and nil-channel observer fast path (lazy FFT pool warming moved to actual `bigfft` entry points, `PERF-07`)
   - `FastDoublingCalculator` — Takahashi 2-squaring Fast Doubling with `uint64` prefix, 1-multiply final bit, and `stateCache` (GC-immune slot, arenas ≤ 4M words)
@@ -781,13 +781,10 @@ Multiplier (narrow interface)
    ├─ Square(z, x, opts) → (*big.Int, error)
    └─ Name() → string
 
-DoublingStepExecutor (wide interface, extends Multiplier)
+DoublingStepExecutor (wide interface, extends Multiplier; PERF-08, PERF-09)
    ├─ ExecuteStep(ctx, state, opts, inParallel) → error
-   └─ ExecuteFinalStep(ctx, state, nOdd, opts, inParallel) → error   (PERF-08)
-
-takahashiStepExecutor (internal extension implemented by both built-in strategies, PERF-09)
-   ├─ executeTakahashiStep(ctx, state, opts, inParallel) → error
-   └─ executeTakahashiFinalStep(ctx, state, nOdd, signMinus, opts, inParallel) → error
+   ├─ ExecuteFinalStep(ctx, state, nOdd, signMinus, opts, inParallel) → error
+   └─ ExecuteSequenceFinalStep(ctx, state, nOdd, signMinus, opts, inParallel, seq) → (SequenceResult, error)
 
 Implementations:
    ├─ AdaptiveStrategy:  FK.BitLen() > FFTThreshold (220,000) → executeTakahashi*StepFFT (4/3 transforms)
@@ -1011,7 +1008,7 @@ FibCalc uses a layered testing approach with **165 `*_test.go` files** (`44,869`
 - **Unit tests:** extensive table-driven tests across all 24 packages (including `ntt_primes_test.go`, `ntt_3p64_test.go`, `ntt_kernels_asm_test.go`, `ntt_integration_test.go`, `fibc_test.go`, `lucc_test.go`, `oracle_test.go`, `lucas_test.go`, `invariants_test.go`, plus `24/24` packages green under `GOARCH=386`).
 - **Golden file tests:** 26 canonical expected Fibonacci outputs (`N <= 200,000`, `internal/fibonacci/testdata/fibonacci_golden.json`), plus CLI output goldens.
 - **Fuzz testing:** **7** Go fuzz targets (`FuzzFastDoublingConsistency`, `FuzzFFTBasedConsistency`, `FuzzFibonacciIdentities`, `FuzzProgressMonotonicity`, `FuzzMul`, `FuzzSqr`, `FuzzNTTMulSqr`).
-- **Property-based tests:** `gopter` checks mathematical invariants (e.g., Cassini identity).
+- **Property-based tests:** `pgregory.net/rapid` checks mathematical invariants (e.g., Cassini identity).
 - **Benchmarks & Allocation Guards:** `testing.AllocsPerRun`, escape-analysis checks, cold-allocation subprocess tests (`TestColdAlloc_FastDoubling100K`, `TestColdAlloc_GMPCalculator1M`), and ABBA `benchstat` protocol (`ADR-0015 D7`).
 - **Race detector & AST guards:** `go test -race -shuffle=on -count=1 ./...` + AST checks banning `runtime.ReadMemStats` in `memory/` and `tui/` (`PERF-01`, `PERF-06`).
 - **E2E tests:** build and execute binary subprocesses in `test/e2e`.
@@ -1082,7 +1079,7 @@ From `go.mod`, direct dependencies are:
 | `github.com/charmbracelet/bubbles` | Bubble Tea UI components (TUI) |
 | `github.com/charmbracelet/bubbletea` | TUI framework (Elm architecture runtime) |
 | `github.com/charmbracelet/lipgloss` | Terminal styling/theme for TUI |
-| `github.com/leanovate/gopter` | Property-based testing |
+| `pgregory.net/rapid` | Property-based testing |
 | `github.com/ncw/gmp` | Optional GMP big integer backend (`gmp` build tag) |
 | `github.com/shirou/gopsutil/v4` | Host CPU/memory sampling, called directly from `internal/tui` |
 | `golang.org/x/sys` | Low-level OS/CPU support (including CPU feature usage) |
@@ -1127,7 +1124,7 @@ From `go.mod`, direct dependencies are:
 
 ### ADR-008: Framework Pattern for Algorithm Loops
 - **Context:** Fast Doubling and FFT-Based algorithms shared identical loop structures with different multiplication strategies.
-- **Decision:** `DoublingFramework` (Takahashi 2-squaring via `takahashiStepExecutor`, `PERF-09`, with 3-product `DoublingStepExecutor` fallback) and `MatrixFramework` (`PERF-08` endpoints) own bit-iteration, progress reporting, and context checks.
+- **Decision:** `DoublingFramework` (Takahashi 2-squaring via `DoublingStepExecutor`, `PERF-09`) and `MatrixFramework` (`PERF-08` endpoints) own bit-iteration, progress reporting, and context checks.
 
 ### ADR-009: Hardware heuristic for the default thresholds
 - **Context:** Thresholds left at 0 (auto) should reflect empirical crossover behavior without needing a benchmark on every run.

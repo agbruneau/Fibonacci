@@ -176,7 +176,7 @@ framework := NewDoublingFramework(strategy)
 result, err := framework.ExecuteDoublingLoop(ctx, reporter, n, opts, state, inParallel)
 ```
 
-Both `AdaptiveStrategy` (`FastDoublingCalculator`) and `FFTOnlyStrategy` (`FFTBasedCalculator`) implement the internal `takahashiStepExecutor` extension (`executeTakahashiStep` / `executeTakahashiFinalStep`), so `ExecuteDoublingLoop` runs Takahashi's 2-squaring recurrence unconditionally on both production calculators (`PERF-09`, `ADR-0015 D2 (a)`). Custom external strategies that only implement the exported `DoublingStepExecutor` (`ExecuteStep` + `ExecuteFinalStep`, `PERF-08`) seamlessly run the 3-product fallback loop with 1-multiply/2-squaring final-bit specialization.
+Both `AdaptiveStrategy` (`FastDoublingCalculator`) and `FFTOnlyStrategy` (`FFTBasedCalculator`) implement `DoublingStepExecutor` (`ExecuteStep`, `ExecuteFinalStep`, and `ExecuteSequenceFinalStep`), so `ExecuteDoublingLoop` runs Takahashi's 2-squaring recurrence unconditionally on both production calculators (`PERF-09`, `ADR-0015 D2 (a)`) with 1-multiply/2-squaring final-bit specialization.
 
 Before allocating or mutating any `big.Int` buffers inside the loop, `advanceUint64Prefix` (`PERF-08`) processes the leading MSB bits of `n` in pure `uint64` registers while the resulting index stays `<= 92` (or `<= 93` on `i == 0`), skipping the first 6–7 `big.Int` iterations with zero allocations.
 

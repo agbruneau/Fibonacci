@@ -17,7 +17,7 @@ C4Container
         Container(bigfft, "FFT & NTT Engine", "internal/bigfft", "Recursive Fermat FFT (<=192M words), 3-prime 64-bit 5-smooth 4-step NTT (>192M words) + amd64/arm64 ASM (ADR-0018), LRU cache")
         Container(cli, "CLI Presentation", "internal/cli", "Spinner, progress bar, ETA, FIBC/LUCC v1 binary (-format bin), TitanCert v1/v1.1/v1.2 (-verify) & O(1) sci formatting, -list/-range")
         Container(tui, "TUI Presentation", "internal/tui", "Bubble Tea Elm architecture, dashboard panels, non-STW runtime/metrics")
-        Container(calib, "Calibration", "internal/calibration", "Benchmarking, threshold estimation, v5 profile persistence")
+        Container(calib, "Calibration", "internal/calibration", "Benchmarking, threshold estimation, v6 profile persistence")
         Container(support, "Leaf Packages", "internal/*", "apperrors, clock, fibc, format, metrics, oracle, progress, ui, testutil, fibonacci/memory, fibonacci/fibmath, cli/completion — every one has zero internal imports except fibonacci/memory, which imports fibonacci/fibmath")
     }
 

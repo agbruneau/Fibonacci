@@ -1205,6 +1205,27 @@ func TestNormalizeFailureCode_NeverOK(t *testing.T) {
 		t.Errorf("colab run !raw.OK returned %+v", runRes)
 	}
 
+	// 3b. Empty stdout or invalid JSON in colab probe & run with exit 0 -> fail-closed (ErrorCode != OK).
+	for _, tc := range []struct {
+		name   string
+		stdout []byte
+	}{
+		{"empty_stdout", nil},
+		{"invalid_json", []byte("{not-json")},
+	} {
+		rBadColab := adapters.New(t.TempDir(), art).WithTestConfig("linux", func(_ context.Context, _ adapters.ProcessSpec) adapters.ProcessResult {
+			return adapters.ProcessResult{ExitCode: 0, Stdout: tc.stdout}
+		}, adapters.BinaryOverrides{})
+		pBad := rBadColab.ExecuteTarget(t.Context(), "j_p_"+tc.name, domain.CreateJobRequestDTO{N: "0"}, domain.TargetSpecDTO{TargetID: domain.TargetColabProbe, GPUTier: "L4", ConfirmSpendCU: true}, adapters.ExecutionCallbacks{})
+		if pBad.Status != domain.JobStatusFailed || pBad.ErrorCode != domain.ErrCodeRuntimeIO || pBad.ErrorMessage == "" {
+			t.Errorf("colab probe (%s, exit=0) = %+v, want Failed/ERR_RUNTIME_IO with explicit message", tc.name, pBad)
+		}
+		rBad := rBadColab.ExecuteTarget(t.Context(), "j_r_"+tc.name, domain.CreateJobRequestDTO{N: "10"}, domain.TargetSpecDTO{TargetID: domain.TargetColabGPU, GPUTier: "L4", ConfirmSpendCU: true}, adapters.ExecutionCallbacks{})
+		if rBad.Status != domain.JobStatusFailed || rBad.ErrorCode != domain.ErrCodeRuntimeIO || rBad.ErrorMessage == "" {
+			t.Errorf("colab run (%s, exit=0) = %+v, want Failed/ERR_RUNTIME_IO with explicit message", tc.name, rBad)
+		}
+	}
+
 	// 4. Invalid JSON in planGPU with exit 0 -> OK=false and non-OK warning code.
 	rPlan := adapters.New(t.TempDir(), art).WithTestConfig("linux", func(_ context.Context, _ adapters.ProcessSpec) adapters.ProcessResult {
 		return adapters.ProcessResult{ExitCode: 0, Stdout: []byte("{not-json")}

@@ -60,7 +60,6 @@ Let $T(n)$ be the time to compute $F(n)$, with operands halving going backwards 
    - Leading bits (`k <= 92` / final `n <= 93`) run in pure `uint64` registers (`advanceUint64Prefix`).
    - Every interior bit performs **2 squarings** ($a^2, c^2$, i.e. 4 FFT transforms) followed by fused word-level combination (`takahashiCombine`, parallelized in 2 passes above `65,536` words in `ADR-0017`).
    - The final bit (`i == 0`) performs **1 multiplication** (3 FFT transforms) for both even and odd `n`, yielding total FFT-model work $\le \frac{7}{6} M(\gamma n)$ [[7]](../REFERENCES.md#ref-7) — matching GMP `mpz_fib_ui`'s operation count [[11]](../REFERENCES.md#ref-11) (see [FAST_DOUBLING.md § Against the two-squaring formulations](FAST_DOUBLING.md#against-the-two-squaring-formulations)).
-   - The legacy 3-product `(F(k), F(k+1))` loop is retained only as a compatibility fallback for external custom `DoublingStepExecutor` implementations that do not implement the internal `takahashiStepExecutor` extension.
 
 2. **Matrix Exponentiation (`"matrix"` — `ADR-0016` specializations)**:
    - Every interior squaring of $Q^{2^i}$ uses `knownFibDet` (`squareFibPowerMatrix`): **2 squarings** ($b^2, d^2$, omitting the largest entry $a^2$).

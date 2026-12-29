@@ -203,7 +203,7 @@ func TestMerkleBuilderRapid(t *testing.T) {
 				}
 
 				// 4. Forged non-final short chunk proof (matching its own forged root)
-				// must fail closed on non-final length invariant (M-PROP-2).
+				// must fail closed on non-final length invariant (non-final length mutation #2).
 				if chunkSize >= 2 && total >= 2 {
 					shortLen := rapid.IntRange(1, chunkSize-1).Draw(rt, "shortLen")
 					shortChunk := make([]byte, shortLen)

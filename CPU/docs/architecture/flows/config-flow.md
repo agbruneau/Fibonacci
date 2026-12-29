@@ -7,7 +7,7 @@ flowchart LR
     subgraph Sources["Configuration Sources — UNIFORM precedence, the 3 thresholds included since audit M-03 (2026-09)"]
         S1["1. CLI Flags<br/>--threshold, --fft-threshold, --strassen-threshold,<br/>-format none|bin|sci, -precision, -list, -range, --memory-limit<br/>+ every other flag: highest priority"]
         S2["2. Environment Variables<br/>FIBCALC_* prefix — read only when the<br/>matching flag is absent from argv.<br/>Marks the threshold explicit, same as a flag"]
-        S3["3. Cached Calibration Profile (v5)<br/>~/.fibcalc_calibration.json — fills ONLY the<br/>thresholds whose *Explicit marker is false<br/>calibration.go:applyProfileThresholds"]
+        S3["3. Cached Calibration Profile (v6)<br/>~/.fibcalc_calibration.json — fills ONLY the<br/>thresholds whose *Explicit marker is false<br/>calibration.go:applyProfileThresholds"]
         S4["4. Adaptive Hardware Estimation<br/>CPU cores, word size (16384/32768, 220K/110K, 1024/2048)<br/>fills zeros only"]
         S5["5. Static Defaults<br/>constants.go (16384 / 220000 / 1024)"]
     end

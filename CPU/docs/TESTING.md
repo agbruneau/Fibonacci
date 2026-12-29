@@ -8,7 +8,7 @@ regression tests on every gate plus scheduled/manual mutation fuzzing (see
 [Fuzz Testing](#fuzz-testing)), property-based
 testing, panic-contract testing, an architecture-layering gate, benchmark
 testing, and end-to-end testing. The test suite spans **165 test files** across the
-**24 packages** (`22` production; `44,869` test LOC, **`1,024` tests**, **`62` benchmarks**, **`7` fuzz targets** including `FuzzNTTMulSqr`, `4` `gopter` properties, `26` goldens `N <= 200,000` — recount with `git ls-files '*_test.go' | wc -l` rather
+**24 packages** (`22` production; `44,869` test LOC, **`1,024` tests**, **`62` benchmarks**, **`7` fuzz targets** including `FuzzNTTMulSqr`, `4` `pgregory.net/rapid` properties, `26` goldens `N <= 200,000` — recount with `git ls-files '*_test.go' | wc -l` rather
 than trusting a dated figure) and covered **92.0 % (Windows) / 92.0 % (WSL2) of statements**
 on `2026-12-28` (`go1.27.5`, post-[ADR-0018](adr/0018-ntt-asm-amd64-arm64.md) and `LUCC` v1 / `TitanCert v1.2`; prior readings: 93.9 % Win / 93.8 % WSL2 on `2026-12-23`, 93.4 % Win / 93.3 % WSL2 post-[ADR-0017](adr/0017-hybrid-fermat-ntt-scale-100b.md), 93.1 % WSL2 / 93.3 % Win at `5b93e9a`, 94.3 % on 2026-11-07, 96.0 % on 2026-10-11). Only the **90 %**
 floor is enforced — by `make coverage-check`, `scripts/check.ps1`, `scripts/check.sh`, and the CI
@@ -270,9 +270,9 @@ fails with one message for each.
   `TestMulRepanicsOnPostCondition` guard the sentinel list and the
   classifier behaviour. See [`docs/adr/0002-recover-strategy.md`](adr/0002-recover-strategy.md).
 
-## Property-Based Testing (gopter)
+## Property-Based Testing (pgregory.net/rapid)
 
-Property-based testing uses `github.com/leanovate/gopter` to verify mathematical properties with randomly generated inputs.
+Property-based testing uses `pgregory.net/rapid` to verify mathematical properties with randomly generated inputs.
 
 File: `internal/fibonacci/fibonacci_property_test.go`
 
@@ -296,22 +296,19 @@ F(n-1) * F(n+1) - F(n)^2 = (-1)^n
 This identity holds for all positive integers and provides a correctness guarantee independent of any reference implementation.
 
 ```go
-parameters := gopter.DefaultTestParameters()
-parameters.MinSuccessfulTests = 100
-properties := gopter.NewProperties(parameters)
-
-for _, calculator := range calculators {
-    properties.Property(
-        calculator.Name()+" satisfies Cassini's Identity",
-        prop.ForAll(func(n uint64) bool {
+for _, calculator := range allCalculators() {
+    t.Run(calculator.Name(), func(t *testing.T) {
+        t.Parallel()
+        rapid.Check(t, func(rt *rapid.T) {
+            n := rapid.Uint64Range(1, 25000).Draw(rt, "n")
             // Calculate F(n-1), F(n), F(n+1)
             // Verify: F(n-1)*F(n+1) - F(n)^2 == (-1)^n
-        }, gen.UInt64Range(1, 25000)),
-    )
+        })
+    })
 }
 ```
 
-- **MinSuccessfulTests**: 100 per property per calculator (300 per three-calculator property)
+- **Checks**: 100 per property per calculator (`rapid` default, 300 per three-calculator property)
 - **Input range**: n from 1 to 25,000
 - **All 3 calculators** verified independently (the GCD identity runs on Fast Doubling alone — it tests a mathematical property, not cross-implementation consistency)
 

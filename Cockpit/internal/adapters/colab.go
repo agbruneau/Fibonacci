@@ -565,17 +565,29 @@ func (r *Runner) resolveLeaseFilePath(leaseID string, useWSL bool) (string, erro
 	return p, nil
 }
 
+func unmarshalColabStdout(stdout []byte, dst any, label string) string {
+	if len(stdout) == 0 {
+		return label + " produced empty stdout"
+	}
+	if err := json.Unmarshal(stdout, dst); err != nil {
+		return fmt.Sprintf("parse %s JSON: %v", label, err)
+	}
+	return ""
+}
+
 func finalizeColabProbeResult(res domain.TargetResultDTO, ctxErr error, proc ProcessResult) domain.TargetResultDTO {
 	var raw rawColabProbe
-	parsed := len(proc.Stdout) > 0 && json.Unmarshal(proc.Stdout, &raw) == nil
-	if proc.Err != nil || proc.ExitCode != 0 || (parsed && !raw.OK) {
-		reason := ""
+	parseErrMsg := unmarshalColabStdout(proc.Stdout, &raw, "fibcolab probe")
+	parsed := parseErrMsg == ""
+	if proc.Err != nil || proc.ExitCode != 0 || !parsed || !raw.OK {
+		rawReason := ""
 		if parsed {
-			reason = raw.Reason
+			rawReason = raw.Reason
 		}
+		reason := firstNonEmpty(rawReason, parseErrMsg)
 		structured := ExtractStructuredErrorCode(proc.Stdout, proc.Stderr)
 		res.ErrorCode = NormalizeFailureCode(domain.EngineColab, proc.ExitCode, ctxErr, structured, proc.Stderr, reason, domain.ErrCodeRuntimeIO)
-		res.ErrorMessage = firstNonEmpty(reason, strings.TrimSpace(proc.Stderr), errString(proc.Err), fmt.Sprintf("fibcolab probe exited %d", proc.ExitCode))
+		res.ErrorMessage = firstNonEmpty(rawReason, strings.TrimSpace(proc.Stderr), errString(proc.Err), parseErrMsg, fmt.Sprintf("fibcolab probe exited %d", proc.ExitCode))
 		if res.ErrorCode == domain.ErrCodeCanceled {
 			res.Status = domain.JobStatusCanceled
 		}
@@ -583,28 +595,28 @@ func finalizeColabProbeResult(res domain.TargetResultDTO, ctxErr error, proc Pro
 	}
 	res.Status = domain.JobStatusCompleted
 	res.ErrorCode = domain.ErrCodeOK
-	if parsed {
-		res.Regime = raw.GPUName
-		if raw.ElapsedMS > 0 {
-			res.ElapsedMS = raw.ElapsedMS
-		}
-		res.PeakRAMBytes = uint64Ptr(raw.RAMTotalBytes)
+	res.Regime = raw.GPUName
+	if raw.ElapsedMS > 0 {
+		res.ElapsedMS = raw.ElapsedMS
 	}
+	res.PeakRAMBytes = uint64Ptr(raw.RAMTotalBytes)
 	res.ProofStatus = domain.ProofNone
 	return res
 }
 
 func finalizeColabRunResult(res domain.TargetResultDTO, certID string, ctxErr error, proc ProcessResult) domain.TargetResultDTO {
 	var raw rawColabRun
-	parsed := len(proc.Stdout) > 0 && json.Unmarshal(proc.Stdout, &raw) == nil
-	if proc.Err != nil || proc.ExitCode != 0 || (parsed && !raw.OK) {
-		reason := ""
+	parseErrMsg := unmarshalColabStdout(proc.Stdout, &raw, "fibcolab")
+	parsed := parseErrMsg == ""
+	if proc.Err != nil || proc.ExitCode != 0 || !parsed || !raw.OK {
+		rawReason := ""
 		if parsed {
-			reason = raw.Reason
+			rawReason = raw.Reason
 		}
+		reason := firstNonEmpty(rawReason, parseErrMsg)
 		structured := ExtractStructuredErrorCode(proc.Stdout, proc.Stderr)
 		res.ErrorCode = NormalizeFailureCode(domain.EngineColab, proc.ExitCode, ctxErr, structured, proc.Stderr, reason, domain.ErrCodeRuntimeIO)
-		res.ErrorMessage = firstNonEmpty(reason, strings.TrimSpace(proc.Stderr), errString(proc.Err), fmt.Sprintf("fibcolab exited %d", proc.ExitCode))
+		res.ErrorMessage = firstNonEmpty(rawReason, strings.TrimSpace(proc.Stderr), errString(proc.Err), parseErrMsg, fmt.Sprintf("fibcolab exited %d", proc.ExitCode))
 		if res.ErrorCode == domain.ErrCodeCanceled {
 			res.Status = domain.JobStatusCanceled
 		}
@@ -612,35 +624,33 @@ func finalizeColabRunResult(res domain.TargetResultDTO, certID string, ctxErr er
 	}
 	res.Status = domain.JobStatusCompleted
 	res.ErrorCode = domain.ErrCodeOK
-	if parsed {
-		applyColabLucasFields(&res, &raw)
-		if res.Sequence != domain.SequenceLucas {
-			res.Bitlen = uint64Ptr(raw.Bitlen)
-			res.Limbs = uint64Ptr(raw.Limbs)
-		}
-		res.Sci = raw.Sci
-		res.SciPrecision = raw.SciPrecision
-		res.FIBCSHA256 = raw.FIBCSHA256
-		res.BoundarySHA256 = raw.BoundarySHA256
-		res.MerkleRootSHA256 = raw.MerkleRootSHA256
-		res.ProofStatus = firstNonEmpty(raw.ProofStatus, domain.ProofRemoteCertConsistent)
-		res.Ed25519Verified = boolPtr(raw.Ed25519Verified)
-		res.DiskReleased = raw.RemotePurged
-		if raw.ElapsedMS > 0 {
-			res.ElapsedMS = raw.ElapsedMS
-		}
-		if raw.GPU != nil {
-			res.Regime = raw.GPU.Regime
-			res.PeakRAMBytes = uint64Ptr(raw.GPU.PeakRAMBytes)
-			res.PeakDiskBytes = uint64Ptr(raw.GPU.PeakDiskBytes)
-		} else if raw.CPU != nil {
-			res.Regime = raw.CPU.Regime
-			res.PeakRAMBytes = uint64Ptr(raw.CPU.PeakRAMBytes)
-			res.PeakDiskBytes = uint64Ptr(raw.CPU.PeakDiskBytes)
-		}
-		if certID != "" {
-			res.CertArtifactID = certID
-		}
+	applyColabLucasFields(&res, &raw)
+	if res.Sequence != domain.SequenceLucas {
+		res.Bitlen = uint64Ptr(raw.Bitlen)
+		res.Limbs = uint64Ptr(raw.Limbs)
+	}
+	res.Sci = raw.Sci
+	res.SciPrecision = raw.SciPrecision
+	res.FIBCSHA256 = raw.FIBCSHA256
+	res.BoundarySHA256 = raw.BoundarySHA256
+	res.MerkleRootSHA256 = raw.MerkleRootSHA256
+	res.ProofStatus = firstNonEmpty(raw.ProofStatus, domain.ProofRemoteCertConsistent)
+	res.Ed25519Verified = boolPtr(raw.Ed25519Verified)
+	res.DiskReleased = raw.RemotePurged
+	if raw.ElapsedMS > 0 {
+		res.ElapsedMS = raw.ElapsedMS
+	}
+	if raw.GPU != nil {
+		res.Regime = raw.GPU.Regime
+		res.PeakRAMBytes = uint64Ptr(raw.GPU.PeakRAMBytes)
+		res.PeakDiskBytes = uint64Ptr(raw.GPU.PeakDiskBytes)
+	} else if raw.CPU != nil {
+		res.Regime = raw.CPU.Regime
+		res.PeakRAMBytes = uint64Ptr(raw.CPU.PeakRAMBytes)
+		res.PeakDiskBytes = uint64Ptr(raw.CPU.PeakDiskBytes)
+	}
+	if certID != "" {
+		res.CertArtifactID = certID
 	}
 	return res
 }
