@@ -20,11 +20,11 @@ description: "Vérifie formellement par model checking TLA+ (TLC) la sûreté et
   - `Cockpit/internal/adapters/colab.go` :: `ColabGracePeriod`, `executeColab`, `ColabStop`
   - `Cockpit/internal/adapters/embedded/wsl_supervisor.py` :: `parse_args` (`--grace-seconds`), `watch_stdin`, `terminate_group`, `safe_cleanup`
   - `formal/tla/GCController.tla`, `formal/tla/GCController.cfg`, `formal/tla/GCController_SharedBug.cfg`, `formal/tla/CockpitScheduler.tla`, `formal/tla/CockpitScheduler.cfg`, `formal/tla/ProcessSupervision.tla`, `formal/tla/ProcessSupervision.cfg`
-- **Commit de synchronisation (`sync_commit`) :** `9640bc1f337515497151ffb3e78097783288203d`
+- **Commit de synchronisation (`sync_commit`) :** `f8d0f0ad6d82aec4b0b4f51e11376a363e164e24`
 - **Contrôle de dérive :**
 
 ```powershell
-git diff 9640bc1f337515497151ffb3e78097783288203d..HEAD -- CPU/internal/fibonacci/memory/gc_control.go Cockpit/internal/scheduler/scheduler.go Cockpit/internal/adapters/proc.go Cockpit/internal/adapters/proc_windows.go Cockpit/internal/adapters/proc_unix.go Cockpit/internal/adapters/colab.go Cockpit/internal/adapters/embedded/wsl_supervisor.py
+git diff f8d0f0ad6d82aec4b0b4f51e11376a363e164e24..HEAD -- CPU/internal/fibonacci/memory/gc_control.go Cockpit/internal/scheduler/scheduler.go Cockpit/internal/adapters/proc.go Cockpit/internal/adapters/proc_windows.go Cockpit/internal/adapters/proc_unix.go Cockpit/internal/adapters/colab.go Cockpit/internal/adapters/embedded/wsl_supervisor.py
 ```
 
 ## Exécution
