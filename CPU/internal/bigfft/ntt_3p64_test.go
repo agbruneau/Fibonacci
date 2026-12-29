@@ -1,9 +1,12 @@
 package bigfft
 
 import (
+	"context"
+	"errors"
 	"math/big"
 	"math/bits"
 	"testing"
+	"time"
 )
 
 func makePatternWords(seed uint64, wordCount int) []big.Word {
@@ -258,6 +261,206 @@ func TestNTTThresholdRouting(t *testing.T) {
 	gotSqrTo := new(big.Int)
 	if _, err = SqrTo(gotSqrTo, x); err != nil || gotSqrTo.Cmp(wantSqr) != 0 {
 		t.Fatalf("SqrTo via NTT failed: err=%v", err)
+	}
+}
+
+func TestBigfftMulSqrToContext_CancelAndCompact(t *testing.T) {
+	origNTT := NTTThresholdWords()
+	origFFT := getFFTThreshold()
+	cache := GetTransformCache()
+	origCacheCfg := cache.Config()
+	t.Cleanup(func() {
+		SetNTTThresholdWords(origNTT)
+		SetFFTThreshold(origFFT)
+		SetTransformCacheConfig(origCacheCfg)
+		cache.Clear()
+	})
+
+	// 1. Historical Mul/MulTo/Sqr/SqrTo/MulUncached keep their 1800-word guard,
+	// while MulFFTToContext and SqrFFTToContext bypass it.
+	t.Run("Default1800GuardPreserved", func(t *testing.T) {
+		if got := FFTThresholdWords(); got != 1800 {
+			t.Fatalf("FFTThresholdWords() = %d, want 1800", got)
+		}
+		SetFFTThreshold(defaultFFTThresholdWords)
+		SetNTTThresholdWords(origNTT)
+		SetTransformCacheConfig(TransformCacheConfig{MaxEntries: 64, MinBitLen: 0, Enabled: true})
+		cache.Clear()
+
+		x := makeBigInt(17, 200)
+		y := makeBigInt(19, 200)
+		wantMul := new(big.Int).Mul(x, y)
+		wantSqr := new(big.Int).Mul(x, x)
+
+		if got, err := Mul(x, y); err != nil || got.Cmp(wantMul) != 0 {
+			t.Fatalf("Mul(200w): err=%v cmp=%d", err, got.Cmp(wantMul))
+		}
+		if got, err := MulTo(new(big.Int), x, y); err != nil || got.Cmp(wantMul) != 0 {
+			t.Fatalf("MulTo(200w): err=%v cmp=%d", err, got.Cmp(wantMul))
+		}
+		if got, err := MulUncached(x, y); err != nil || got.Cmp(wantMul) != 0 {
+			t.Fatalf("MulUncached(200w): err=%v cmp=%d", err, got.Cmp(wantMul))
+		}
+		if got, err := Sqr(x); err != nil || got.Cmp(wantSqr) != 0 {
+			t.Fatalf("Sqr(200w): err=%v cmp=%d", err, got.Cmp(wantSqr))
+		}
+		if got, err := SqrTo(new(big.Int), x); err != nil || got.Cmp(wantSqr) != 0 {
+			t.Fatalf("SqrTo(200w): err=%v cmp=%d", err, got.Cmp(wantSqr))
+		}
+		if stats := cache.Stats(); stats.Hits != 0 || stats.Misses != 0 || stats.Size != 0 {
+			t.Fatalf("historical entry points bypassed 1800-word guard: %+v", stats)
+		}
+
+		ctx := context.Background()
+		if got, err := MulFFTToContext(ctx, new(big.Int), x, y, false); err != nil || got.Cmp(wantMul) != 0 {
+			t.Fatalf("MulFFTToContext(200w): err=%v", err)
+		}
+		if got, err := SqrFFTToContext(ctx, new(big.Int), x); err != nil || got.Cmp(wantSqr) != 0 {
+			t.Fatalf("SqrFFTToContext(200w): err=%v", err)
+		}
+		if stats := cache.Stats(); stats.Size == 0 {
+			t.Fatalf("MulFFTToContext/SqrFFTToContext did not enter FFT below 1800 words: %+v", stats)
+		}
+	})
+
+	// 2. Pre-flight cancellation and compact vs direct parity at SetNTTThresholdWords(256).
+	t.Run("PreFlightAndCompactParity", func(t *testing.T) {
+		SetFFTThreshold(64)
+		SetNTTThresholdWords(256)
+		SetTransformCacheConfig(TransformCacheConfig{MaxEntries: 64, MinBitLen: 0, Enabled: false})
+		cache.Clear()
+
+		xFermat := makeBigInt(23, 100) // wordLen = 200 < 256 -> Fermat
+		yFermat := makeBigInt(29, 100)
+		xNTT := makeBigInt(31, 200) // wordLen = 400 >= 256 -> NTT
+		yNTT := makeBigInt(37, 200)
+
+		for _, regime := range []struct {
+			name string
+			x, y *big.Int
+		}{
+			{"Fermat", xFermat, yFermat},
+			{"NTT", xNTT, yNTT},
+		} {
+			wantMul := new(big.Int).Mul(regime.x, regime.y)
+			wantSqr := new(big.Int).Mul(regime.x, regime.x)
+
+			for _, compact := range []bool{false, true} {
+				gotMulTo, err := MulToContext(context.Background(), new(big.Int), regime.x, regime.y, compact)
+				if err != nil || gotMulTo.Cmp(wantMul) != 0 {
+					t.Fatalf("%s MulToContext(compact=%v) failed: err=%v", regime.name, compact, err)
+				}
+				gotMulFFT, err := MulFFTToContext(context.Background(), new(big.Int), regime.x, regime.y, compact)
+				if err != nil || gotMulFFT.Cmp(wantMul) != 0 {
+					t.Fatalf("%s MulFFTToContext(compact=%v) failed: err=%v", regime.name, compact, err)
+				}
+			}
+			if got, err := MulUncachedContext(context.Background(), regime.x, regime.y); err != nil || got.Cmp(wantMul) != 0 {
+				t.Fatalf("%s MulUncachedContext failed: err=%v", regime.name, err)
+			}
+			if got, err := SqrToContext(context.Background(), new(big.Int), regime.x); err != nil || got.Cmp(wantSqr) != 0 {
+				t.Fatalf("%s SqrToContext failed: err=%v", regime.name, err)
+			}
+			if got, err := SqrFFTToContext(context.Background(), new(big.Int), regime.x); err != nil || got.Cmp(wantSqr) != 0 {
+				t.Fatalf("%s SqrFFTToContext failed: err=%v", regime.name, err)
+			}
+
+			cctx, cancel := context.WithCancel(context.Background())
+			cancel()
+
+			for _, compact := range []bool{false, true} {
+				if _, err := MulToContext(cctx, new(big.Int), regime.x, regime.y, compact); !errors.Is(err, context.Canceled) {
+					t.Fatalf("%s pre-canceled MulToContext(compact=%v) got %v, want context.Canceled", regime.name, compact, err)
+				}
+				if _, err := MulFFTToContext(cctx, new(big.Int), regime.x, regime.y, compact); !errors.Is(err, context.Canceled) {
+					t.Fatalf("%s pre-canceled MulFFTToContext(compact=%v) got %v, want context.Canceled", regime.name, compact, err)
+				}
+			}
+			if _, err := MulUncachedContext(cctx, regime.x, regime.y); !errors.Is(err, context.Canceled) {
+				t.Fatalf("%s pre-canceled MulUncachedContext got %v, want context.Canceled", regime.name, err)
+			}
+			if _, err := SqrToContext(cctx, new(big.Int), regime.x); !errors.Is(err, context.Canceled) {
+				t.Fatalf("%s pre-canceled SqrToContext got %v, want context.Canceled", regime.name, err)
+			}
+			if _, err := SqrFFTToContext(cctx, new(big.Int), regime.x); !errors.Is(err, context.Canceled) {
+				t.Fatalf("%s pre-canceled SqrFFTToContext got %v, want context.Canceled", regime.name, err)
+			}
+		}
+	})
+
+	// 3. In-flight cancellation across all 5 *Context functions in both Fermat and NTT regimes.
+	assertInFlightCancel := func(t *testing.T, name string, fn func(ctx context.Context, words int) error) {
+		t.Helper()
+		for words := 32_768; words <= 1_048_576; words *= 2 {
+			ctx, cancel := context.WithCancel(context.Background())
+			timer := time.AfterFunc(time.Millisecond, cancel)
+			err := fn(ctx, words)
+			timer.Stop()
+			cancel()
+			if errors.Is(err, context.Canceled) {
+				return
+			}
+			if err != nil {
+				t.Fatalf("%s(words=%d) unexpected error: %v", name, words, err)
+			}
+		}
+		t.Fatalf("%s completed before in-flight cancellation could fire even at 1M words", name)
+	}
+
+	for _, regime := range []struct {
+		name      string
+		nttThresh int
+	}{
+		{"FermatInFlight", 1 << 30},
+		{"NTTInFlight", 256},
+	} {
+		t.Run(regime.name, func(t *testing.T) {
+			SetFFTThreshold(64)
+			SetNTTThresholdWords(regime.nttThresh)
+			SetTransformCacheConfig(TransformCacheConfig{MaxEntries: 16, MinBitLen: 0, Enabled: false})
+			cache.Clear()
+
+			assertInFlightCancel(t, "MulToContext_Direct", func(ctx context.Context, words int) error {
+				x := makeBigInt(51, words)
+				y := makeBigInt(52, words)
+				_, err := MulToContext(ctx, new(big.Int), x, y, false)
+				return err
+			})
+			assertInFlightCancel(t, "MulToContext_Compact", func(ctx context.Context, words int) error {
+				x := makeBigInt(53, words)
+				y := makeBigInt(54, words)
+				_, err := MulToContext(ctx, new(big.Int), x, y, true)
+				return err
+			})
+			assertInFlightCancel(t, "MulFFTToContext_Direct", func(ctx context.Context, words int) error {
+				x := makeBigInt(55, words)
+				y := makeBigInt(56, words)
+				_, err := MulFFTToContext(ctx, new(big.Int), x, y, false)
+				return err
+			})
+			assertInFlightCancel(t, "MulFFTToContext_Compact", func(ctx context.Context, words int) error {
+				x := makeBigInt(57, words)
+				y := makeBigInt(58, words)
+				_, err := MulFFTToContext(ctx, new(big.Int), x, y, true)
+				return err
+			})
+			assertInFlightCancel(t, "MulUncachedContext", func(ctx context.Context, words int) error {
+				x := makeBigInt(59, words)
+				y := makeBigInt(60, words)
+				_, err := MulUncachedContext(ctx, x, y)
+				return err
+			})
+			assertInFlightCancel(t, "SqrToContext", func(ctx context.Context, words int) error {
+				x := makeBigInt(61, words)
+				_, err := SqrToContext(ctx, new(big.Int), x)
+				return err
+			})
+			assertInFlightCancel(t, "SqrFFTToContext", func(ctx context.Context, words int) error {
+				x := makeBigInt(62, words)
+				_, err := SqrFFTToContext(ctx, new(big.Int), x)
+				return err
+			})
+		})
 	}
 }
 

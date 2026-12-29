@@ -344,7 +344,7 @@ func executeTakahashiSequenceFinalNTT(
 	if err := ctx.Err(); err != nil {
 		return SequenceResult{}, fmt.Errorf("canceled before final Takahashi NTT step: %w", err)
 	}
-	compact := memLimitBytes > 0 && memLimitBytes < compactNTTMemoryThreshold
+	compact := shouldUseCompactNTT(memLimitBytes)
 
 	var (
 		aCopy, cCopy []big.Word
@@ -639,6 +639,7 @@ func (f *MatrixFramework) ExecuteMatrixLoopSequence(
 	exponent := n - 1
 	numBits := bits.Len64(exponent)
 	normalizedOpts := normalizeOptions(opts)
+	ctx = withCompactNTT(ctx, shouldUseCompactNTT(normalizedOpts.MemoryLimitBytes))
 	useParallel := runtime.GOMAXPROCS(0) > 1 && normalizedOpts.ParallelThreshold > 0
 
 	lastReportedProgress := -1.0

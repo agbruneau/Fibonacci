@@ -13,7 +13,10 @@
 
 package bigfft
 
-import "sync/atomic"
+import (
+	"context"
+	"sync/atomic"
+)
 
 // fourier performs an unnormalized Fourier transform
 // of src, a length 1<<k vector of numbers modulo b^n+1
@@ -52,10 +55,6 @@ func fourierWithBumpCancel(dst, src []fermat, backward bool, n int, k uint, ba *
 	return fourierRecursiveUnifiedCancel(dst, src, backward, n, k, k, 0, tmp, tmp2, cancel)
 }
 
-func fftmul(x, y nat) (nat, error) {
-	return fftmulTo(nil, x, y)
-}
-
 // fftmulTo performs FFT multiplication of x and y, reusing dst as the
 // destination buffer if it has sufficient capacity. This reduces allocations
 // in iterative multiplication scenarios.
@@ -76,9 +75,18 @@ func fftmul(x, y nat) (nat, error) {
 // smartMultiply, defined in fibonacci/fft.go, from matrix_ops.go) and
 // calibration/microbench.go.
 func fftmulTo(dst, x, y nat) (nat, error) {
+	return fftmulToContext(context.Background(), dst, x, y, false)
+}
+
+func fftmulToContext(ctx context.Context, dst, x, y nat, compact bool) (nat, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 	wordLen := len(x) + len(y)
 	if nttShouldActivate(wordLen) {
-		return MulNTTFinalTo(dst, x, y, nil, nil, false)
+		return MulNTTFinalToContext(ctx, dst, x, y, nil, nil, compact)
 	}
 
 	k, m := fftSize(x, y)
@@ -93,7 +101,7 @@ func fftmulTo(dst, x, y nat) (nat, error) {
 	defer yp.Release()
 
 	// Use cached multiplication when cache is enabled
-	rp, err := xp.MulCachedWithBump(&yp, ba)
+	rp, err := xp.MulCachedWithBumpContext(ctx, &yp, ba)
 	if err != nil {
 		return nil, err
 	}
@@ -101,12 +109,15 @@ func fftmulTo(dst, x, y nat) (nat, error) {
 	return rp.IntTo(dst), nil
 }
 
-// fftmulUncached performs FFT multiplication of x and y without reading or
-// populating the global TransformCache.
-func fftmulUncached(x, y nat) (nat, error) {
+func fftmulUncachedContext(ctx context.Context, x, y nat) (nat, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 	wordLen := len(x) + len(y)
 	if nttShouldActivate(wordLen) {
-		return MulNTTFinalTo(nil, x, y, nil, nil, false)
+		return MulNTTFinalToContext(ctx, nil, x, y, nil, nil, false)
 	}
 
 	k, m := fftSize(x, y)
@@ -119,16 +130,40 @@ func fftmulUncached(x, y nat) (nat, error) {
 	yp := polyFromNatPooled(y, k, m)
 	defer yp.Release()
 
-	rp, err := xp.MulWithBump(&yp, ba)
+	n := valueSize(k, m, 2)
+	pv, err := xp.TransformWithBumpContext(ctx, n, ba)
+	if err != nil {
+		return nil, err
+	}
+	defer pv.Release()
+
+	qv, err := yp.TransformWithBumpContext(ctx, n, ba)
+	if err != nil {
+		return nil, err
+	}
+	defer qv.Release()
+
+	if ctx != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+	}
+
+	rv, err := pv.MulWithBump(&qv, ba)
+	if err != nil {
+		return nil, err
+	}
+	pv.Release()
+	qv.Release()
+	defer rv.Release()
+
+	rp, err := rv.InvTransformWithBumpContext(ctx, ba)
 	if err != nil {
 		return nil, err
 	}
 	defer rp.Release()
+	rp.M = m
 	return rp.IntTo(nil), nil
-}
-
-func fftsqr(x nat) (nat, error) {
-	return fftsqrTo(nil, x)
 }
 
 // fftsqrTo performs FFT squaring of x, reusing dst as the destination buffer
@@ -138,9 +173,18 @@ func fftsqr(x nat) (nat, error) {
 // Uses a bump allocator for temporary allocations to minimize GC pressure
 // and improve cache locality during the FFT computation.
 func fftsqrTo(dst, x nat) (nat, error) {
+	return fftsqrToContext(context.Background(), dst, x)
+}
+
+func fftsqrToContext(ctx context.Context, dst, x nat) (nat, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 	wordLen := 2 * len(x)
 	if nttShouldActivate(wordLen) {
-		return SqrNTTTo(dst, x)
+		return SqrNTTToContext(ctx, dst, x)
 	}
 
 	k, m := fftSizeSqr(x)
@@ -153,7 +197,7 @@ func fftsqrTo(dst, x nat) (nat, error) {
 	defer xp.Release()
 
 	// Use cached squaring when cache is enabled
-	rp, err := xp.SqrCachedWithBump(ba)
+	rp, err := xp.SqrCachedWithBumpContext(ctx, ba)
 	if err != nil {
 		return nil, err
 	}

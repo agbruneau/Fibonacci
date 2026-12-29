@@ -145,7 +145,7 @@ func executeParallel3(ctx context.Context, op1, op2, op3 func() error) error {
 // This allows using generics to eliminate code duplication between
 // multiplication and squaring task execution.
 type task interface {
-	execute() error
+	execute(ctx context.Context) error
 }
 
 // multiplicationTask represents a single multiplication operation
@@ -157,10 +157,13 @@ type multiplicationTask struct {
 }
 
 // execute performs the multiplication task.
-func (t *multiplicationTask) execute() error {
-	var err error
-	*t.dest, err = smartMultiply(*t.dest, t.a, t.b, t.fftThreshold)
-	return err
+func (t *multiplicationTask) execute(ctx context.Context) error {
+	res, err := smartMultiplyContext(ctx, *t.dest, t.a, t.b, t.fftThreshold, compactNTTFromContext(ctx))
+	if err != nil {
+		return err
+	}
+	*t.dest = res
+	return nil
 }
 
 // squaringTask represents a single squaring operation (x * x)
@@ -174,10 +177,13 @@ type squaringTask struct {
 }
 
 // execute performs the squaring task.
-func (t *squaringTask) execute() error {
-	var err error
-	*t.dest, err = smartSquare(*t.dest, t.x, t.fftThreshold)
-	return err
+func (t *squaringTask) execute(ctx context.Context) error {
+	res, err := smartSquareContext(ctx, *t.dest, t.x, t.fftThreshold)
+	if err != nil {
+		return err
+	}
+	*t.dest = res
+	return nil
 }
 
 // executeTasks executes a batch of tasks (multiplication or squaring) either
@@ -201,7 +207,7 @@ func executeTasks[T any, PT interface {
 }](ctx context.Context, tasks []T, inParallel bool) error {
 	if inParallel {
 		sem := getTaskSemaphore()
-		var g errgroup.Group
+		g, gctx := errgroup.WithContext(ctx)
 		for i := range tasks {
 			t := PT(&tasks[i])
 			g.Go(func() error {
@@ -213,10 +219,10 @@ func executeTasks[T any, PT interface {
 				// and the context could have been canceled in the meantime.
 				// Skipping this check would execute expensive multiplications
 				// after the caller has already abandoned the computation.
-				if err := ctx.Err(); err != nil {
+				if err := gctx.Err(); err != nil {
 					return err
 				}
-				return t.execute()
+				return t.execute(gctx)
 			})
 		}
 		return g.Wait()
@@ -225,7 +231,7 @@ func executeTasks[T any, PT interface {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := PT(&tasks[i]).execute(); err != nil {
+		if err := PT(&tasks[i]).execute(ctx); err != nil {
 			return err
 		}
 	}
@@ -250,7 +256,7 @@ func executeMixedTasks(ctx context.Context, sqrTasks []squaringTask, mulTasks []
 
 	if inParallel {
 		sem := getTaskSemaphore()
-		var g errgroup.Group
+		g, gctx := errgroup.WithContext(ctx)
 
 		// Execute squaring tasks in parallel
 		for i := range sqrTasks {
@@ -261,10 +267,10 @@ func executeMixedTasks(ctx context.Context, sqrTasks []squaringTask, mulTasks []
 				defer func() { <-sem }()
 				// Check for context cancellation after acquiring the semaphore
 				// (the token may have been held for a while during contention).
-				if err := ctx.Err(); err != nil {
+				if err := gctx.Err(); err != nil {
 					return err
 				}
-				return t.execute()
+				return t.execute(gctx)
 			})
 		}
 
@@ -277,10 +283,10 @@ func executeMixedTasks(ctx context.Context, sqrTasks []squaringTask, mulTasks []
 				defer func() { <-sem }()
 				// Check for context cancellation after acquiring the semaphore
 				// (the token may have been held for a while during contention).
-				if err := ctx.Err(); err != nil {
+				if err := gctx.Err(); err != nil {
 					return err
 				}
-				return t.execute()
+				return t.execute(gctx)
 			})
 		}
 
@@ -292,7 +298,7 @@ func executeMixedTasks(ctx context.Context, sqrTasks []squaringTask, mulTasks []
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := sqrTasks[i].execute(); err != nil {
+		if err := sqrTasks[i].execute(ctx); err != nil {
 			return err
 		}
 	}
@@ -300,7 +306,7 @@ func executeMixedTasks(ctx context.Context, sqrTasks []squaringTask, mulTasks []
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := mulTasks[i].execute(); err != nil {
+		if err := mulTasks[i].execute(ctx); err != nil {
 			return err
 		}
 	}

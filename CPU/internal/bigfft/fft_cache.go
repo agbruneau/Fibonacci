@@ -624,11 +624,22 @@ func (p *Poly) TransformCached(n int) (PolValues, error) {
 
 // TransformCachedWithBump is like TransformWithBump but uses the global cache.
 func (p *Poly) TransformCachedWithBump(n int, ba *BumpAllocator) (PolValues, error) {
+	return p.TransformCachedWithBumpContext(context.Background(), n, ba)
+}
+
+// TransformCachedWithBumpContext is like TransformCachedWithBump but honors ctx
+// cancellation before and during the underlying forward transform.
+func (p *Poly) TransformCachedWithBumpContext(ctx context.Context, n int, ba *BumpAllocator) (PolValues, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return PolValues{}, err
+		}
+	}
 	cache := GetTransformCache()
 
 	enabled, minBitLen := cache.cacheGate()
 	if !enabled || polyBitLen(p) < int64(minBitLen) {
-		return p.TransformWithBump(n, ba)
+		return p.TransformWithBumpContext(ctx, n, ba)
 	}
 
 	key := computePolyKey(p, p.K, n)
@@ -636,7 +647,7 @@ func (p *Poly) TransformCachedWithBump(n int, ba *BumpAllocator) (PolValues, err
 		return cached, nil
 	}
 
-	pv, err := p.TransformWithBump(n, ba)
+	pv, err := p.TransformWithBumpContext(ctx, n, ba)
 	if err != nil {
 		return PolValues{}, err
 	}
@@ -682,19 +693,36 @@ func (p *Poly) MulCached(q *Poly) (Poly, error) {
 
 // MulCachedWithBump multiplies p and q using cached transforms and bump allocator.
 func (p *Poly) MulCachedWithBump(q *Poly, ba *BumpAllocator) (Poly, error) {
+	return p.MulCachedWithBumpContext(context.Background(), q, ba)
+}
+
+// MulCachedWithBumpContext multiplies p and q using cached transforms and bump
+// allocator while honoring ctx cancellation across forward and inverse passes.
+func (p *Poly) MulCachedWithBumpContext(ctx context.Context, q *Poly, ba *BumpAllocator) (Poly, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return Poly{}, err
+		}
+	}
 	n := valueSize(p.K, p.M, 2)
 
-	pv, err := p.TransformCachedWithBump(n, ba)
+	pv, err := p.TransformCachedWithBumpContext(ctx, n, ba)
 	if err != nil {
 		return Poly{}, err
 	}
 	defer pv.Release()
 
-	qv, err := q.TransformCachedWithBump(n, ba)
+	qv, err := q.TransformCachedWithBumpContext(ctx, n, ba)
 	if err != nil {
 		return Poly{}, err
 	}
 	defer qv.Release()
+
+	if ctx != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return Poly{}, ctxErr
+		}
+	}
 
 	rv, err := pv.MulWithBump(&qv, ba)
 	if err != nil {
@@ -704,7 +732,7 @@ func (p *Poly) MulCachedWithBump(q *Poly, ba *BumpAllocator) (Poly, error) {
 	qv.Release()
 	defer rv.Release()
 
-	r, err := rv.InvTransformWithBump(ba)
+	r, err := rv.InvTransformWithBumpContext(ctx, ba)
 	if err != nil {
 		return Poly{}, err
 	}
@@ -739,13 +767,30 @@ func (p *Poly) SqrCached() (Poly, error) {
 
 // SqrCachedWithBump computes p*p using cached transform and bump allocator.
 func (p *Poly) SqrCachedWithBump(ba *BumpAllocator) (Poly, error) {
+	return p.SqrCachedWithBumpContext(context.Background(), ba)
+}
+
+// SqrCachedWithBumpContext computes p*p using cached transform and bump
+// allocator while honoring ctx cancellation across forward and inverse passes.
+func (p *Poly) SqrCachedWithBumpContext(ctx context.Context, ba *BumpAllocator) (Poly, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return Poly{}, err
+		}
+	}
 	n := valueSize(p.K, p.M, 2)
 
-	pv, err := p.TransformCachedWithBump(n, ba)
+	pv, err := p.TransformCachedWithBumpContext(ctx, n, ba)
 	if err != nil {
 		return Poly{}, err
 	}
 	defer pv.Release()
+
+	if ctx != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return Poly{}, ctxErr
+		}
+	}
 
 	rv, err := pv.SqrWithBump(ba)
 	if err != nil {
@@ -754,7 +799,7 @@ func (p *Poly) SqrCachedWithBump(ba *BumpAllocator) (Poly, error) {
 	pv.Release()
 	defer rv.Release()
 
-	r, err := rv.InvTransformWithBump(ba)
+	r, err := rv.InvTransformWithBumpContext(ctx, ba)
 	if err != nil {
 		return Poly{}, err
 	}

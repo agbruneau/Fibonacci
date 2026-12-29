@@ -20,6 +20,7 @@
 package bigfft
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -94,17 +95,7 @@ func Mul(x, y *big.Int) (res *big.Int, err error) {
 	if x == nil || y == nil {
 		return nil, errors.New("bigfft.Mul: nil operand")
 	}
-	defer func() {
-		if r := recover(); r != nil {
-			err = fermatPanicToError(r, "Mul")
-		}
-	}()
-	xwords := len(x.Bits())
-	ywords := len(y.Bits())
-	if t := getFFTThreshold(); xwords > t && ywords > t {
-		return mulFFT(x, y)
-	}
-	return new(big.Int).Mul(x, y), nil
+	return MulToContext(context.Background(), new(big.Int), x, y, false)
 }
 
 // MulUncached computes the product x*y using the FFT path above
@@ -114,18 +105,42 @@ func Mul(x, y *big.Int) (res *big.Int, err error) {
 //
 // Panic policy: see Mul.
 func MulUncached(x, y *big.Int) (res *big.Int, err error) {
+	return MulUncachedContext(context.Background(), x, y)
+}
+
+// MulUncachedContext computes x*y bypassing the global TransformCache while
+// honoring ctx cancellation in both Fermat and NTT regimes. Preserves the
+// defaultFFTThresholdWords guard when operands are below FFTThresholdWords().
+//
+// Panic policy: see Mul.
+func MulUncachedContext(ctx context.Context, x, y *big.Int) (res *big.Int, err error) {
 	if x == nil || y == nil {
-		return nil, errors.New("bigfft.MulUncached: nil operand")
+		return nil, errors.New("bigfft.MulUncachedContext: nil operand")
+	}
+	if ctx != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 	}
 	defer func() {
 		if r := recover(); r != nil {
-			err = fermatPanicToError(r, "MulUncached")
+			err = fermatPanicToError(r, "MulUncachedContext")
 		}
 	}()
 	xwords := len(x.Bits())
 	ywords := len(y.Bits())
 	if t := getFFTThreshold(); xwords > t && ywords > t {
-		return mulFFTUncached(x, y)
+		var xb, yb nat = x.Bits(), y.Bits()
+		zb, fftErr := fftmulUncachedContext(ctx, xb, yb)
+		if fftErr != nil {
+			return nil, fftErr
+		}
+		z := new(big.Int)
+		z.SetBits(zb)
+		if x.Sign()*y.Sign() < 0 {
+			z.Neg(z)
+		}
+		return z, nil
 	}
 	return new(big.Int).Mul(x, y), nil
 }
@@ -135,30 +150,59 @@ func MulUncached(x, y *big.Int) (res *big.Int, err error) {
 //
 // Panic policy: see Mul.
 func MulTo(z, x, y *big.Int) (res *big.Int, err error) {
+	return MulToContext(context.Background(), z, x, y, false)
+}
+
+// MulToContext computes x*y and stores the result in z while honoring ctx
+// cancellation and compact NTT mode, preserving the FFTThresholdWords() guard.
+//
+// Panic policy: see Mul.
+func MulToContext(ctx context.Context, z, x, y *big.Int, compact bool) (*big.Int, error) {
+	return mulToContext(ctx, z, x, y, compact, true, "MulToContext")
+}
+
+// MulFFTToContext computes x*y via Fermat FFT or 3-prime NTT and stores the
+// result in z without applying the 1800-word FFTThresholdWords() guard.
+//
+// Panic policy: see Mul.
+func MulFFTToContext(ctx context.Context, z, x, y *big.Int, compact bool) (*big.Int, error) {
+	return mulToContext(ctx, z, x, y, compact, false, "MulFFTToContext")
+}
+
+func mulToContext(ctx context.Context, z, x, y *big.Int, compact, enforceThreshold bool, name string) (res *big.Int, err error) {
 	if z == nil || x == nil || y == nil {
-		return nil, errors.New("bigfft.MulTo: nil operand")
+		return nil, fmt.Errorf("bigfft.%s: nil operand", name)
+	}
+	if ctx != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 	}
 	defer func() {
 		if r := recover(); r != nil {
-			err = fermatPanicToError(r, "MulTo")
+			err = fermatPanicToError(r, name)
 		}
 	}()
-	xwords := len(x.Bits())
-	ywords := len(y.Bits())
-	if t := getFFTThreshold(); xwords > t && ywords > t {
-		var xb, yb nat = x.Bits(), y.Bits()
-		// Reuse z's existing buffer if available
-		zb, err := fftmulTo(z.Bits(), xb, yb)
-		if err != nil {
-			return nil, err
+	if enforceThreshold {
+		xwords := len(x.Bits())
+		ywords := len(y.Bits())
+		if t := getFFTThreshold(); xwords <= t || ywords <= t {
+			return z.Mul(x, y), nil
 		}
-		z.SetBits(zb)
-		if x.Sign()*y.Sign() < 0 {
-			z.Neg(z)
-		}
+	} else if x.Sign() == 0 || y.Sign() == 0 {
+		z.SetInt64(0)
 		return z, nil
 	}
-	return z.Mul(x, y), nil
+	var xb, yb nat = x.Bits(), y.Bits()
+	zb, fftErr := fftmulToContext(ctx, z.Bits(), xb, yb, compact)
+	if fftErr != nil {
+		return nil, fftErr
+	}
+	z.SetBits(zb)
+	if x.Sign()*y.Sign() < 0 {
+		z.Neg(z)
+	}
+	return z, nil
 }
 
 // Sqr computes x*x and returns the result as a new *big.Int.
@@ -172,53 +216,61 @@ func Sqr(x *big.Int) (res *big.Int, err error) {
 	if x == nil {
 		return nil, errors.New("bigfft.Sqr: nil operand")
 	}
-	defer func() {
-		if r := recover(); r != nil {
-			err = fermatPanicToError(r, "Sqr")
-		}
-	}()
-	xwords := len(x.Bits())
-	if xwords > getFFTThreshold() {
-		return sqrFFT(x)
-	}
-	return new(big.Int).Mul(x, x), nil
+	return SqrToContext(context.Background(), new(big.Int), x)
 }
 
 // SqrTo computes x*x and stores the result in z.
 //
 // Panic policy: see Mul.
 func SqrTo(z, x *big.Int) (res *big.Int, err error) {
+	return SqrToContext(context.Background(), z, x)
+}
+
+// SqrToContext computes x*x and stores the result in z while honoring ctx
+// cancellation, preserving the FFTThresholdWords() guard.
+//
+// Panic policy: see Mul.
+func SqrToContext(ctx context.Context, z, x *big.Int) (*big.Int, error) {
+	return sqrToContext(ctx, z, x, true, "SqrToContext")
+}
+
+// SqrFFTToContext computes x*x via Fermat FFT or 3-prime NTT and stores the
+// result in z without applying the 1800-word FFTThresholdWords() guard.
+//
+// Panic policy: see Mul.
+func SqrFFTToContext(ctx context.Context, z, x *big.Int) (*big.Int, error) {
+	return sqrToContext(ctx, z, x, false, "SqrFFTToContext")
+}
+
+func sqrToContext(ctx context.Context, z, x *big.Int, enforceThreshold bool, name string) (res *big.Int, err error) {
 	if z == nil || x == nil {
-		return nil, errors.New("bigfft.SqrTo: nil operand")
+		return nil, fmt.Errorf("bigfft.%s: nil operand", name)
+	}
+	if ctx != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 	}
 	defer func() {
 		if r := recover(); r != nil {
-			err = fermatPanicToError(r, "SqrTo")
+			err = fermatPanicToError(r, name)
 		}
 	}()
-	xwords := len(x.Bits())
-	if xwords > getFFTThreshold() {
-		var xb nat = x.Bits()
-		zb, err := fftsqrTo(z.Bits(), xb)
-		if err != nil {
-			return nil, err
+	if enforceThreshold {
+		if len(x.Bits()) <= getFFTThreshold() {
+			return z.Mul(x, x), nil
 		}
-		z.SetBits(zb)
-		// x*x is always non-negative, no sign handling needed
+	} else if x.Sign() == 0 {
+		z.SetInt64(0)
 		return z, nil
 	}
-	return z.Mul(x, x), nil
-}
-
-func sqrFFT(x *big.Int) (*big.Int, error) {
 	var xb nat = x.Bits()
-	zb, err := fftsqr(xb)
-	if err != nil {
-		return nil, err
+	zb, fftErr := fftsqrToContext(ctx, z.Bits(), xb)
+	if fftErr != nil {
+		return nil, fftErr
 	}
-	z := new(big.Int)
 	z.SetBits(zb)
-	// x*x is always non-negative
+	// x*x is always non-negative, no sign handling needed
 	return z, nil
 }
 
@@ -272,34 +324,6 @@ func GetFFTParams(words int) (k uint, m int) {
 // For squaring, the result size is 2*len(x) words.
 func fftSizeSqr(x nat) (k uint, m int) {
 	return getFFTParams64(2 * int64(len(x)))
-}
-
-func mulFFT(x, y *big.Int) (*big.Int, error) {
-	var xb, yb nat = x.Bits(), y.Bits()
-	zb, err := fftmul(xb, yb)
-	if err != nil {
-		return nil, err
-	}
-	z := new(big.Int)
-	z.SetBits(zb)
-	if x.Sign()*y.Sign() < 0 {
-		z.Neg(z)
-	}
-	return z, nil
-}
-
-func mulFFTUncached(x, y *big.Int) (*big.Int, error) {
-	var xb, yb nat = x.Bits(), y.Bits()
-	zb, err := fftmulUncached(xb, yb)
-	if err != nil {
-		return nil, err
-	}
-	z := new(big.Int)
-	z.SetBits(zb)
-	if x.Sign()*y.Sign() < 0 {
-		z.Neg(z)
-	}
-	return z, nil
 }
 
 // A FFT size of K=1<<k is adequate when K is about 2*sqrt(N) where

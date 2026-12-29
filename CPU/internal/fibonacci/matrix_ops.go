@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"runtime"
+	"runtime/debug"
 	"sync/atomic"
 
 	"github.com/agbruneau/Fib/CPU/internal/bigfft"
@@ -81,6 +83,7 @@ type localFFTEntry struct {
 // within one matrix multiplication call using a fixed-size buffer (at most 14
 // distinct operands in 7-product Strassen or 8 in 2x2 multiplication).
 type localFFTCache struct {
+	ctx     context.Context
 	entries [14]localFFTEntry
 	count   int
 	k       uint
@@ -105,7 +108,11 @@ func (c *localFFTCache) get(x *big.Int) (*bigfft.PolValues, error) {
 	// same N (TUI replay, calibration, benchmarks — ADR-0010 R1) still hit
 	// cached forward transforms, while localFFTCache deduplicates intra-op
 	// operands (S1==m1.a, S3==m1.d, S4==m1.b, |S5|==|m2.d|) without extra locks.
-	pv, err := p.TransformCachedWithBump(c.nWords, c.ba)
+	ctx := c.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	pv, err := p.TransformCachedWithBumpContext(ctx, c.nWords, c.ba)
 	if err != nil {
 		return nil, err
 	}
@@ -137,6 +144,13 @@ type matrixFFTProduct struct {
 // sequential path, or the pool allocator when concurrent — writes into dst,
 // and restores the sign (PERF-10, ANOM-08).
 func fftMulSignedPolValues(dst *big.Int, m int, px, py *bigfft.PolValues, neg bool, ba *bigfft.BumpAllocator) error {
+	return fftMulSignedPolValuesContext(context.Background(), dst, m, px, py, neg, ba)
+}
+
+func fftMulSignedPolValuesContext(ctx context.Context, dst *big.Int, m int, px, py *bigfft.PolValues, neg bool, ba *bigfft.BumpAllocator) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	var (
 		v   bigfft.PolValues
 		err error
@@ -152,12 +166,16 @@ func fftMulSignedPolValues(dst *big.Int, m int, px, py *bigfft.PolValues, neg bo
 	}
 	defer v.Release()
 
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+
 	var p bigfft.Poly
 	if ba != nil {
 		ba.Reset()
-		p, err = v.InvTransformWithBump(ba)
+		p, err = v.InvTransformWithBumpContext(ctx, ba)
 	} else {
-		p, err = v.InvTransform()
+		p, err = v.InvTransformContext(ctx)
 	}
 	if err != nil {
 		return err
@@ -190,8 +208,8 @@ func matrixFFTBounds(products []matrixFFTProduct) (maxLW, maxRW, maxLB, maxRB in
 
 // prepareMatrixFFTProducts resolves zero/small products directly via math/big
 // and forward-transforms all FFT-eligible unique operands into cache (PERF-10).
-func prepareMatrixFFTProducts(ctx context.Context, cache *localFFTCache, products []matrixFFTProduct) error {
-	minWords := bigfft.FFTThresholdWords()
+// Options.FFTThreshold is the single authority (EX-C8.1).
+func prepareMatrixFFTProducts(ctx context.Context, cache *localFFTCache, products []matrixFFTProduct, fftThreshold int) error {
 	for i := range products {
 		pr := &products[i]
 		sx := pr.x.Sign()
@@ -200,7 +218,7 @@ func prepareMatrixFFTProducts(ctx context.Context, cache *localFFTCache, product
 			pr.dst.SetInt64(0)
 			continue
 		}
-		if len(pr.x.Bits()) <= minWords || len(pr.y.Bits()) <= minWords {
+		if fftThreshold > 0 && (pr.x.BitLen() <= fftThreshold || pr.y.BitLen() <= fftThreshold) {
 			pr.dst.Mul(pr.x, pr.y)
 			continue
 		}
@@ -236,7 +254,7 @@ func runMatrixFFTInverseProducts(ctx context.Context, m int, ba *bigfft.BumpAllo
 			if err := ctx.Err(); err != nil {
 				return fmt.Errorf("canceled during matrix FFT inverse transforms: %w", err)
 			}
-			if err := fftMulSignedPolValues(pr.dst, m, pr.px, pr.py, pr.neg, ba); err != nil {
+			if err := fftMulSignedPolValuesContext(ctx, pr.dst, m, pr.px, pr.py, pr.neg, ba); err != nil {
 				return err
 			}
 		}
@@ -256,53 +274,97 @@ func runMatrixFFTInverseProducts(ctx context.Context, m int, ba *bigfft.BumpAllo
 			if err := gctx.Err(); err != nil {
 				return err
 			}
-			return fftMulSignedPolValues(pr.dst, m, pr.px, pr.py, pr.neg, nil)
+			return fftMulSignedPolValuesContext(gctx, pr.dst, m, pr.px, pr.py, pr.neg, nil)
 		})
 	}
 	return g.Wait()
 }
 
+func releaseMatrixBumpForNTT(state *matrixState) {
+	if state.fftBump != nil {
+		bigfft.DiscardBumpAllocator(state.fftBump)
+		state.fftBump = nil
+		bigfft.PurgeLargeWordPools()
+		runtime.GC()
+		debug.FreeOSMemory()
+	}
+}
+
+func executeMatrixNTTProducts(ctx context.Context, state *matrixState, products []matrixFFTProduct, fftThreshold int) error {
+	releaseMatrixBumpForNTT(state)
+	compact := compactNTTFromContext(ctx)
+	for i := range products {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("canceled during matrix NTT products: %w", err)
+		}
+		pr := &products[i]
+		sx := pr.x.Sign()
+		sy := pr.y.Sign()
+		if sx == 0 || sy == 0 {
+			pr.dst.SetInt64(0)
+			continue
+		}
+		if fftThreshold > 0 && (pr.x.BitLen() <= fftThreshold || pr.y.BitLen() <= fftThreshold) {
+			pr.dst.Mul(pr.x, pr.y)
+			continue
+		}
+		prev := pr.dst.Bits()
+		outWords, err := bigfft.MulNTTFinalToContext(ctx, prev, pr.x.Bits(), pr.y.Bits(), nil, nil, compact)
+		if err != nil {
+			return err
+		}
+		if len(outWords) == 0 && cap(prev) > 0 {
+			pr.dst.SetBits(prev[:0])
+		} else {
+			pr.dst.SetBits(outWords)
+		}
+		if (sx < 0) != (sy < 0) && pr.dst.Sign() != 0 {
+			pr.dst.Neg(pr.dst)
+		}
+	}
+	return nil
+}
+
 // executeMatrixFFTProducts transforms all unique operands in products once via
-// localFFTCache and computes each product into its destination big.Int.
-// Operands that are zero or below bigfft.FFTThresholdWords fall back cleanly
-// to math/big.Mul so arbitrary mixed-size matrices remain fast and exact
-// (PERF-10, ANOM-08).
-func executeMatrixFFTProducts(ctx context.Context, state *matrixState, products []matrixFFTProduct, inParallel bool) error {
+// localFFTCache and computes each product into its destination big.Int, or
+// routes to 3-prime 64-bit NTT once targetWords >= bigfft.NTTThresholdWords().
+// Operands that are zero or at/below fftThreshold fall back to math/big.Mul
+// (EX-C8.1, EX-C9.2).
+func executeMatrixFFTProducts(ctx context.Context, state *matrixState, products []matrixFFTProduct, inParallel bool, fftThreshold int) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("canceled before matrix FFT transforms: %w", err)
 	}
 
 	maxLeftWords, maxRightWords, maxLeftBits, maxRightBits := matrixFFTBounds(products)
+	targetWords := maxLeftWords + maxRightWords + FFTSafetyMarginWords
+	if thresh := bigfft.NTTThresholdWords(); thresh > 0 && targetWords >= thresh {
+		return executeMatrixNTTProducts(ctx, state, products, fftThreshold)
+	}
+
 	// Lazily warm bigfft pools because local FFT sharing bypasses smartMultiply
 	// (PERF-07, PERF-10).
 	warmFFTPoolsForOperandBits(avgOperandBits(maxLeftBits, maxRightBits), 0)
 
-	targetWords := maxLeftWords + maxRightWords + FFTSafetyMarginWords
 	k, m := bigfft.GetFFTParams(targetWords)
 	nWords := bigfft.ValueSize(k, m, 2)
 	ba := acquireMatrixBump(state, maxLeftWords+maxRightWords)
 
-	cache := localFFTCache{k: k, m: m, nWords: nWords, ba: ba}
+	cache := localFFTCache{ctx: ctx, k: k, m: m, nWords: nWords, ba: ba}
 	defer cache.release()
 
-	if err := prepareMatrixFFTProducts(ctx, &cache, products); err != nil {
+	if err := prepareMatrixFFTProducts(ctx, &cache, products, fftThreshold); err != nil {
 		return err
 	}
 	return runMatrixFFTInverseProducts(ctx, m, ba, products, inParallel)
 }
 
-// shouldUseMatrixFFT reports whether both matrices exceed fftThreshold and
-// bigfft's internal word threshold, making local intra-op FFT sharing
-// profitable without padding tiny matrices up to huge FFT sizes (PERF-10).
+// shouldUseMatrixFFT reports whether both matrices exceed fftThreshold,
+// making local intra-op FFT sharing profitable (EX-C8.1).
 func shouldUseMatrixFFT(m1, m2 *matrix, fftThreshold int) bool {
 	if fftThreshold <= 0 {
 		return false
 	}
-	if maxBitLenMatrix(m1) <= fftThreshold || maxBitLenMatrix(m2) <= fftThreshold {
-		return false
-	}
-	minWords := bigfft.FFTThresholdWords()
-	return maxWordLenMatrix(m1) > minWords && maxWordLenMatrix(m2) > minWords
+	return maxBitLenMatrix(m1) > fftThreshold && maxBitLenMatrix(m2) > fftThreshold
 }
 
 // isFibSymMatrix reports whether m satisfies the Fibonacci symmetric invariant
@@ -330,7 +392,7 @@ func multiplyMatrixFibSymmetric(ctx context.Context, dest, m1, m2 *matrix, state
 		state.fftProds[0] = matrixFFTProduct{dst: state.p1, x: m1.a, y: m2.a}
 		state.fftProds[1] = matrixFFTProduct{dst: state.p2, x: m1.b, y: m2.b}
 		state.fftProds[2] = matrixFFTProduct{dst: state.p3, x: m1.d, y: m2.d}
-		if err := executeMatrixFFTProducts(ctx, state, state.fftProds[:3], inParallel); err != nil {
+		if err := executeMatrixFFTProducts(ctx, state, state.fftProds[:3], inParallel, fftThreshold); err != nil {
 			return err
 		}
 	} else {
@@ -414,7 +476,7 @@ func multiplyMatrixStrassen(ctx context.Context, dest, m1, m2 *matrix, state *ma
 		state.fftProds[nProds+4] = matrixFFTProduct{dst: state.p6, x: state.s4, y: m2.d}
 		state.fftProds[nProds+5] = matrixFFTProduct{dst: state.p7, x: m1.d, y: state.s8}
 		nProds += 6
-		if err := executeMatrixFFTProducts(ctx, state, state.fftProds[:nProds], inParallel); err != nil {
+		if err := executeMatrixFFTProducts(ctx, state, state.fftProds[:nProds], inParallel, fftThreshold); err != nil {
 			return err
 		}
 	} else {
@@ -514,12 +576,16 @@ func fftSqrMatrixElement(ctx context.Context, dst, x *big.Int, ba *bigfft.BumpAl
 	ba.Reset()
 	px := bigfft.PolyFromIntPooled(x, k, m)
 	defer px.Release()
-	pv, err := px.TransformCachedWithBump(nWords, ba)
+	pv, err := px.TransformCachedWithBumpContext(ctx, nWords, ba)
 	px.Release()
 	if err != nil {
 		return err
 	}
 	defer pv.Release()
+
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
 
 	ba.Reset()
 	v, err := pv.SqrWithBump(ba)
@@ -543,14 +609,25 @@ func fftSqrMatrixElement(ctx context.Context, dst, x *big.Int, ba *bigfft.BumpAl
 }
 
 // squareTwoMatrixElementsFFT computes state.t2 = b² and state.t3 = d² locally
-// via bigfft using state.fftBump and TransformCachedWithBump for Fibonacci
-// Q^(2^i) powers whose determinant is known (PERF-06).
+// via bigfft (or 3-prime 64-bit NTT once targetWords >= bigfft.NTTThresholdWords()).
 func squareTwoMatrixElementsFFT(ctx context.Context, mat *matrix, state *matrixState, inParallel bool) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("canceled before matrix FFT squaring: %w", err)
 	}
 
 	maxWords := max(len(mat.b.Bits()), len(mat.d.Bits()))
+	targetWords := 2*maxWords + FFTSafetyMarginWords
+	if thresh := bigfft.NTTThresholdWords(); thresh > 0 && targetWords >= thresh {
+		releaseMatrixBumpForNTT(state)
+		if err := nttSquareInto(ctx, state.t2, mat.b); err != nil {
+			return err
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("canceled during matrix NTT squaring: %w", ctxErr)
+		}
+		return nttSquareInto(ctx, state.t3, mat.d)
+	}
+
 	warmFFTPoolsForOperandBits(max(mat.b.BitLen(), mat.d.BitLen()), 0)
 	ba := acquireMatrixBump(state, 2*maxWords)
 
@@ -564,7 +641,7 @@ func squareTwoMatrixElementsFFT(ctx context.Context, mat *matrix, state *matrixS
 		return fftSqrMatrixElement(ctx, state.t3, mat.d, ba)
 	}
 
-	k, m := bigfft.GetFFTParams(2*maxWords + FFTSafetyMarginWords)
+	k, m := bigfft.GetFFTParams(targetWords)
 	nWords := bigfft.ValueSize(k, m, 2)
 
 	ba.Reset()
@@ -576,14 +653,14 @@ func squareTwoMatrixElementsFFT(ctx context.Context, mat *matrix, state *matrixS
 			pd := bigfft.PolyFromIntPooled(mat.d, k, m)
 			defer pd.Release()
 			var dErr error
-			dPoly, dErr = pd.TransformCachedWithBump(nWords, workerBA)
+			dPoly, dErr = pd.TransformCachedWithBumpContext(ctx, nWords, workerBA)
 			return dErr
 		},
 		func() error {
 			pb := bigfft.PolyFromIntPooled(mat.b, k, m)
 			defer pb.Release()
 			var bErr error
-			bPoly, bErr = pb.TransformCachedWithBump(nWords, ba)
+			bPoly, bErr = pb.TransformCachedWithBumpContext(ctx, nWords, ba)
 			return bErr
 		},
 	)
@@ -599,17 +676,32 @@ func squareTwoMatrixElementsFFT(ctx context.Context, mat *matrix, state *matrixS
 }
 
 // squareThreeMatrixElementsFFT computes state.t1 = a², state.t2 = b², and
-// state.t3 = d² locally via bigfft using a single reused state.fftBump and
-// TransformCachedWithBump (preserving ADR-0010 R1 replay hits). When
-// inParallel is true (above ParallelFFTThreshold), forward transforms run
-// sequentially on ba and the 3 pointwise-Sqr + InvTransform passes run
-// concurrently via executeParallel3 (PERF-10, ANOM-08).
+// state.t3 = d² locally via bigfft (or 3-prime 64-bit NTT once
+// targetWords >= bigfft.NTTThresholdWords()).
 func squareThreeMatrixElementsFFT(ctx context.Context, mat *matrix, state *matrixState, inParallel bool) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("canceled before matrix FFT squaring: %w", err)
 	}
 
 	maxWords := max(len(mat.a.Bits()), len(mat.b.Bits()), len(mat.d.Bits()))
+	targetWords := 2*maxWords + FFTSafetyMarginWords
+	if thresh := bigfft.NTTThresholdWords(); thresh > 0 && targetWords >= thresh {
+		releaseMatrixBumpForNTT(state)
+		if err := nttSquareInto(ctx, state.t1, mat.a); err != nil {
+			return err
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("canceled during matrix NTT squaring: %w", ctxErr)
+		}
+		if err := nttSquareInto(ctx, state.t2, mat.b); err != nil {
+			return err
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("canceled during matrix NTT squaring: %w", ctxErr)
+		}
+		return nttSquareInto(ctx, state.t3, mat.d)
+	}
+
 	warmFFTPoolsForOperandBits(max(mat.a.BitLen(), mat.b.BitLen(), mat.d.BitLen()), 0)
 	ba := acquireMatrixBump(state, 2*maxWords)
 
@@ -642,7 +734,7 @@ func squareThreeMatrixElementsFFTParallel(ctx context.Context, mat *matrix, stat
 	ba.Reset()
 	pa := bigfft.PolyFromIntPooled(mat.a, k, m)
 	defer pa.Release()
-	aPoly, err := pa.TransformCachedWithBump(nWords, ba)
+	aPoly, err := pa.TransformCachedWithBumpContext(ctx, nWords, ba)
 	pa.Release()
 	if err != nil {
 		return err
@@ -652,7 +744,7 @@ func squareThreeMatrixElementsFFTParallel(ctx context.Context, mat *matrix, stat
 	ba.Reset()
 	pb := bigfft.PolyFromIntPooled(mat.b, k, m)
 	defer pb.Release()
-	bPoly, err := pb.TransformCachedWithBump(nWords, ba)
+	bPoly, err := pb.TransformCachedWithBumpContext(ctx, nWords, ba)
 	pb.Release()
 	if err != nil {
 		return err
@@ -662,12 +754,16 @@ func squareThreeMatrixElementsFFTParallel(ctx context.Context, mat *matrix, stat
 	ba.Reset()
 	pd := bigfft.PolyFromIntPooled(mat.d, k, m)
 	defer pd.Release()
-	dPoly, err := pd.TransformCachedWithBump(nWords, ba)
+	dPoly, err := pd.TransformCachedWithBumpContext(ctx, nWords, ba)
 	pd.Release()
 	if err != nil {
 		return err
 	}
 	defer dPoly.Release()
+
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
 
 	op1 := func() error {
 		v, sqrErr := aPoly.Sqr()
@@ -708,10 +804,8 @@ func squareThreeMatrixElementsFFTParallel(ctx context.Context, mat *matrix, stat
 // Derivation: a = b + d and a*d - b² = s => b*d = b² - d² + s =>
 // a² = b² + 2*b*d + d² = 3*b² - d² + 2*s (PERF-06).
 func squareFibPowerMatrix(ctx context.Context, dest, mat *matrix, state *matrixState, inParallel bool, fftThreshold int) error {
-	minWords := bigfft.FFTThresholdWords()
 	useFFT := fftThreshold > 0 &&
-		mat.b.BitLen() > fftThreshold && mat.d.BitLen() > fftThreshold &&
-		len(mat.b.Bits()) > minWords && len(mat.d.Bits()) > minWords
+		mat.b.BitLen() > fftThreshold && mat.d.BitLen() > fftThreshold
 	if useFFT {
 		if err := squareTwoMatrixElementsFFT(ctx, mat, state, inParallel); err != nil {
 			return err
@@ -758,10 +852,8 @@ func squareSymmetricMatrix(ctx context.Context, dest, mat *matrix, state *matrix
 	}
 
 	if isFibSym {
-		minWords := bigfft.FFTThresholdWords()
 		useFFT := fftThreshold > 0 &&
-			mat.a.BitLen() > fftThreshold && mat.b.BitLen() > fftThreshold && mat.d.BitLen() > fftThreshold &&
-			len(mat.a.Bits()) > minWords && len(mat.b.Bits()) > minWords && len(mat.d.Bits()) > minWords
+			mat.a.BitLen() > fftThreshold && mat.b.BitLen() > fftThreshold && mat.d.BitLen() > fftThreshold
 		if useFFT {
 			if err := squareThreeMatrixElementsFFT(ctx, mat, state, inParallel); err != nil {
 				return err
@@ -828,7 +920,7 @@ func multiplyMatrix2x2(ctx context.Context, dest, m1, m2 *matrix, state *matrixS
 		state.fftProds[5] = matrixFFTProduct{dst: state.p6, x: m1.d, y: m2.c}
 		state.fftProds[6] = matrixFFTProduct{dst: state.s1, x: m1.c, y: m2.b}
 		state.fftProds[7] = matrixFFTProduct{dst: state.s2, x: m1.d, y: m2.d}
-		if err := executeMatrixFFTProducts(ctx, state, state.fftProds[:8], inParallel); err != nil {
+		if err := executeMatrixFFTProducts(ctx, state, state.fftProds[:8], inParallel, fftThreshold); err != nil {
 			return err
 		}
 	} else {

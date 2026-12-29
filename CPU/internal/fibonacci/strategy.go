@@ -90,14 +90,14 @@ func (s *AdaptiveStrategy) Name() string {
 	return "Adaptive (math/big + FFT)"
 }
 
-// Multiply performs adaptive multiplication using smartMultiply.
+// Multiply performs adaptive multiplication using smartMultiplyContext.
 func (s *AdaptiveStrategy) Multiply(z, x, y *big.Int, opts Options) (*big.Int, error) {
-	return smartMultiply(z, x, y, opts.FFTThreshold)
+	return smartMultiplyContext(context.Background(), z, x, y, opts.FFTThreshold, shouldUseCompactNTT(opts.MemoryLimitBytes))
 }
 
-// Square performs adaptive squaring using smartSquare.
+// Square performs adaptive squaring using smartSquareContext.
 func (s *AdaptiveStrategy) Square(z, x *big.Int, opts Options) (*big.Int, error) {
-	return smartSquare(z, x, opts.FFTThreshold)
+	return smartSquareContext(context.Background(), z, x, opts.FFTThreshold)
 }
 
 // ExecuteStep computes T1 = a^2 and T2 = c^2 for Takahashi's 2-squaring
@@ -135,43 +135,32 @@ func (s *FFTOnlyStrategy) Name() string {
 	return "FFT-Only"
 }
 
-// Multiply performs FFT-based multiplication. When z != nil it writes directly
-// into z via bigfft.MulTo (reusing z's buffer), avoiding the fresh allocation +
-// O(n) copy that mulFFT() plus a manual copy into z would incur. bigfft.MulTo
-// applies the same getFFTThreshold gate (and math/big fallback + sign
-// handling) as mulFFT, so the result is identical. A3-03.
-func (s *FFTOnlyStrategy) Multiply(z, x, y *big.Int, _ Options) (*big.Int, error) {
+// Multiply performs FFT-based multiplication via bigfft.MulFFTToContext
+// without re-applying bigfft's 1800-word guard (EX-C8.1).
+func (s *FFTOnlyStrategy) Multiply(z, x, y *big.Int, opts Options) (*big.Int, error) {
 	if z == nil {
-		res, err := mulFFT(x, y)
-		if err != nil {
-			return nil, fmt.Errorf("FFT multiplication failed: %w", err)
-		}
-		return res, nil
+		z = new(big.Int)
 	}
 	if minWords := bigfft.FFTThresholdWords(); len(x.Bits()) > minWords && len(y.Bits()) > minWords {
 		warmFFTPoolsForOperandBits(avgOperandBits(x.BitLen(), y.BitLen()), 0)
 	}
-	res, err := bigfft.MulTo(z, x, y)
+	res, err := bigfft.MulFFTToContext(context.Background(), z, x, y, shouldUseCompactNTT(opts.MemoryLimitBytes))
 	if err != nil {
 		return nil, fmt.Errorf("FFT multiplication failed: %w", err)
 	}
 	return res, nil
 }
 
-// Square performs FFT-based squaring. When z != nil it writes directly into z
-// via bigfft.SqrTo, avoiding the fresh allocation + O(n) copy. A3-03.
+// Square performs FFT-based squaring via bigfft.SqrFFTToContext without
+// re-applying bigfft's 1800-word guard (EX-C8.1).
 func (s *FFTOnlyStrategy) Square(z, x *big.Int, _ Options) (*big.Int, error) {
 	if z == nil {
-		res, err := sqrFFT(x)
-		if err != nil {
-			return nil, fmt.Errorf("FFT squaring failed: %w", err)
-		}
-		return res, nil
+		z = new(big.Int)
 	}
 	if len(x.Bits()) > bigfft.FFTThresholdWords() {
 		warmFFTPoolsForOperandBits(x.BitLen(), 0)
 	}
-	res, err := bigfft.SqrTo(z, x)
+	res, err := bigfft.SqrFFTToContext(context.Background(), z, x)
 	if err != nil {
 		return nil, fmt.Errorf("FFT squaring failed: %w", err)
 	}

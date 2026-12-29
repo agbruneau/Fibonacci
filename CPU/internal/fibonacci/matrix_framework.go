@@ -62,6 +62,7 @@ func (f *MatrixFramework) ExecuteMatrixLoop(ctx context.Context, reporter progre
 	numBits := bits.Len64(exponent)
 	// Normalize options to ensure consistent default threshold handling
 	normalizedOpts := normalizeOptions(opts)
+	ctx = withCompactNTT(ctx, shouldUseCompactNTT(normalizedOpts.MemoryLimitBytes))
 	useParallel := runtime.GOMAXPROCS(0) > 1 && normalizedOpts.ParallelThreshold > 0
 
 	lastReportedProgress := -1.0
@@ -217,23 +218,30 @@ func multiplyFinalMatrixEntry(ctx context.Context, state *matrixState, inParalle
 	if shouldUseMatrixFFT(state.res, state.p, fftThreshold) {
 		state.fftProds[0] = matrixFFTProduct{dst: state.t1, x: state.res.a, y: state.p.a}
 		state.fftProds[1] = matrixFFTProduct{dst: state.t2, x: state.res.b, y: state.p.c}
-		if err := executeMatrixFFTProducts(ctx, state, state.fftProds[:2], inParallel); err != nil {
+		if err := executeMatrixFFTProducts(ctx, state, state.fftProds[:2], inParallel, fftThreshold); err != nil {
 			return err
 		}
 		state.res.a.Add(state.t1, state.t2)
 		return nil
 	}
 
+	compact := compactNTTFromContext(ctx)
 	if inParallel {
 		op1 := func() error {
-			var err error
-			state.t1, err = smartMultiply(state.t1, state.res.a, state.p.a, fftThreshold)
-			return err
+			res, err := smartMultiplyContext(ctx, state.t1, state.res.a, state.p.a, fftThreshold, compact)
+			if err != nil {
+				return err
+			}
+			state.t1 = res
+			return nil
 		}
 		op2 := func() error {
-			var err error
-			state.t2, err = smartMultiply(state.t2, state.res.b, state.p.c, fftThreshold)
-			return err
+			res, err := smartMultiplyContext(ctx, state.t2, state.res.b, state.p.c, fftThreshold, compact)
+			if err != nil {
+				return err
+			}
+			state.t2 = res
+			return nil
 		}
 		if err := executeParallel2(ctx, op1, op2); err != nil {
 			return err
@@ -242,18 +250,19 @@ func multiplyFinalMatrixEntry(ctx context.Context, state *matrixState, inParalle
 		return nil
 	}
 
-	var err error
-	state.t1, err = smartMultiply(state.t1, state.res.a, state.p.a, fftThreshold)
+	res1, err := smartMultiplyContext(ctx, state.t1, state.res.a, state.p.a, fftThreshold, compact)
 	if err != nil {
 		return err
 	}
+	state.t1 = res1
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return fmt.Errorf("canceled during final matrix multiply: %w", ctxErr)
 	}
-	state.t2, err = smartMultiply(state.t2, state.res.b, state.p.c, fftThreshold)
+	res2, err := smartMultiplyContext(ctx, state.t2, state.res.b, state.p.c, fftThreshold, compact)
 	if err != nil {
 		return err
 	}
+	state.t2 = res2
 	state.res.a.Add(state.t1, state.t2)
 	return nil
 }

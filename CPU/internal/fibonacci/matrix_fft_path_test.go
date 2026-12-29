@@ -191,3 +191,102 @@ func TestMatrixExponentiation_TransformCacheMixedMParity(t *testing.T) {
 			n, got.Sign(), got.BitLen(), want.Sign(), want.BitLen())
 	}
 }
+
+// TestFFTThresholdParityBetweenFastAndMatrix verifies that lowering
+// opts.FFTThreshold below bigfft's 1800-word floor genuinely activates the FFT
+// path in FastDoubling, FFTOnlyStrategy, AND MatrixExp (EX-C8.1).
+//
+// Not parallel: reads/clears the process-global TransformCache.
+func TestFFTThresholdParityBetweenFastAndMatrix(t *testing.T) {
+	origCache := bigfft.GetTransformCache().Config()
+	t.Cleanup(func() {
+		bigfft.GetTransformCache().Clear()
+		bigfft.SetTransformCacheConfig(origCache)
+	})
+
+	// Choose n = 20_000 (F(20_000) ~ 13_885 bits ~ 217 64-bit words << 1800 words)
+	// and FFTThreshold = 1000 bits so every calculator enters FFT well below
+	// bigfft.defaultFFTThresholdWords (1800).
+	const n = 20_000
+	const fftBits = 1000
+	enabled := true
+	opts := Options{
+		ParallelThreshold: DefaultParallelThreshold,
+		FFTThreshold:      fftBits,
+		StrassenThreshold: DefaultStrassenThreshold,
+		FFTCacheMinBitLen: 64,
+		FFTCacheEnabled:   &enabled,
+	}
+
+	ctx := context.Background()
+	fd := &FastDoublingCalculator{}
+	fftCalc := &FFTBasedCalculator{}
+	matCalc := &MatrixExponentiationCalculator{}
+
+	want, err := fd.CalculateCore(ctx, noopReporter, n, Options{FFTThreshold: 1 << 30})
+	if err != nil {
+		t.Fatalf("reference FastDoubling(%d) failed: %v", n, err)
+	}
+
+	gotFD, err := fd.CalculateCore(ctx, noopReporter, n, opts)
+	if err != nil || gotFD.Cmp(want) != 0 {
+		t.Fatalf("FastDoubling(%d, FFTThreshold=%d) mismatch: err=%v", n, fftBits, err)
+	}
+
+	gotFFT, err := fftCalc.CalculateCore(ctx, noopReporter, n, opts)
+	if err != nil || gotFFT.Cmp(want) != 0 {
+		t.Fatalf("FFTBased(%d, FFTThreshold=%d) mismatch: err=%v", n, fftBits, err)
+	}
+
+	// MatrixExp uses TransformCachedWithBump in executeMatrixFFTProducts and
+	// squareTwoMatrixElementsFFT; verify cache population proves FFT entry
+	// below bigfft's 1800-word floor.
+	bigfft.SetTransformCacheConfig(bigfft.TransformCacheConfig{
+		MaxEntries: 64,
+		MinBitLen:  64,
+		Enabled:    true,
+	})
+	bigfft.GetTransformCache().Clear()
+
+	gotMat, err := matCalc.CalculateCore(ctx, noopReporter, n, opts)
+	if err != nil || gotMat.Cmp(want) != 0 {
+		t.Fatalf("MatrixExp(%d, FFTThreshold=%d) mismatch: err=%v", n, fftBits, err)
+	}
+	if stats := bigfft.GetTransformCache().Stats(); stats.Size == 0 {
+		t.Fatalf("MatrixExp(%d, FFTThreshold=%d) bypassed FFT below 1800 words (TransformCache Size=0)", n, fftBits)
+	}
+
+	// Verify smartMultiplyContext, smartSquareContext, and FFTOnlyStrategy.Multiply/Square
+	// directly enter bigfft below 1800 words without hitting math/big fallback.
+	x := new(big.Int).Set(want) // ~217 words < 1800 words
+	y := new(big.Int).Add(want, big.NewInt(12345))
+	wantMul := new(big.Int).Mul(x, y)
+	wantSqr := new(big.Int).Mul(x, x)
+
+	checkPopulatesCache := func(label string, fn func() (*big.Int, error), expected *big.Int) {
+		t.Helper()
+		bigfft.GetTransformCache().Clear()
+		got, fnErr := fn()
+		if fnErr != nil || got.Cmp(expected) != 0 {
+			t.Fatalf("%s failed: err=%v", label, fnErr)
+		}
+		if stats := bigfft.GetTransformCache().Stats(); stats.Size == 0 {
+			t.Fatalf("%s did not enter bigfft below 1800 words (TransformCache Size=0)", label)
+		}
+	}
+
+	checkPopulatesCache("smartMultiplyContext", func() (*big.Int, error) {
+		return smartMultiplyContext(ctx, new(big.Int), x, y, fftBits, false)
+	}, wantMul)
+	checkPopulatesCache("smartSquareContext", func() (*big.Int, error) {
+		return smartSquareContext(ctx, new(big.Int), x, fftBits)
+	}, wantSqr)
+
+	fftOnly := &FFTOnlyStrategy{}
+	checkPopulatesCache("FFTOnlyStrategy.Multiply", func() (*big.Int, error) {
+		return fftOnly.Multiply(new(big.Int), x, y, opts)
+	}, wantMul)
+	checkPopulatesCache("FFTOnlyStrategy.Square", func() (*big.Int, error) {
+		return fftOnly.Square(new(big.Int), x, opts)
+	}, wantSqr)
+}

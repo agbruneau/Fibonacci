@@ -240,8 +240,8 @@ func (mb *MicroBenchmark) runTests(ctx context.Context) []testResult {
 func (mb *MicroBenchmark) runSingleTest(ctx context.Context, wordSize int, useFFT bool) (mean, fastest, slowest time.Duration, err error) {
 	// Honor cancellation before the (potentially expensive) warm-up multiply,
 	// not only inside the timed loop — a large wordSize warm-up can run long.
-	if err := ctx.Err(); err != nil {
-		return 0, 0, 0, err
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return 0, 0, 0, ctxErr
 	}
 
 	// Create test numbers
@@ -249,7 +249,9 @@ func (mb *MicroBenchmark) runSingleTest(ctx context.Context, wordSize int, useFF
 	y := generateTestNumber(wordSize)
 
 	// Warm up
-	multiplyTest(x, y, useFFT)
+	if warmErr := multiplyTestContext(ctx, x, y, useFFT); warmErr != nil {
+		return 0, 0, 0, warmErr
+	}
 
 	// Run timed iterations
 	samples := make([]time.Duration, 0, mb.Iterations)
@@ -262,7 +264,9 @@ func (mb *MicroBenchmark) runSingleTest(ctx context.Context, wordSize int, useFF
 		}
 
 		start := clock.Now()
-		multiplyTest(x, y, useFFT)
+		if mulErr := multiplyTestContext(ctx, x, y, useFFT); mulErr != nil {
+			return 0, 0, 0, mulErr
+		}
 		elapsed := clock.Since(start)
 
 		totalDuration += elapsed
@@ -308,11 +312,19 @@ func generateTestNumber(words int) *big.Int {
 // clean up the unparam finding while keeping the work the compiler
 // actually performs (Mul still writes to a heap big.Int).
 func multiplyTest(x, y *big.Int, useFFT bool) {
+	_ = multiplyTestContext(context.Background(), x, y, useFFT)
+}
+
+func multiplyTestContext(ctx context.Context, x, y *big.Int, useFFT bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if useFFT {
-		_, _ = bigfft.MulUncached(x, y)
-		return
+		_, err := bigfft.MulUncachedContext(ctx, x, y)
+		return err
 	}
 	_ = new(big.Int).Mul(x, y)
+	return nil
 }
 
 // analyzeResults examines test results to determine optimal thresholds.

@@ -283,3 +283,164 @@ func TestNTTBudgetKneeAlignedWithBigfft(t *testing.T) {
 			memory.NTTBudgetKneeBytes, want)
 	}
 }
+
+// TestMatrixExpNTT_CompactAndCancel verifies that MatrixExponentiationCalculator
+// enters the 3-prime 64-bit NTT path in both Compact (32 GiB) and Direct (64 GiB)
+// modes when targetWords >= bigfft.NTTThresholdWords(), matches FastDoubling
+// exactness (including Lucas/Pair), and returns context.Canceled on cancellation.
+//
+// Not parallel: temporarily lowers bigfft.SetNTTThresholdWords(2048).
+func TestMatrixExpNTT_CompactAndCancel(t *testing.T) {
+	origThresh := bigfft.NTTThresholdWords()
+	t.Cleanup(func() {
+		bigfft.SetNTTThresholdWords(origThresh)
+	})
+
+	if shouldUseCompactNTT(0) {
+		t.Fatal("shouldUseCompactNTT(0) = true, want false")
+	}
+	if !shouldUseCompactNTT(32 << 30) {
+		t.Fatal("shouldUseCompactNTT(32 GiB) = false, want true")
+	}
+	if shouldUseCompactNTT(48 << 30) {
+		t.Fatal("shouldUseCompactNTT(48 GiB) = true, want false")
+	}
+	if shouldUseCompactNTT(64 << 30) {
+		t.Fatal("shouldUseCompactNTT(64 GiB) = true, want false")
+	}
+
+	const testFFTThresholdBits = 32_000
+	indices := []uint64{400_000, 400_001}
+	ctx := context.Background()
+	fd := &FastDoublingCalculator{}
+	matCalc := &MatrixExponentiationCalculator{}
+
+	refs := make(map[uint64]*big.Int, len(indices))
+	for _, n := range indices {
+		ref, err := fd.CalculateCore(ctx, noopReporter, n, Options{FFTThreshold: testFFTThresholdBits})
+		if err != nil {
+			t.Fatalf("reference FastDoubling(%d) failed: %v", n, err)
+		}
+		refs[n] = ref
+	}
+
+	bigfft.SetNTTThresholdWords(2048)
+
+	// Verify MatrixExponentiationCalculator enters NTT and drops fftBump on NTT entry,
+	// matching FastDoubling across Compact (32 GiB), Direct (64 GiB), and Unlimited (0).
+	for _, n := range indices {
+		want := refs[n]
+		for _, mc := range []struct {
+			name     string
+			memLimit uint64
+		}{
+			{"Compact_32GiB", 32 << 30},
+			{"Direct_64GiB", 64 << 30},
+			{"Direct_Unlimited", 0},
+		} {
+			opts := Options{
+				FFTThreshold:     testFFTThresholdBits,
+				MemoryLimitBytes: mc.memLimit,
+			}
+			got, err := matCalc.CalculateCore(ctx, noopReporter, n, opts)
+			if err != nil {
+				t.Fatalf("MatrixExp(%d, %s) failed: %v", n, mc.name, err)
+			}
+			if got.Cmp(want) != 0 {
+				t.Fatalf("MatrixExp(%d, %s) mismatch against FastDoubling", n, mc.name)
+			}
+		}
+
+		pairOpts := Options{
+			Sequence:         SequencePair,
+			FFTThreshold:     testFFTThresholdBits,
+			MemoryLimitBytes: 32 << 30,
+		}
+		pairMat, err := matCalc.calculateSequenceCore(ctx, noopReporter, n, pairOpts)
+		if err != nil {
+			t.Fatalf("MatrixExp pair(%d, Compact) failed: %v", n, err)
+		}
+		pairFD, err := fd.calculateSequenceCore(ctx, noopReporter, n, pairOpts)
+		if err != nil {
+			t.Fatalf("FastDoubling pair(%d, Compact) failed: %v", n, err)
+		}
+		if pairMat.Fib.Cmp(pairFD.Fib) != 0 || pairMat.Lucas.Cmp(pairFD.Lucas) != 0 {
+			t.Fatalf("MatrixExp pair(%d, Compact) mismatch against FastDoubling", n)
+		}
+	}
+
+	// Verify MatrixExponentiationCalculator transitions Fermat -> NTT inside
+	// matrix_ops.go (allocating fftBump in Fermat, then discarding it on NTT entry).
+	probeState := acquireMatrixState()
+	defer releaseMatrixState(probeState)
+	var sawProbeFermat, sawProbeNTT bool
+	fw := NewMatrixFramework()
+	fw.SquareFunc = func(ctx context.Context, dest, mat *matrix, state *matrixState, inParallel bool, fftThreshold int) error {
+		err := squareSymmetricMatrix(ctx, dest, mat, state, inParallel, fftThreshold)
+		if err == nil {
+			if state.fftBump != nil {
+				sawProbeFermat = true
+			} else if sawProbeFermat {
+				sawProbeNTT = true
+			}
+		}
+		return err
+	}
+	probeRes, err := fw.ExecuteMatrixLoop(ctx, noopReporter, indices[0], Options{
+		FFTThreshold:     testFFTThresholdBits,
+		MemoryLimitBytes: 32 << 30,
+	}, probeState)
+	if err != nil {
+		t.Fatalf("probe ExecuteMatrixLoop(%d) failed: %v", indices[0], err)
+	}
+	if !sawProbeFermat || !sawProbeNTT {
+		t.Fatalf("probe MatrixExp did not transition Fermat->NTT (sawFermat=%v, sawNTT=%v)", sawProbeFermat, sawProbeNTT)
+	}
+	if probeRes.Cmp(refs[indices[0]]) != 0 {
+		t.Fatalf("probe ExecuteMatrixLoop(%d) mismatch", indices[0])
+	}
+	if probeState.fftBump != nil {
+		t.Fatalf("expected MatrixExp NTT entry to discard Fermat fftBump, got non-nil")
+	}
+
+	// Pre-flight cancellation.
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, cancelErr := matCalc.CalculateCore(cctx, noopReporter, indices[0], Options{
+		FFTThreshold:     testFFTThresholdBits,
+		MemoryLimitBytes: 32 << 30,
+	}); !errors.Is(cancelErr, context.Canceled) {
+		t.Fatalf("pre-canceled MatrixExp: got %v, want context.Canceled", cancelErr)
+	}
+
+	// In-flight cancellation during NTT-scale MatrixExp (strictly after NTT entry).
+	midCtx, midCancel := context.WithCancel(ctx)
+	defer midCancel()
+	cancelState := acquireMatrixState()
+	defer releaseMatrixState(cancelState)
+	var sawFermatBump, canceledInNTT bool
+	cancelFW := NewMatrixFramework()
+	cancelFW.SquareFunc = func(ctx context.Context, dest, mat *matrix, state *matrixState, inParallel bool, fftThreshold int) error {
+		sqErr := squareSymmetricMatrix(ctx, dest, mat, state, inParallel, fftThreshold)
+		if sqErr == nil {
+			if state.fftBump != nil {
+				sawFermatBump = true
+			} else if sawFermatBump && !canceledInNTT {
+				canceledInNTT = true
+				midCancel()
+			}
+		}
+		return sqErr
+	}
+	_, err = cancelFW.ExecuteMatrixLoop(midCtx, noopReporter, 2_000_000, Options{
+		FFTThreshold:     testFFTThresholdBits,
+		MemoryLimitBytes: 32 << 30,
+	}, cancelState)
+	if !sawFermatBump || !canceledInNTT {
+		t.Fatalf("mid-flight cancel did not observe Fermat->NTT transition before completion (sawFermatBump=%v, canceledInNTT=%v)",
+			sawFermatBump, canceledInNTT)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("mid-flight canceled MatrixExp: got %v, want context.Canceled", err)
+	}
+}

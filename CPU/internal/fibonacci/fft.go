@@ -61,7 +61,7 @@ func mulFFT(x, y *big.Int) (*big.Int, error) {
 	if minWords := bigfft.FFTThresholdWords(); len(x.Bits()) > minWords && len(y.Bits()) > minWords {
 		warmFFTPoolsForOperandBits(avgOperandBits(x.BitLen(), y.BitLen()), 0)
 	}
-	return bigfft.Mul(x, y)
+	return bigfft.MulFFTToContext(context.Background(), new(big.Int), x, y, false)
 }
 
 // sqrFFT performs optimized squaring of a *big.Int using FFT.
@@ -80,10 +80,17 @@ func sqrFFT(x *big.Int) (*big.Int, error) {
 	if len(x.Bits()) > bigfft.FFTThresholdWords() {
 		warmFFTPoolsForOperandBits(x.BitLen(), 0)
 	}
-	return bigfft.Sqr(x)
+	return bigfft.SqrFFTToContext(context.Background(), new(big.Int), x)
 }
 
 func smartMultiply(z, x, y *big.Int, fftThreshold int) (*big.Int, error) {
+	return smartMultiplyContext(context.Background(), z, x, y, fftThreshold, false)
+}
+
+func smartMultiplyContext(ctx context.Context, z, x, y *big.Int, fftThreshold int, compact bool) (*big.Int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if z == nil {
 		z = new(big.Int)
 	}
@@ -92,18 +99,15 @@ func smartMultiply(z, x, y *big.Int, fftThreshold int) (*big.Int, error) {
 	by := y.BitLen()
 
 	// Tier 1: FFT Multiplication for very large operands.
+	// Options.FFTThreshold is the single authority (EX-C8.1): MulFFTToContext
+	// executes FFT without re-applying bigfft's 1800-word guard.
 	// The && (BOTH operands must exceed the threshold) is intentional on the
-	// correctness axis: math/big.Mul stays exact for asymmetric operands. A
-	// max(bx,by) criterion would be a performance tweak (A1-07), to evaluate
-	// separately under the perf gate, not a correctness fix.
+	// correctness axis: math/big.Mul stays exact for asymmetric operands.
 	if fftThreshold > 0 && bx > fftThreshold && by > fftThreshold {
-		// Warm bigfft pools lazily only once operands actually cross bigfft's
-		// internal word threshold so non-FFT paths (small N, GMP) pay zero
-		// pre-warming overhead (PERF-07, ANOM-05).
 		if minWords := bigfft.FFTThresholdWords(); len(x.Bits()) > minWords && len(y.Bits()) > minWords {
 			warmFFTPoolsForOperandBits(avgOperandBits(bx, by), 0)
 		}
-		return bigfft.MulTo(z, x, y)
+		return bigfft.MulFFTToContext(ctx, z, x, y, compact)
 	}
 
 	// Tier 2: math/big Multiplication (uses optimized algorithms internally)
@@ -113,21 +117,27 @@ func smartMultiply(z, x, y *big.Int, fftThreshold int) (*big.Int, error) {
 // smartSquare performs optimized squaring, choosing between math/big.Mul and
 // FFT (internal/bigfft) based on the operand size.
 func smartSquare(z, x *big.Int, fftThreshold int) (*big.Int, error) {
+	return smartSquareContext(context.Background(), z, x, fftThreshold)
+}
+
+func smartSquareContext(ctx context.Context, z, x *big.Int, fftThreshold int) (*big.Int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if z == nil {
 		z = new(big.Int)
 	}
 
 	bx := x.BitLen()
 
-	// Tier 1: FFT Squaring for very large operands
+	// Tier 1: FFT Squaring for very large operands.
+	// Options.FFTThreshold is the single authority (EX-C8.1): SqrFFTToContext
+	// executes FFT without re-applying bigfft's 1800-word guard.
 	if fftThreshold > 0 && bx > fftThreshold {
-		// Warm bigfft pools lazily only once the operand actually crosses
-		// bigfft's internal word threshold so non-FFT paths incur zero
-		// pre-warming overhead (PERF-07, ANOM-05).
 		if len(x.Bits()) > bigfft.FFTThresholdWords() {
 			warmFFTPoolsForOperandBits(bx, 0)
 		}
-		return bigfft.SqrTo(z, x)
+		return bigfft.SqrFFTToContext(ctx, z, x)
 	}
 
 	// Tier 2: math/big Squaring (uses optimized algorithms internally)
@@ -459,7 +469,30 @@ func executeTakahashiStepFFT(ctx context.Context, s *CalculationState, inParalle
 	return executeTwoFFTSquaresInPlace(ctx, &aPoly, &cPoly, s.T1, s.T2, m, ba, inParallel)
 }
 
+// compactNTTMemoryThreshold is the memory limit (48 GiB) below which
+// 3-prime 64-bit NTT selects Compact Karatsuba mode instead of Direct mode.
+// config.ValidateMemoryBudget preserves LimitBytes == 0 when --memory-limit
+// is unset, so on a 38-41 GiB host an unlimited run enters Direct (~40.4 GiB)
+// and requires `--memory-limit 40G` to activate Compact (<= 31.4 GiB).
 const compactNTTMemoryThreshold uint64 = 48 << 30
+
+func shouldUseCompactNTT(memLimitBytes uint64) bool {
+	return memLimitBytes > 0 && memLimitBytes < compactNTTMemoryThreshold
+}
+
+type compactNTTCtxKey struct{}
+
+func withCompactNTT(ctx context.Context, compact bool) context.Context {
+	return context.WithValue(ctx, compactNTTCtxKey{}, compact)
+}
+
+func compactNTTFromContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	compact, _ := ctx.Value(compactNTTCtxKey{}).(bool)
+	return compact
+}
 
 func executeTakahashiFinalStepNTT(ctx context.Context, s *CalculationState, nOdd, signMinus bool, memLimitBytes uint64) error {
 	if err := ctx.Err(); err != nil {
@@ -474,7 +507,7 @@ func executeTakahashiFinalStepNTT(ctx context.Context, s *CalculationState, nOdd
 	}
 
 	s.releaseArenaBeforeGiantFinal()
-	compact := memLimitBytes > 0 && memLimitBytes < compactNTTMemoryThreshold
+	compact := shouldUseCompactNTT(memLimitBytes)
 
 	outWords, err := bigfft.MulNTTFinalToContext(
 		ctx,

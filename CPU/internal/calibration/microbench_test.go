@@ -349,3 +349,45 @@ func TestMultiplyTestBypassesTransformCache(t *testing.T) {
 			stats.Hits, stats.Misses, stats.Size)
 	}
 }
+
+func TestMultiplyTestHonorsContext(t *testing.T) {
+	origNTT := bigfft.NTTThresholdWords()
+	origFFT := bigfft.FFTThresholdWords()
+	t.Cleanup(func() {
+		bigfft.SetNTTThresholdWords(origNTT)
+		bigfft.SetFFTThreshold(origFFT)
+	})
+
+	x := generateTestNumber(256)
+	y := generateTestNumber(256)
+
+	// Pre-flight cancellation for both FFT and math/big branches.
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := multiplyTestContext(cctx, x, y, true); err != context.Canceled {
+		t.Fatalf("multiplyTestContext(pre-canceled, fft=true) = %v, want context.Canceled", err)
+	}
+	if err := multiplyTestContext(cctx, x, y, false); err != context.Canceled {
+		t.Fatalf("multiplyTestContext(pre-canceled, fft=false) = %v, want context.Canceled", err)
+	}
+
+	// Mid-flight cancellation inside bigfft.MulUncachedContext via runSingleTest / multiplyTestContext.
+	bigfft.SetFFTThreshold(64)
+	bigfft.SetNTTThresholdWords(256)
+	for words := 32_768; words <= 1_048_576; words *= 2 {
+		lx := generateTestNumber(words)
+		ly := generateTestNumber(words)
+		mCtx, mCancel := context.WithCancel(context.Background())
+		timer := time.AfterFunc(time.Millisecond, mCancel)
+		err := multiplyTestContext(mCtx, lx, ly, true)
+		timer.Stop()
+		mCancel()
+		if err == context.Canceled {
+			return
+		}
+		if err != nil {
+			t.Fatalf("multiplyTestContext(words=%d) unexpected error: %v", words, err)
+		}
+	}
+	t.Fatal("multiplyTestContext completed before in-flight cancellation could fire")
+}
