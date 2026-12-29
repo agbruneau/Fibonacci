@@ -353,7 +353,7 @@ func smartMultiply(z, x, y *big.Int, fftThreshold int) (*big.Int, error) {
 
 | Tier | Algorithm | Complexity | Activation Threshold |
 |------|-----------|------------|----------------------|
-| 1a | **3-Prime 64-bit `5-smooth` 4-step Strip-Mined L2-Fused NTT** (`ADR-0017`: $P_1 = 2^{64}-2^{32}+1$ Goldilocks, $P_2 = 2^{64}-2^{40}+1$ Solinas, $P_3 = 2^{64}-241\cdot 2^{32}+1$ Montgomery, parallel 2-pass in-place Garner 192-bit CRT; Direct & Compact 1-level Karatsuba modes) | $O(n \log n)$ | **> 192M words** (`~1.50 GiB`, `~F(17.7B)`, `50B`/`100B`) |
+| 1a | **3-Prime 64-bit `5-smooth` 4-step Strip-Mined L2-Fused NTT** (`ADR-0017`: $P_1 = 2^{64}-2^{32}+1$ Goldilocks, $P_2 = 2^{64}-2^{40}+1$ Solinas, $P_3 = 2^{64}-241\cdot 2^{32}+1$ Montgomery, parallel 2-pass in-place Garner 192-bit CRT; Direct & Compact 1-level Karatsuba modes) | $O(n \log n)$ | **> 192M words** (`~1.50 GiB`, `~F(18.56B)`, `50B`/`100B`) |
 | 1b | Recursive FFT (Schönhage-Strassen on Fermat rings, bump-hosted negacyclic recursion > **704 words**, `fermat.go`) | **$O(n \log n \log \log n)$** ([FFT.md](algorithms/FFT.md#complexity-analysis)) | **> 220,000 bits** up to `192M` words (`PERF-14`, 110,000 on 32-bit) |
 | 2 | Standard `math/big` | O(n^2) / O(n^1.585) | Below FFT threshold |
 
@@ -401,9 +401,9 @@ Pre-calculate estimated memory usage before starting with `--memory-limit`:
 
 `memory.EstimateMemoryUsage(n)` (`internal/fibonacci/memory/budget.go`) is the sole
 source of these numbers. Since `ADR-0016 D2` and **`ADR-0017 D4`**, it computes `bytesPerFib = (⌊n × log2 φ / 64⌋ + 1) × 8`
-and uses a piecewise model with knee **`nttBudgetKneeBytes = 868 MiB`** (`~F(10.5B)`):
-- **Below `868 MiB` (`0..10B`, bit-identical to `ADR-0016 D2`)**: linear state/FFT/overhead terms (`state = 6×`, `fft = 10×`, `overhead = 2×`) plus physically capped subsystems (`cache = min(48×, 512 MiB)` and pool-warming `min(114×, 768 MiB)`) plus the flat **10 MiB** floor for `n > 93` (`15.81 GiB` at `10B`).
-- **Above `868 MiB` (`50B..100B`, `ADR-0017 D4`)**: `3×` marginal slope (`state 1× + fft 2× + overhead 0×`) reflecting the 3-prime 64-bit NTT with early arena teardown (`26.10 GiB` at `50B`, `38.22 GiB` at `100B`). This guarantees a coherent window `[39G, 47G]` activating **Compact** mode (`<= 31.4 GiB` actual VmHWM at `100B`) while `>= 48G` or no limit runs **Direct** mode (`~40.4 GiB`).
+and uses a 2-regime sequential monotone model with knee **`NTTBudgetKneeBytes = 1536 MiB`** (`~F(18.56B)`, aligned with `bigfft.DefaultNTTThresholdWords()*8`):
+- **Below `1536 MiB` (`0..18.55B`, bit-identical to `ADR-0016 D2` on `0..10B`)**: linear state/FFT/overhead terms (`state = 6×`, `fft = 10×`, `overhead = 2×`) plus physically capped subsystems (`cache = min(48×, 512 MiB)` and pool-warming `min(114×, 768 MiB)`) plus the flat **10 MiB** floor for `n > 93` (`15.81 GiB` at `10B`, `28.25 GiB` at `18.55B`).
+- **Above `1536 MiB` (`18.56B..200B+`, `ADR-0017 D4` addendum)**: 2-regime monotone envelope (`state = max(6×knee, 1×result)`, `fft = max(10×knee, 3×result)`, `overheadLin = 2×knee`, `4×` asymptotic slope), bounding **Compact** mode (`28.26 GiB` at `50B`, `37.51 GiB <= 40 GiB` at `100B` vs `<= 31.4 GiB` actual VmHWM, `68.91 GiB` at `200B`) while intentionally lying below measured **Direct** VmHWM (`40.39 GiB`) at `100B`; `>= 48G` or no limit runs **Direct** mode.
 
 | N | Estimated Peak Memory (`ADR-0016 D2` / `ADR-0017 D4`) |
 |---|---|
@@ -413,8 +413,8 @@ and uses a piecewise model with knee **`nttBudgetKneeBytes = 868 MiB`** (`~F(10.
 | 1B | ~2.7 GB |
 | 5B | ~8.5 GB |
 | 10B | ~15.81 GiB |
-| 50B | ~26.10 GiB |
-| 100B | ~38.22 GiB |
+| 50B | ~28.26 GiB |
+| 100B | ~37.51 GiB |
 
 Measured on the live binary (`5b93e9a`, `2026-12-08`):
 `fibcalc -n <N> -memory-limit 1K -algo fast` prints the estimate in its refusal
@@ -616,7 +616,7 @@ make build-pgo
 
 ## Known Limitations
 
-1. **Memory**: `EstimateMemoryUsage` (`ADR-0016 D2` / `ADR-0017 D4`) puts `F(1B)` at `~2.7 GB`, `F(10B)` at `15.81 GiB` (`10.51 GiB` WSL2 / `9.81 GiB` Win measured with `gc=0`), `F(50B)` at `26.10 GiB` (`23.27 GiB` Direct / `15.77 GiB` Compact `36G`), and `F(100B)` at `38.22 GiB` (`40.39 GiB` WSL2 / `40.41 GiB` Win Direct, or `28.32 GiB <= 32 GiB` Compact under `-memory-limit 44G`). Use `--memory-limit` to validate before starting or select Compact mode (`0 < limit < 48 GiB`).
+1. **Memory**: `EstimateMemoryUsage` (`ADR-0016 D2` / `ADR-0017 D4`) puts `F(1B)` at `~2.7 GB`, `F(10B)` at `15.81 GiB` (`10.51 GiB` WSL2 / `9.81 GiB` Win measured with `gc=0`), `F(50B)` at `28.26 GiB` (`23.27 GiB` Direct / `15.77 GiB` Compact `36G`), and `F(100B)` at `37.51 GiB` (bounding Compact `28.32 GiB <= 32 GiB` under `-memory-limit 44G`, intentionally below Direct `40.39 GiB` WSL2 / `40.41 GiB` Win). Use `--memory-limit` to validate before starting or select Compact mode (`0 < limit < 48 GiB`).
 2. **Time**: largest timed and cross-verified `N` in the repo is **`100,000,000,000` (`100B`)** (`1m 59.78 s` WSL2 wall / `2m 13.40 s` Win calc in Direct mode, `2m 35.72 s` WSL2 Compact `44G`, `SHA-256` 64/64 exact parity with `FibCPUGPU` CUDA, `ADR-0017`).
 3. **FFT Contention**: Internal FFT parallelism saturates 24 threads above `4M` bits, so outer FFT parallelism is bounded to `(ParallelFFTThreshold = 1,000,000, ParallelFFTMaxBits = 4,000,000]` bits (`ADR-0016 D3`).
 4. **Output format**: All base-10 conversion is removed; use `-format bin -q` for exact binary `"FIBC"` v1 interchange (`256 KiB` `4×`-unrolled writer, `0 unsafe`) or `-format sci -precision P` for $O(1)$ human-readable output, and `--memory-limit` (`K`/`M`/`G`/`T`) to guard peak memory before allocation.

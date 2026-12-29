@@ -60,10 +60,10 @@ const (
 	cpuOverheadLinearMult     uint64 = 2
 	cpuOverheadPoolWarmMult   uint64 = 114
 	cpuOverheadPoolWarmMax    uint64 = 768 << 20
-	cpuNTTBudgetKneeBytes     uint64 = 868 << 20
+	cpuNTTBudgetKneeBytes     uint64 = 1536 << 20
 	cpuBaselineBytes          uint64 = 10 << 20
-	cpuMarginalState          uint64 = 1
-	cpuMarginalFFT            uint64 = 2
+	cpuNTTStateMultiplier     uint64 = 1
+	cpuNTTFFTMultiplier       uint64 = 3
 	maxColabSyncRunSeconds    uint64 = 45 * 60
 	defaultBuildOverheadSec   uint64 = 45
 	defaultCUDABuildOverheadS uint64 = 55
@@ -316,20 +316,27 @@ func Next15SmoothLen(minLen uint64) (uint64, error) {
 }
 
 // EstimateCPUMemoryBytes mirrors CPU/internal/fibonacci/memory.EstimateMemoryUsage
-// so Colab pre-flight checks detect T4 RAM shortfalls (e.g. F(10B) ~15.8 GiB vs 12.7 GiB).
+// (2-regime sequential NTT model anchored at 1536 MiB; above the knee it
+// bounds Compact mode <= 40 GiB at F(100B)) so Colab pre-flight checks detect
+// T4 RAM shortfalls (e.g. F(10B) ~15.8 GiB vs 12.7 GiB).
 func EstimateCPUMemoryBytes(n uint64) uint64 {
 	bitlen := ExactBitlen(n)
 	wordsPerFib := bitlen/64 + 1
 	bytesPerFib := satMul64(wordsPerFib, 8)
 
-	baseBytes := min(bytesPerFib, cpuNTTBudgetKneeBytes)
-	excessBytes := bytesPerFib - baseBytes
-
-	stateBytes := satAdd64(satMul64(baseBytes, cpuStateMultiplier), satMul64(excessBytes, cpuMarginalState))
-	fftBytes := satAdd64(satMul64(baseBytes, cpuFFTBufferMultiplier), satMul64(excessBytes, cpuMarginalFFT))
+	var stateBytes, fftBytes, overheadLin uint64
+	if bytesPerFib < cpuNTTBudgetKneeBytes {
+		stateBytes = satMul64(bytesPerFib, cpuStateMultiplier)
+		fftBytes = satMul64(bytesPerFib, cpuFFTBufferMultiplier)
+		overheadLin = satMul64(bytesPerFib, cpuOverheadLinearMult)
+	} else {
+		stateBytes = max(satMul64(cpuNTTBudgetKneeBytes, cpuStateMultiplier), satMul64(bytesPerFib, cpuNTTStateMultiplier))
+		fftBytes = max(satMul64(cpuNTTBudgetKneeBytes, cpuFFTBufferMultiplier), satMul64(bytesPerFib, cpuNTTFFTMultiplier))
+		overheadLin = satMul64(cpuNTTBudgetKneeBytes, cpuOverheadLinearMult)
+	}
 	cacheBytes := min(satMul64(bytesPerFib, cpuCacheMultiplier), cpuCacheMaxBytes)
 	poolWarmBytes := min(satMul64(bytesPerFib, cpuOverheadPoolWarmMult), cpuOverheadPoolWarmMax)
-	overheadBytes := satAdd64(satMul64(baseBytes, cpuOverheadLinearMult), poolWarmBytes)
+	overheadBytes := satAdd64(overheadLin, poolWarmBytes)
 	if n > R0MaxIndex {
 		overheadBytes = satAdd64(overheadBytes, cpuBaselineBytes)
 	}

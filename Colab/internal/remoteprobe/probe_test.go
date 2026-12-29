@@ -540,3 +540,40 @@ func TestExactBitlenLucasAndSequencePlanning(t *testing.T) {
 		t.Errorf("PlanOffline invalid sequence err = %v, want ErrInvalidSequence", err)
 	}
 }
+
+func TestEstimateCPUMemoryBytes(t *testing.T) {
+	t.Parallel()
+
+	// F(10B) ~15.81 GiB (ADR-0017 D4 / ADR-0016 D2).
+	const want10B uint64 = 16_973_106_240
+	if got10B := EstimateCPUMemoryBytes(10_000_000_000); got10B != want10B {
+		t.Errorf("EstimateCPUMemoryBytes(10B) = %d, want %d", got10B, want10B)
+	}
+
+	// F(18.55B) >= 28 GiB across the 1536 MiB NTT knee.
+	if got1855 := EstimateCPUMemoryBytes(18_550_000_000); got1855 < 28*giBBytes {
+		t.Errorf("EstimateCPUMemoryBytes(18.55B) = %d (< 28 GiB)", got1855)
+	}
+
+	// Monotonicity across 15B..200B.
+	var prev uint64
+	for _, n := range []uint64{15_000_000_000, 18_550_000_000, 18_560_000_000, 20_000_000_000, 50_000_000_000, 100_000_000_000, 200_000_000_000} {
+		got := EstimateCPUMemoryBytes(n)
+		if got < prev {
+			t.Errorf("EstimateCPUMemoryBytes(%d) = %d < prev %d", n, got, prev)
+		}
+		prev = got
+	}
+
+	// F(50B) in [20, 32] GiB and F(100B) in [36, 40] GiB.
+	if got50B := EstimateCPUMemoryBytes(50_000_000_000); got50B < 20*giBBytes || got50B > 32*giBBytes {
+		t.Errorf("EstimateCPUMemoryBytes(50B) = %d, want in [20, 32] GiB", got50B)
+	}
+	if got100B := EstimateCPUMemoryBytes(100_000_000_000); got100B < 36*giBBytes || got100B > 40*giBBytes {
+		t.Errorf("EstimateCPUMemoryBytes(100B) = %d, want in [36, 40] GiB", got100B)
+	}
+	got200BGiB := float64(EstimateCPUMemoryBytes(200_000_000_000)) / float64(giBBytes)
+	if got200BGiB < 68.0 || got200BGiB > 70.0 {
+		t.Errorf("EstimateCPUMemoryBytes(200B) = %.3f GiB, want ~68.91 GiB", got200BGiB)
+	}
+}

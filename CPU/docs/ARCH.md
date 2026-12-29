@@ -407,7 +407,7 @@ internal/
 - **Key types/functions:**
   - `CalculationArena` — contiguous bump-style arena (`~2.66 * wordsNeeded`, interior slots `w/2 + w/32 + 512`, `ADR-0016 D2`) with zero-copy `detachedResult` handoff and `releaseArenaBeforeGiantFinal` teardown before giant NTT products (`ADR-0017 D3`)
   - `GCController` (`auto`/`aggressive`/`disabled`) — reads non-STW `runtime/metrics` (`PERF-01`), disables GOGC for `N >= 1M`, installs an overflow-safe `GOMEMLIMIT` floor (`max(3*sysBytes, 2*EstimateMemoryUsage(n).TotalBytes)`) while leaving explicit user `GOMEMLIMIT` untouched, and restricts synchronous `runtime.GC()` on exit to `GCModeAggressive` (`ADR-0015 D5`, `ADR-0016 D2`)
-  - `EstimateMemoryUsage` (piecewise model with knee `nttBudgetKneeBytes = 868 MiB`, `3×` marginal slope above: `15.81 GiB` @ `10B`, `26.10 GiB` @ `50B`, `38.22 GiB` @ `100B`, `ADR-0017 D4`), `ParseMemoryLimit`, `FormatMemoryEstimate`
+  - `EstimateMemoryUsage` (2-regime sequential monotone model with knee `NTTBudgetKneeBytes = 1536 MiB` [`~F(18.56B)`] and `4×` asymptotic slope bounding Compact mode: `15.81 GiB` @ `10B`, `28.26 GiB` @ `50B`, `37.51 GiB` @ `100B` [intentionally below Direct `40.39 GiB`], `ADR-0017 D4`), `ParseMemoryLimit`, `FormatMemoryEstimate`
 
 ### `internal/fibonacci/fibmath`
 - **Responsibility:** the three facts about the size of F(n) that used to be duplicated across `fibonacci`, `fibonacci/memory` and `config` : `GrowthFactor` (log₂ φ), `MaxUint64Index` (93) and `BitsFor(n)`.
@@ -798,7 +798,7 @@ Implementations:
 
 ### `internal/bigfft` Role
 - Provides hybrid multiplication/squaring (recursive Schönhage–Strassen Fermat FFT up to `192M` words + 3-prime 64-bit `5-smooth` 4-step Strip-Mined L2-Fused NTT above `192M` words, `ADR-0017`) and canonical $O(1)$ scientific formatting (`scientific.go`, zero `float64`, zero base-10 conversion):
-  - **Hybrid Fermat / 3-prime 64-bit NTT cutover (`ADR-0017 D1–D3`)**: Fermat ring arithmetic (`Z/(2^k+1)`) with negacyclic FFT recursion above `704` words (`fermat.go`) serves `<= 192M` words (`~F(17.7B)`, preserving 100% of `100K..10B` performance). Above `192M` words (`50B`/`100B`), routes to 3-prime 64-bit `5-smooth` ($N = r_0 \cdot 2^k$, $r_0 \in \{1, 3, 5\}$) 4-step Strip-Mined L2-Fused NTT ($P_1 = 2^{64}-2^{32}+1$ Goldilocks, $P_2 = 2^{64}-2^{40}+1$ Solinas, $P_3 = 2^{64}-241\cdot 2^{32}+1$ Montgomery) with parallel 2-pass in-place Garner 192-bit CRT (`ntt_3p64.go`, `0 unsafe`, 32/64-bit portable). Releases `BumpAllocator` (`DiscardBumpAllocator`) and `largeWordPools` (`PurgeLargeWordPools()`) at transition/final product (`releaseArenaBeforeGiantFinal`), with Direct (default / `--memory-limit >= 48G`) and Compact (1-level Karatsuba `N/2` when `0 < --memory-limit < 48 GiB`) final modes.
+  - **Hybrid Fermat / 3-prime 64-bit NTT cutover (`ADR-0017 D1–D3`)**: Fermat ring arithmetic (`Z/(2^k+1)`) with negacyclic FFT recursion above `704` words (`fermat.go`) serves `<= 192M` words (`~F(18.56B)`, preserving 100% of `100K..10B` performance). Above `192M` words (`50B`/`100B`), routes to 3-prime 64-bit `5-smooth` ($N = r_0 \cdot 2^k$, $r_0 \in \{1, 3, 5\}$) 4-step Strip-Mined L2-Fused NTT ($P_1 = 2^{64}-2^{32}+1$ Goldilocks, $P_2 = 2^{64}-2^{40}+1$ Solinas, $P_3 = 2^{64}-241\cdot 2^{32}+1$ Montgomery) with parallel 2-pass in-place Garner 192-bit CRT (`ntt_3p64.go`, `0 unsafe`, 32/64-bit portable). Releases `BumpAllocator` (`DiscardBumpAllocator`) and `largeWordPools` (`PurgeLargeWordPools()`) at transition/final product (`releaseArenaBeforeGiantFinal`), with Direct (default / `--memory-limit >= 48G`) and Compact (1-level Karatsuba `N/2` when `0 < --memory-limit < 48 GiB`) final modes.
   - **Zero-escape FFT recursion & parallel inverse normalization** (`reconstructRange`, `normalizeInvTransform`).
   - **Transform caching (`hash/maphash` keyed, domain-separated `REV-14`, byte-bounded LRU)**: consulted by `"matrix"` (`localFFTCache` misses & `smartMultiply`/`smartSquare`), `FFTOnlyStrategy.Multiply`/`Square`, and `calibration/microbench.go`.
   - **Size-class pools + 64-bit `largeWordPools` + exact bump allocator**: monotone mutex-barrier `EnsurePoolsWarmed`, exact `EstimateBumpCapacity`, `AllocUnsafe`, SA6002-clean pointer pools (`ADR-0016 D1`).
@@ -962,7 +962,7 @@ Also honors standard `NO_COLOR` behavior.
 | `ParallelFFTThreshold` | **1,000,000 bits** (`ADR-0016 D3`) | Lower bound of the outer FFT parallelism window |
 | `ParallelFFTMaxBits` | **4,000,000 bits** (`ADR-0016 D3`) | Upper bound of the outer FFT parallelism window `(1M, 4M]` |
 | `defaultFermatRecursiveFFTThreshold` / `defaultFermatRecursiveFFTSqrThreshold` | **704 words** (`fermat.go`, recalibrated post-`ADR-0016 D3`) | Fermat residue size activating recursive negacyclic FFT multiply and square |
-| `defaultNTTThresholdWords` | **192M words** (`192 << 20`, `ADR-0017`) | Product length activating 3-prime 64-bit 5-smooth 4-step NTT (`~F(17.7B)`) |
+| `defaultNTTThresholdWords` | **192M words** (`192 << 20`, `ADR-0017`) | Product length activating 3-prime 64-bit 5-smooth 4-step NTT (`~F(18.56B)`) |
 | `compactNTTMemoryThreshold` | **48 GiB** (`48 << 30`, `ADR-0017`) | Upper `--memory-limit` bound selecting Compact Karatsuba `N/2` NTT mode |
 | `CalibrationN` | 10,000,000 | Default N for calibration benchmarks |
 | `MaxPooledBitLen` | 50,000,000 bits | Maximum big.Int size kept in pool (~6.25 MB) |

@@ -16,7 +16,7 @@ import (
 
 const (
 	// defaultNTTThresholdWords activates the 3-prime 64-bit 5-smooth NTT above
-	// 192M words (~1.50 GiB product, ~F(17.7B)), preserving Fermat FFT on
+	// 192M words (~1.50 GiB product, ~F(18.56B)), preserving Fermat FFT on
 	// 100K..10B while unlocking F(50B) and F(100B) inside 48 GiB RAM.
 	defaultNTTThresholdWords = 192 << 20
 
@@ -41,6 +41,14 @@ var nttThresholdWords atomic.Int64
 
 func init() {
 	nttThresholdWords.Store(int64(defaultNTTThresholdWords))
+}
+
+// DefaultNTTThresholdWords returns the default product size threshold (in
+// machine big.Word units) at or above which multiplication and squaring route
+// to the 3-prime 64-bit NTT. Used by cross-package checks to keep
+// memory.NTTBudgetKneeBytes aligned with bigfft.
+func DefaultNTTThresholdWords() int {
+	return defaultNTTThresholdWords
 }
 
 // NTTThresholdWords returns the product size (in machine big.Word units) at or

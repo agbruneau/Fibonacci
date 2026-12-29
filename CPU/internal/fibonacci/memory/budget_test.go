@@ -361,3 +361,74 @@ func TestEstimateFIBCBytesAndRange(t *testing.T) {
 		t.Errorf("EstimateFIBCRangeBytes(0, MaxUint64) = %d, want MaxUint64", got)
 	}
 }
+
+func TestEstimateMemoryUsage_NTTSegmentsAndMonotonicity(t *testing.T) {
+	t.Parallel()
+
+	const giB = uint64(1) << 30
+
+	// F(10B) must remain bit-identical to ADR-0017 D4 / ADR-0016 D2 (~15.807 GiB).
+	const want10BBytes uint64 = 16_973_106_240
+	est10B := EstimateMemoryUsage(10_000_000_000)
+	if est10B.TotalBytes != want10BBytes {
+		t.Fatalf("F(10B) TotalBytes = %d, want %d (bit-identical to ADR-0017 D4)", est10B.TotalBytes, want10BBytes)
+	}
+
+	// F(18.55B) sits just below the 1536 MiB NTT knee (~28.246 GiB >= 28 GiB).
+	est1855 := EstimateMemoryUsage(18_550_000_000)
+	if est1855.TotalBytes < 28*giB {
+		t.Errorf("F(18.55B) TotalBytes = %d (< 28 GiB)", est1855.TotalBytes)
+	}
+
+	// Component-wise and total monotonicity across the 15B..200B range.
+	indices := []uint64{
+		15_000_000_000,
+		18_550_000_000,
+		18_560_000_000,
+		20_000_000_000,
+		50_000_000_000,
+		100_000_000_000,
+		200_000_000_000,
+	}
+	var prev MemoryEstimate
+	for i, n := range indices {
+		est := EstimateMemoryUsage(n)
+		if est.StateBytes+est.FFTBufferBytes+est.CacheBytes+est.OverheadBytes != est.TotalBytes {
+			t.Fatalf("F(%d): component sum mismatch", n)
+		}
+		if i > 0 {
+			if est.StateBytes < prev.StateBytes {
+				t.Errorf("F(%d).StateBytes = %d < prev %d", n, est.StateBytes, prev.StateBytes)
+			}
+			if est.FFTBufferBytes < prev.FFTBufferBytes {
+				t.Errorf("F(%d).FFTBufferBytes = %d < prev %d", n, est.FFTBufferBytes, prev.FFTBufferBytes)
+			}
+			if est.CacheBytes < prev.CacheBytes {
+				t.Errorf("F(%d).CacheBytes = %d < prev %d", n, est.CacheBytes, prev.CacheBytes)
+			}
+			if est.OverheadBytes < prev.OverheadBytes {
+				t.Errorf("F(%d).OverheadBytes = %d < prev %d", n, est.OverheadBytes, prev.OverheadBytes)
+			}
+			if est.TotalBytes < prev.TotalBytes {
+				t.Errorf("F(%d).TotalBytes = %d < prev %d", n, est.TotalBytes, prev.TotalBytes)
+			}
+		}
+		prev = est
+	}
+
+	est50B := EstimateMemoryUsage(50_000_000_000)
+	if est50B.TotalBytes < 20*giB || est50B.TotalBytes > 32*giB {
+		t.Errorf("F(50B) = %d (%.3f GiB), want in [20 GiB, 32 GiB]", est50B.TotalBytes, float64(est50B.TotalBytes)/float64(giB))
+	}
+
+	est100B := EstimateMemoryUsage(100_000_000_000)
+	if est100B.TotalBytes < 36*giB || est100B.TotalBytes > 40*giB {
+		t.Errorf("F(100B) = %d (%.3f GiB), want in [36 GiB, 40 GiB]", est100B.TotalBytes, float64(est100B.TotalBytes)/float64(giB))
+	}
+
+	est200B := EstimateMemoryUsage(200_000_000_000)
+	est200BGiB := float64(est200B.TotalBytes) / float64(giB)
+	if est200BGiB < 68.0 || est200BGiB > 70.0 {
+		t.Errorf("F(200B) = %.3f GiB, want ~68.91 GiB in [68, 70] GiB", est200BGiB)
+	}
+}

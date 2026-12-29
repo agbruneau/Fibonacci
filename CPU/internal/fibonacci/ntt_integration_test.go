@@ -273,3 +273,13 @@ func TestCompactModeReachableAt100B(t *testing.T) {
 			est100B.TotalBytes, compactNTTMemoryThreshold)
 	}
 }
+
+func TestNTTBudgetKneeAlignedWithBigfft(t *testing.T) {
+	t.Parallel()
+
+	want := uint64(bigfft.DefaultNTTThresholdWords()) * 8
+	if memory.NTTBudgetKneeBytes != want {
+		t.Fatalf("memory.NTTBudgetKneeBytes = %d, want %d (bigfft.DefaultNTTThresholdWords()*8)",
+			memory.NTTBudgetKneeBytes, want)
+	}
+}

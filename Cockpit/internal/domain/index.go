@@ -20,6 +20,18 @@ const (
 
 	fibcHeaderBytes uint64 = 24
 	cpuBaselineRAM  uint64 = 10 << 20
+
+	cpuStateMultiplier      uint64 = 6
+	cpuFFTBufferMultiplier  uint64 = 10
+	cpuCacheMultiplier      uint64 = 48
+	cpuCacheMaxBytes        uint64 = 512 << 20
+	cpuOverheadLinearMult   uint64 = 2
+	cpuOverheadPoolWarmMult uint64 = 114
+	cpuOverheadPoolWarmMax  uint64 = 768 << 20
+	cpuNTTBudgetKneeBytes   uint64 = 1536 << 20
+	cpuNTTStateMultiplier   uint64 = 1
+	cpuNTTFFTMultiplier     uint64 = 3
+	cpuR0MaxIndex           uint64 = 93
 )
 
 // ParseIndex parses a strict Fibonacci index literal: "0" or [1-9](_?[0-9])*[kKmMbBgGtT]?.
@@ -199,11 +211,32 @@ func EstimateDecimalDigits(bitlen uint64) uint64 {
 	return satAdd64(hi, 1)
 }
 
-// EstimateCPURAMBytes estimates conservative working RAM for fibcalc on F(n).
+// EstimateCPURAMBytes estimates conservative working RAM for fibcalc on F(n),
+// mirroring CPU/internal/fibonacci/memory.EstimateMemoryUsage (2-regime
+// sequential NTT model anchored at cpuNTTBudgetKneeBytes = 1536 MiB; above the
+// knee it bounds Compact mode <= 40 GiB at F(100B)).
 func EstimateCPURAMBytes(n uint64) uint64 {
-	resBytes := EstimateFIBCBytes(n)
-	// Fast doubling + FFT scratch working set (6x state + 10x FFT buffers + 10 MiB baseline).
-	return satAdd64(cpuBaselineRAM, satMul64(resBytes, 16))
+	bitlen := EstimateBitlenExact(n)
+	wordsPerFib := bitlen/64 + 1
+	bytesPerFib := satMul64(wordsPerFib, 8)
+
+	var stateBytes, fftBytes, overheadLin uint64
+	if bytesPerFib < cpuNTTBudgetKneeBytes {
+		stateBytes = satMul64(bytesPerFib, cpuStateMultiplier)
+		fftBytes = satMul64(bytesPerFib, cpuFFTBufferMultiplier)
+		overheadLin = satMul64(bytesPerFib, cpuOverheadLinearMult)
+	} else {
+		stateBytes = max(satMul64(cpuNTTBudgetKneeBytes, cpuStateMultiplier), satMul64(bytesPerFib, cpuNTTStateMultiplier))
+		fftBytes = max(satMul64(cpuNTTBudgetKneeBytes, cpuFFTBufferMultiplier), satMul64(bytesPerFib, cpuNTTFFTMultiplier))
+		overheadLin = satMul64(cpuNTTBudgetKneeBytes, cpuOverheadLinearMult)
+	}
+	cacheBytes := min(satMul64(bytesPerFib, cpuCacheMultiplier), cpuCacheMaxBytes)
+	poolWarmBytes := min(satMul64(bytesPerFib, cpuOverheadPoolWarmMult), cpuOverheadPoolWarmMax)
+	overheadBytes := satAdd64(overheadLin, poolWarmBytes)
+	if n > cpuR0MaxIndex {
+		overheadBytes = satAdd64(overheadBytes, cpuBaselineRAM)
+	}
+	return satAdd64(satAdd64(satAdd64(stateBytes, fftBytes), cacheBytes), overheadBytes)
 }
 
 func satMul64(a, b uint64) uint64 {

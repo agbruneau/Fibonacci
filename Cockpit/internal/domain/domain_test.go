@@ -839,3 +839,47 @@ func TestValidateStateFileIDAndConfinedPaths(t *testing.T) {
 		t.Errorf("valid ColabSessionUp LeaseFile rejected: %v", err)
 	}
 }
+
+func TestEstimateCPURAMBytes(t *testing.T) {
+	t.Parallel()
+
+	const giB = uint64(1) << 30
+
+	// Below R0MaxIndex (93) no 10 MiB baseline floor is charged.
+	if got93 := domain.EstimateCPURAMBytes(93); got93 >= 10<<20 {
+		t.Errorf("EstimateCPURAMBytes(93) = %d, want < 10 MiB", got93)
+	}
+
+	// F(10B) ~15.81 GiB (bit-identical to ADR-0017 D4 / ADR-0016 D2).
+	const want10B uint64 = 16_973_106_240
+	if got10B := domain.EstimateCPURAMBytes(10_000_000_000); got10B != want10B {
+		t.Errorf("EstimateCPURAMBytes(10B) = %d, want %d", got10B, want10B)
+	}
+
+	// F(18.55B) >= 28 GiB across the 1536 MiB NTT knee.
+	if got1855 := domain.EstimateCPURAMBytes(18_550_000_000); got1855 < 28*giB {
+		t.Errorf("EstimateCPURAMBytes(18.55B) = %d (< 28 GiB)", got1855)
+	}
+
+	// Monotonicity across 15B..200B.
+	var prev uint64
+	for _, n := range []uint64{15_000_000_000, 18_550_000_000, 18_560_000_000, 20_000_000_000, 50_000_000_000, 100_000_000_000, 200_000_000_000} {
+		got := domain.EstimateCPURAMBytes(n)
+		if got < prev {
+			t.Errorf("EstimateCPURAMBytes(%d) = %d < prev %d", n, got, prev)
+		}
+		prev = got
+	}
+
+	// F(50B) in [20, 32] GiB and F(100B) in [36, 40] GiB.
+	if got50B := domain.EstimateCPURAMBytes(50_000_000_000); got50B < 20*giB || got50B > 32*giB {
+		t.Errorf("EstimateCPURAMBytes(50B) = %d, want in [20, 32] GiB", got50B)
+	}
+	if got100B := domain.EstimateCPURAMBytes(100_000_000_000); got100B < 36*giB || got100B > 40*giB {
+		t.Errorf("EstimateCPURAMBytes(100B) = %d, want in [36, 40] GiB", got100B)
+	}
+	got200BGiB := float64(domain.EstimateCPURAMBytes(200_000_000_000)) / float64(giB)
+	if got200BGiB < 68.0 || got200BGiB > 70.0 {
+		t.Errorf("EstimateCPURAMBytes(200B) = %.3f GiB, want ~68.91 GiB", got200BGiB)
+	}
+}

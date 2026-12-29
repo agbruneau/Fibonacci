@@ -72,14 +72,17 @@ const (
 	overheadPoolWarmMultiplier        = 114
 	overheadPoolWarmMaxBytes   uint64 = 768 << 20
 
-	// Piecewise NTT memory knee (~F(10.5B)): below nttBudgetKneeBytes the
-	// Fermat model stays bit-identical (preserving 0..10B estimates); above it
-	// the 3-prime 64-bit 5-smooth NTT engine with early arena teardown scales
-	// at a 3x marginal slope (state 1x + fft 2x + overhead 0x).
-	nttBudgetKneeBytes uint64 = 868 << 20
-	stateMarginal             = 1
-	fftMarginal               = 2
-	overheadMarginal          = 0
+	// Two-regime sequential NTT memory knee (~F(18.56B)), aligned with
+	// bigfft.DefaultNTTThresholdWords() * 8 (192M words * 8 B = 1536 MiB):
+	// below NTTBudgetKneeBytes the Fermat model stays bit-identical
+	// (preserving 0..10B estimates and covering Fermat up to ~F(18.55B));
+	// above it the 3-prime 64-bit 5-smooth NTT engine with early arena
+	// teardown uses a monotonic 2-regime envelope with 4x asymptotic slope
+	// (nttStateMultiplier 1x + nttFFTMultiplier 3x + 0x marginal overhead),
+	// bounding Compact mode (<= 40 GiB at F(100B) -> ~37.510 GiB).
+	NTTBudgetKneeBytes uint64 = 1536 << 20
+	nttStateMultiplier        = 1
+	nttFFTMultiplier          = 3
 
 	// baselineBytes is the floor that applies as soon as the FFT machinery is
 	// engaged at all. It is not proportional to n: the smallest pool size
@@ -129,6 +132,16 @@ const (
 // and 2.5x the measured figure across the whole range — never under. The
 // 2.5x appears at F(100M), which sits just past a size-class step.
 //
+// Above NTTBudgetKneeBytes (1536 MiB, ~F(18.56B), aligned with
+// bigfft.DefaultNTTThresholdWords()*8), the estimator switches to the 2-regime
+// sequential NTT envelope with 4x asymptotic slope (nttStateMultiplier = 1,
+// nttFFTMultiplier = 3, capped linear overhead). Ratified scope (PRD §6.3 #2):
+// above the knee, EstimateMemoryUsage deliberately bounds **Compact** mode
+// (<= 40 GiB at F(100B), predicting ~37.510 GiB vs 28.32-31.37 GiB measured
+// VmHWM, keeping TestCompactModeReachableAt100B green) and intentionally lies
+// below measured **Direct** mode VmHWM (~40.39 GiB at F(100B), activated when
+// --memory-limit is unset or >= 48 GiB).
+//
 // See docs/audits/mem-baseline-2026-09.txt for the raw measurements.
 func EstimateMemoryUsage(n uint64) MemoryEstimate {
 	bitsPerFib := fibmath.BitsFor(n)
@@ -140,17 +153,19 @@ func EstimateMemoryUsage(n uint64) MemoryEstimate {
 	// Saturating arithmetic: a silent uint64 wrap of total toward a small
 	// value would let CanCalculate pass for a physically uncomputable n.
 	// Defense-in-depth — for realistic n the result is bit-identical.
-	baseBytes := min(bytesPerFib, nttBudgetKneeBytes)
-	excessBytes := bytesPerFib - baseBytes
-
-	stateBytes := satAdd(satMul(baseBytes, stateMultiplier), satMul(excessBytes, stateMarginal))
-	fftBytes := satAdd(satMul(baseBytes, fftBufferMultiplier), satMul(excessBytes, fftMarginal))
+	var stateBytes, fftBytes, overheadLin uint64
+	if bytesPerFib < NTTBudgetKneeBytes {
+		stateBytes = satMul(bytesPerFib, stateMultiplier)
+		fftBytes = satMul(bytesPerFib, fftBufferMultiplier)
+		overheadLin = satMul(bytesPerFib, overheadLinearMultiplier)
+	} else {
+		stateBytes = max(satMul(NTTBudgetKneeBytes, stateMultiplier), satMul(bytesPerFib, nttStateMultiplier))
+		fftBytes = max(satMul(NTTBudgetKneeBytes, fftBufferMultiplier), satMul(bytesPerFib, nttFFTMultiplier))
+		overheadLin = satMul(NTTBudgetKneeBytes, overheadLinearMultiplier)
+	}
 	cacheBytes := min(satMul(bytesPerFib, cacheMultiplier), cacheMaxBytes)
 	poolWarmBytes := min(satMul(bytesPerFib, overheadPoolWarmMultiplier), overheadPoolWarmMaxBytes)
-	overheadBytes := satAdd(
-		satAdd(satMul(baseBytes, overheadLinearMultiplier), satMul(excessBytes, overheadMarginal)),
-		poolWarmBytes,
-	)
+	overheadBytes := satAdd(overheadLin, poolWarmBytes)
 	if n > baselineMinN {
 		overheadBytes = satAdd(overheadBytes, baselineBytes)
 	}
