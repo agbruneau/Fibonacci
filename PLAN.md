@@ -8,7 +8,7 @@
 
 **Tech Stack:** Go `1.26.1` (`GOTOOLCHAIN=local`, WinLibs MinGW64 `gcc` pour `-race`), Python `3.8–3.14` (`wsl_supervisor.py`), TypeScript (`Cockpit/web`), PowerShell 5.1 (ASCII 7-bit + LF), Bash (`Makefile`), `pgregory.net/rapid` (`CPU/` seul), `testing.F` (stdlib dans `Cockpit/`), `Z3` (`QF_BV` + `QF_FPBV`), `TLA+` `TLC` sur OpenJDK 21 (`tla2tools.jar`).
 
-**Spec:** [PRD.md](PRD.md) (source normative de vérité — `HEAD = e4603dc`, 33 décisions `Q-*`, 76 exigences `EX-*`, 14 mutations).
+**Spec:** [PRD.md](PRD.md) `v1.1.0` (source de vérité une fois ses 33 décisions `Q-*` ratifiées, cf. PRD §6.3 ; code de référence `e4603dc`, identique à celui de `e232f6c` ; 76 exigences `EX-*`, 14 mutations).
 
 ---
 
@@ -23,7 +23,7 @@ Toute tâche (`T1`..`T15`) hérite implicitement des contraintes non négociable
 - **Hygiène des commentaires & lint :** `0` `//nolint`/`#nosec` dans `GPU/`, `Colab/`, `Cockpit/` (`+ 0` `TODO`/`FIXME` dans `Colab`/`Cockpit`, `0` `#pragma` suppressif C++ dans `GPU/`) ; suppression en `T13` de l'unique `//nolint:gocritic` de [CPU/internal/fibonacci/fibonacci_property_test.go](CPU/internal/fibonacci/fibonacci_property_test.go) (`:242`).
 - **Encodage & PowerShell 5.1 :** tout fichier texte/Markdown/Go/Python/TLA+/SMT est en **UTF-8 sans BOM** avec fins de ligne **LF (`\n`) strictes** (`0` octet `0x0D`) ; tout script `.ps1` est en **7-bit ASCII pur**, avec `Set-StrictMode -Version Latest`, `$ErrorActionPreference = 'Stop'`, parsing numérique `InvariantCulture`, interdiction de `&&`, `||`, `$IsWindows`, `Set-Content -Encoding UTF8` et `-coverprofile=` (toujours `-coverprofile coverage.out` séparé par espace).
 - **Planchers de couverture :** `CPU >= 90,0 %` ; `GPU >= 90,0 %` (`internal/fibc >= 95,0 %`, `internal/oracle >= 95,0 %`) ; `Colab > 90,0 %` strict (`internal/budget >= 95,0 %`, `internal/remoteprobe >= 95,0 %`) ; `Cockpit > 90,0 %` strict (`internal/domain >= 95,0 %`, `internal/artifacts >= 95,0 %`, `internal/scheduler >= 95,0 %`).
-- **DAG exacts (`arch_test.go`) :** baseline `CPU 24/49`, `GPU 11/13/4`, `Colab 9/10/5`, `Cockpit 10/22/2`. Seule transition autorisée : en **`T9` (Phase 3b)**, `CPU` passe à **`24/50`** (`+1` arête `internal/tui -> internal/fibc`), synchronisée dans le même commit dans [README.md](README.md), [SAD.md](Architecture/Solution%20Architecture%20Document%20-%20SAD.md), [CPU/docs/ARCH.md](CPU/docs/ARCH.md) et [CPU/docs/architecture/dependency-graph.md](CPU/docs/architecture/dependency-graph.md).
+- **DAG exacts (`arch_test.go`) :** baseline `CPU 24/49`, `GPU 11/13/4`, `Colab 9/10/5`, `Cockpit 10/22/2`. Seule transition autorisée : en **`T9` (Phase 3b)**, `CPU` passe à **`24/50`** (`+1` arête `internal/tui -> internal/fibc`), synchronisée dans le même commit dans [README.md](README.md), [SAD.md](Architecture/Solution%20Architecture%20Document%20-%20SAD.md), [CPU/docs/ARCH.md](CPU/docs/ARCH.md) et [CPU/docs/architecture/dependency-graph.md](CPU/docs/architecture/dependency-graph.md), ainsi que dans tout document vivant qui cite ce compteur (`CPU/README.md`, `CPU/docs/**` hors `adr/`, cf. `T9`).
 - **Compatibilité plateformes & tags :** maintien intégral de `GOARCH=386` (`CPU/`), `-tags purego`, `-tags gmp`, Windows 11 natif (`-race` via WinLibs MinGW64 `gcc`, PowerShell 5.1, OpenJDK 21) et parité WSL2/Linux (`sh`).
 
 ---
@@ -51,9 +51,9 @@ Les 5 classes d'entrées et modes de panne les plus susceptibles de mordre en ex
 | **Phase 1c** — Coude mémoire NTT | `T4` | — | [CPU/internal/fibonacci/memory/budget.go](CPU/internal/fibonacci/memory/budget.go), [CPU/internal/bigfft/ntt_3p64.go](CPU/internal/bigfft/ntt_3p64.go), [CPU/internal/fibonacci/ntt_integration_test.go](CPU/internal/fibonacci/ntt_integration_test.go), [ADR-0017](CPU/docs/adr/0017-hybrid-fermat-ntt-scale-100b.md) | — |
 | **Phase 2a** — Contrat `error_code` | `T5` | — | [CPU/internal/apperrors/errors.go](CPU/internal/apperrors/errors.go), [CPU/internal/config/validator.go](CPU/internal/config/validator.go), `CPU/internal/app/{app,calculate,crypto}.go`, [CPU/cmd/fibcalc/main.go](CPU/cmd/fibcalc/main.go), `GPU/internal/cli/{run,campaign}.go`, [GPU/internal/sysinfo/plan.go](GPU/internal/sysinfo/plan.go), [Colab/internal/orchestrator/exitnorm.go](Colab/internal/orchestrator/exitnorm.go), [Colab/internal/report/report.go](Colab/internal/report/report.go), [Colab/internal/cli/run.go](Colab/internal/cli/run.go), [Cockpit/internal/adapters/exitnorm.go](Cockpit/internal/adapters/exitnorm.go) | — |
 | **Phase 2b** — Invariants unifiés | `T6` | `scripts/verify_invariants.go` | `{CPU,GPU,Colab,Cockpit}/internal/invariants_test.go`, [scripts/check.ps1](scripts/check.ps1), [scripts/check.sh](scripts/check.sh) | — |
-| **Phase 2c** — Parité `CPU`<->`GPU` + Règle 7 | `T7` | — | [GPU/internal/oracle/ed25519.go](GPU/internal/oracle/ed25519.go), `{CPU,GPU}/internal/oracle/{compare,oracle}.go`, `{CPU,GPU}/internal/fibc/sci61.go`, [scripts/verify_docs.go](scripts/verify_docs.go) | — |
+| **Phase 2c** — Parité `CPU`<->`GPU` + Règle 7 | `T7` | — | [GPU/internal/oracle/ed25519.go](GPU/internal/oracle/ed25519.go), `{CPU,GPU}/internal/oracle/{compare,oracle}.go`, `{CPU,GPU}/internal/fibc/sci61.go`, [scripts/verify_docs.go](scripts/verify_docs.go), `scripts/check.{ps1,sh}`, mentions « 6/6 » de `README.md`/`SAD.md` | — |
 | **Phase 3a** — Purge 3-produits | `T8` | — | `CPU/internal/fibonacci/{strategy,fft,doubling_framework,lucas,fft_test,fft_race_test}.go`, 6 fichiers commentaires, [ADR-0015](CPU/docs/adr/0015-perf-audit-2026-12-decisions.md) | — |
-| **Phase 3b** — Notation scientifique `fibc` | `T9` | `CPU/internal/fibc/scientific_words.go`, `CPU/internal/fibc/scientific_words_test.go` | [CPU/internal/arch_test.go](CPU/internal/arch_test.go), `CPU/internal/{cli/{display,list,cert},tui/logs}.go`, [README.md](README.md), [SAD.md](Architecture/Solution%20Architecture%20Document%20-%20SAD.md), [CPU/docs/ARCH.md](CPU/docs/ARCH.md), [dependency-graph.md](CPU/docs/architecture/dependency-graph.md) | `CPU/internal/bigfft/scientific{,_test}.go`, `CPU/internal/fibonacci/scientific.go`, `CPU/internal/orchestration/scientific.go` |
+| **Phase 3b** — Notation scientifique `fibc` | `T9` | `CPU/internal/fibc/scientific_words.go`, `CPU/internal/fibc/scientific_words_test.go` | [CPU/internal/arch_test.go](CPU/internal/arch_test.go), `CPU/internal/{cli/{display,list,cert},tui/logs}.go`, [README.md](README.md), [SAD.md](Architecture/Solution%20Architecture%20Document%20-%20SAD.md), [CPU/docs/ARCH.md](CPU/docs/ARCH.md), [dependency-graph.md](CPU/docs/architecture/dependency-graph.md), autres documents vivants citant `24/49` (cf. `T9`) | `CPU/internal/bigfft/scientific{,_test}.go`, `CPU/internal/fibonacci/scientific.go`, `CPU/internal/orchestration/scientific.go` |
 | **Phase 3c** — Calibration, `FFTThreshold`, `ctx`/NTT | `T10`, `T11` | — | `CPU/internal/calibration/{calibration,runner,strategy_complete,strategy_fast,profile,microbench}.go`, `CPU/internal/bigfft/{fft,fft_core,fft_cache}.go`, `CPU/internal/fibonacci/{strategy,fft,lucas,matrix_ops,matrix_framework,common}.go` | — |
 | **Phase 4** — Formel, PBT & Skills | `T12`..`T15` | `formal/tools.env`, `formal/scripts/{bootstrap,verify-formal}.{ps1,sh}`, `formal/scripts/test-mutations.ps1`, `formal/smt/{gen_smt.go,ast_lock.json,*.smt2}`, `formal/tla/*.{tla,cfg}`, `CPU/internal/{fibc/merkle,fibonacci/memory/gc_control,bigfft/ntt_kernels}_rapid_test.go`, `Cockpit/internal/{adapters/exitnorm,scheduler/scheduler}_fuzz_test.go`, `.agents/skills/verify-formal-{arith,states,concurrency}/SKILL.md` | [CPU/go.mod](CPU/go.mod), [CPU/go.sum](CPU/go.sum), [CPU/internal/fibonacci/fibonacci_property_test.go](CPU/internal/fibonacci/fibonacci_property_test.go), [CPU/internal/fibonacci/memory/gc_control.go](CPU/internal/fibonacci/memory/gc_control.go), [Makefile](Makefile) | — |
 
@@ -96,14 +96,15 @@ flowchart LR
     T10 --> T11
     T11 --> T12
     T12 --> T14
+    T13 --> T14
     T12 --> T15
     T13 --> T15
     T14 --> T15
     T6 --> T15
 ```
 
-- **Vagues parallélisables :** `{T1, T2, T4, T8}` touchent des fichiers disjoints ; après `T1` et `T2`, `{T3, T5, T6}` sont parallélisables ; en Phase 3c, `T10` peut démarrer en parallèle de `T9` ; en Phase 4, `T12` et `T13` sont indépendants.
-- **Séquencements stricts obligatoires :** `T1 -> T6/T7`, `T2 -> T3 -> T14`, `T2 -> T5 -> T7 -> T9`, `T4 + T8 + T10 -> T11 -> T12 -> T14 -> T15`.
+- **Vagues parallélisables :** `{T1, T2, T4, T8, T10}` touchent des fichiers disjoints ; après `T1` et `T2`, `{T3, T5, T6}` sont parallélisables ; en Phase 3c, `T10` peut démarrer en parallèle de `T9` ; en Phase 4, `T12` et `T13` sont indépendants.
+- **Séquencements stricts obligatoires :** `T1 -> T6/T7`, `T2 -> T3 -> T14`, `T2 -> T5 -> T7 -> T9`, `T4 + T8 + T10 -> T11 -> T12 -> T14 -> T15`, `T13 -> T14` (contrat GoDoc `GCController` consommé par `GCController.tla`).
 
 ---
 
@@ -191,31 +192,33 @@ git commit -m "docs: repair 48 broken workflow links after e4603dc and aggregate
 - [ ] **Étape 1 : Écrire les tests en échec couvrant les 4 familles de durcissement et le Review Focus #4**
 
 1. Dans [Cockpit/internal/adapters/adapters_test.go](Cockpit/internal/adapters/adapters_test.go) :
-   - `TestNormalizeExitCode_CtxPriorityAndSignals` : affirmer `exitCode=0` + `context.Canceled` -> `ERR_CANCELED`, `exitCode=0` + `context.DeadlineExceeded` -> `ERR_TIMEOUT`, `130`/`143` -> `ERR_CANCELED` (ou `ERR_TIMEOUT` si `DeadlineExceeded`) sur `cpu`/`gpu`/`colab`, `137` + `out of memory` -> `ERR_PREFLIGHT_RAM`, `137` nu -> `ERR_RUNTIME_IO`.
+   - `TestNormalizeExitCode_CtxPriorityAndSignals` : affirmer `exitCode=0` + `context.Canceled` -> `ERR_CANCELED`, `exitCode=0` + `context.DeadlineExceeded` -> `ERR_TIMEOUT`, `130`/`143` -> `ERR_CANCELED` (ou `ERR_TIMEOUT` si `DeadlineExceeded`) sur `cpu`/`gpu`/`colab`, `137` + `out of memory` -> `ERR_PREFLIGHT_RAM`, `137` nu -> `ERR_RUNTIME_IO`, `exitCode=1` + `context.Canceled` -> `ERR_CANCELED` (code `1` d'un `Process.Kill` sous Windows), `exitCode=3` + `context.Canceled` -> `ERR_VERIFY_FAILED` (ordre de priorité `EX-B2.1`).
    - `TestNormalizeExitCode_NoFalsePositives` : affirmer que `"[worker] phase=compute\nprotocol: native worker error"` ne renvoie PAS `ERR_BINARY_MISSING`, `"invalid parameter frame in program"` ne renvoie PAS `ERR_PREFLIGHT_RAM`, `"whitespace in /tmp/fibcolab-123"` ne renvoie PAS `ERR_PREFLIGHT_DISK`, `"author metadata"` ne renvoie PAS `ERR_AUTH_COLAB`.
+   - `TestNormalizeExitCode_RealEngineSentinels` : table des messages réels des moteurs (liste d'`EX-B3.3`) -> code attendu, dont `"memory error: requested 1 bytes, available 0 bytes (limit: 0)"` (`cpu`, exit `4`) -> `ERR_PREFLIGHT_RAM` et `"colabcli: authentication or scopes invalid"` (`colab`, exit `4`) -> `ERR_AUTH_COLAB`.
    - `TestNormalizeFailureCode_NeverOK` : affirmer que `!raw.Verified` (`verifyWithFibTitan`), stdout vide (`verifyWithFibCalc`), `!raw.OK` (`colab`), JSON invalide (`planGPU`) retournent toujours `ErrorCode != domain.ErrCodeOK`.
-   - `TestRunProcessSanitizesEnv` *(Review Focus #4)* : poser `t.Setenv("FIBCALC_SEQUENCE", "lucas")`, `t.Setenv("FIBTITAN_FOO", "1")`, `t.Setenv("FIBCOLAB_BAR", "1")`, `t.Setenv("UNRELATED_SECRET", "x")` ; affirmer que `BuildSanitizedEnv` purge les 4, injecte `GOTOOLCHAIN=local`, et préserve `PATH` + `spec.ExtraEnv`.
+   - `TestRunProcessSanitizesEnv` *(Review Focus #4)* : poser `t.Setenv("FIBCALC_SEQUENCE", "lucas")`, `t.Setenv("FIBTITAN_FOO", "1")`, `t.Setenv("FIBCOLAB_BAR", "1")`, `t.Setenv("UNRELATED_SECRET", "x")` ; affirmer que `BuildSanitizedEnv` purge les 4, injecte `GOTOOLCHAIN=local`, préserve `PATH`, `spec.ExtraEnv`, `FIBCOLAB_COLAB_BIN` et `FIBCOLAB_SSH_BIN`, et écarte les clés Windows commençant par `=`.
 2. Dans [Cockpit/internal/domain/domain_test.go](Cockpit/internal/domain/domain_test.go) et [Cockpit/internal/artifacts/artifacts_test.go](Cockpit/internal/artifacts/artifacts_test.go) :
    - `TestValidateStateFileIDAndConfinedPaths` *(Review Focus #4)* : rejeter `../evil`, `/tmp/leases.json`, `C:\a\b`, `-flag` sur `CalibrationProfile` et `LeaseFile` ; accepter `ryzen9` et `leases.json` et prouver la résolution confinée dans `<dataDir>/profiles/ryzen9` et `<dataDir>/leases/leases.json` via `os.Root`.
+   - `TestColabStopCoversEveryLeaseStore` (dans [adapters_test.go](Cockpit/internal/adapters/adapters_test.go)) : avec deux fichiers sous `<dataDir>/leases/`, `ColabStop(orphans)` invoque `fibcolab stop --orphans` trois fois (magasin par défaut, puis `--lease-file` pour chaque fichier).
 3. Dans [Cockpit/internal/discovery/discovery_test.go](Cockpit/internal/discovery/discovery_test.go) :
-   - `TestDiscoverySanitizesEngineEnv` : vérifier que `discovery.go` retire `FIBCALC_*`/`FIBTITAN_*`/`FIBCOLAB_*` des probes.
+   - `TestDiscoverySanitizesEngineEnv` : vérifier que `discovery.go` retire `FIBCALC_*`/`FIBTITAN_*`/`FIBCOLAB_*` des probes et des builds sans appliquer l'allowlist (un `GOFLAGS` ou `CC` posé par `t.Setenv` reste transmis au build).
 
 - [ ] **Étape 2 : Exécuter les tests pour vérifier qu'ils échouent**
 
 ```powershell
 $env:GOTOOLCHAIN = 'local'
-go test -C Cockpit -race ./internal/adapters ./internal/domain ./internal/artifacts ./internal/discovery -run "TestNormalizeExitCode_|TestNormalizeFailureCode_|TestRunProcessSanitizesEnv|TestValidateStateFileIDAndConfinedPaths|TestDiscoverySanitizesEngineEnv"
+go test -C Cockpit -race ./internal/adapters ./internal/domain ./internal/artifacts ./internal/discovery -run "TestNormalizeExitCode_|TestNormalizeFailureCode_|TestRunProcessSanitizesEnv|TestValidateStateFileIDAndConfinedPaths|TestDiscoverySanitizesEngineEnv|TestColabStopCoversEveryLeaseStore"
 ```
 
 Expected: FAIL (symboles manquants `NormalizeFailureCode`, `ValidateStateFileID`, `ProfilePath`, `LeasePath`, `BuildSanitizedEnv`, et échecs sur `ctxErr` / faux positifs).
 
 - [ ] **Étape 3 : Implémenter les 4 durcissements selon les signatures de `PRD.md` §5.1**
 
-1. [Cockpit/internal/adapters/exitnorm.go](Cockpit/internal/adapters/exitnorm.go) : évaluer `ctxErr != nil` avant `case 0` (`EX-B2.1`), ajouter `NormalizeFailureCode` (`EX-B2.2`), `stripWorkerProgressLines` (`^\[worker\]\s+phase=`, `EX-B3.1`), branche unifiée `130`/`137`/`143` sur `cpu`/`gpu`/`colab` (`EX-B3.2`), et regex précompilées à frontières de mots pour `ERR_BINARY_MISSING`, `ERR_PREFLIGHT_DISK`, `ERR_PREFLIGHT_RAM`, `ERR_AUTH_COLAB` (`EX-B3.3`).
+1. [Cockpit/internal/adapters/exitnorm.go](Cockpit/internal/adapters/exitnorm.go) : appliquer l'ordre de priorité d'`EX-B2.1` (`OK` -> exit `3` -> `ctxErr` -> signaux -> table du moteur), ajouter `NormalizeFailureCode` (`EX-B2.2`), `stripWorkerProgressLines` (`^\[worker\]\s+phase=`, `EX-B3.1`), branche unifiée `130`/`137`/`143` sur `cpu`/`gpu`/`colab` (`EX-B3.2`), et regex précompilées à frontières de mots pour `ERR_BINARY_MISSING`, `ERR_PREFLIGHT_DISK`, `ERR_PREFLIGHT_RAM`, `ERR_AUTH_COLAB` (`EX-B3.3`).
 2. [Cockpit/internal/adapters/verify.go](Cockpit/internal/adapters/verify.go), [colab.go](Cockpit/internal/adapters/colab.go), [gpu.go](Cockpit/internal/adapters/gpu.go) : router tout échec (`verifyWithFibTitan` sur `!raw.Verified` avec `fallbackCode = domain.ErrCodeVerifyFailed`, `finalizeColabProbeResult`/`finalizeColabRunResult` sur `!raw.OK` et `planGPU` sur stdout malformé avec `fallbackCode = domain.ErrCodeRuntimeIO`) par `NormalizeFailureCode` ; dans `verifyWithFibCalc` (`:285-293`), exiger `resp.Status == domain.ProofVerifiedEndToEnd || resp.Status == domain.ProofCertConsistent`, sinon `OK = false` et `ErrorCode = domain.ErrCodeVerifyFailed` (`EX-B2.2`, `EX-B2.3`).
 3. [Cockpit/internal/domain/validate.go](Cockpit/internal/domain/validate.go) : implémenter `ValidateStateFileID(field, id string) error` sur `ValidateArtifactID` et l'appeler dans `validateCPUTargetSpec`, `validateCommonRemoteTargetOptions` et `ValidateColabSessionUpRequest` (`EX-B6.1`).
-4. [Cockpit/internal/artifacts/artifacts.go](Cockpit/internal/artifacts/artifacts.go) : ouvrir `profilesRoot` (`<dataDir>/profiles`) et `leasesRoot` (`<dataDir>/leases`) via `os.Root`, les fermer dans `Close()`, exposer `(m *Manager) ProfilePath(id)` et `(m *Manager) LeasePath(id)` ; les brancher dans [cpu.go](Cockpit/internal/adapters/cpu.go) (`:91-93`) et [colab.go](Cockpit/internal/adapters/colab.go) (`:317-318`, `:349-350`, `:653-654`) avec `toLinuxPathIfWindows` si `useWSL`, et mettre à jour les 2 fixtures de [adapters_test.go](Cockpit/internal/adapters/adapters_test.go) (`:786`, `:822` -> `"leases.json"`, `EX-B6.2`).
-5. [Cockpit/internal/adapters/proc.go](Cockpit/internal/adapters/proc.go) et [Cockpit/internal/discovery/discovery.go](Cockpit/internal/discovery/discovery.go) (`:447`, `:457`) : ajouter `ExtraEnv []string` et `BuildSanitizedEnv(baseEnv, extraEnv []string) []string` (allowlist explicite de `PRD.md` `EX-B7.1`, exclusion insensible à la casse de `FIBCALC_*`/`FIBTITAN_*`/`FIBCOLAB_*`/`NO_COLOR`/`CLICOLOR_FORCE`, injection `GOTOOLCHAIN=local`, `EX-B7.1`, `EX-B7.2`).
+4. [Cockpit/internal/artifacts/artifacts.go](Cockpit/internal/artifacts/artifacts.go) : ouvrir `profilesRoot` (`<dataDir>/profiles`) et `leasesRoot` (`<dataDir>/leases`) via `os.Root`, les fermer dans `Close()`, exposer `(m *Manager) ProfilePath(id)` et `(m *Manager) LeasePath(id)` ; les brancher dans [cpu.go](Cockpit/internal/adapters/cpu.go) (`:91-93`) et [colab.go](Cockpit/internal/adapters/colab.go) (`:317-318`, `:349-350`, `:653-654`) avec `toLinuxPathIfWindows` si `useWSL`, et mettre à jour les 2 fixtures de [adapters_test.go](Cockpit/internal/adapters/adapters_test.go) (`:786`, `:822` -> `"leases.json"`, `EX-B6.2`) ; faire invoquer `fibcolab stop --orphans` par `ColabStop` une fois pour le magasin par défaut puis une fois par fichier sous `<dataDir>/leases/` (`--lease-file`).
+5. [Cockpit/internal/adapters/proc.go](Cockpit/internal/adapters/proc.go) et [Cockpit/internal/discovery/discovery.go](Cockpit/internal/discovery/discovery.go) (`:447`, `:457`) : ajouter `ExtraEnv []string` et `BuildSanitizedEnv(baseEnv, extraEnv []string) []string` (allowlist explicite de `PRD.md` `EX-B7.1` pour `RunProcess`, exclusion insensible à la casse de `FIBCALC_*`/`FIBTITAN_*`/`FIBCOLAB_*`/`NO_COLOR`/`CLICOLOR_FORCE` sauf `FIBCOLAB_COLAB_BIN`/`FIBCOLAB_SSH_BIN`, injection `GOTOOLCHAIN=local` ; denylist seule dans `discovery.go`, `EX-B7.1`, `EX-B7.2`).
 
 - [ ] **Étape 4 : Exécuter les tests et vérifier le DAG et la couverture `Cockpit/`**
 
@@ -259,10 +262,10 @@ git commit -m "fix(cockpit): harden exit normalization, os.Root state files, and
 - [ ] **Étape 1 : Écrire les tests en échec (Review Focus #2 et #4 + Nested Job Object)**
 
 1. Dans [Cockpit/internal/adapters/adapters_test.go](Cockpit/internal/adapters/adapters_test.go) :
-   - `TestWSLSupervisorGraceSecondsAndOuterMargin` *(Review Focus #2)* : affirmer que `BuildWSLSupervisedCommand(..., 35*time.Second)` émet `"--grace-seconds", "35.0"` avant `--` (et `"5.0"` si `<= 0`), et vérifier par exécution réelle de `python` sur [wsl_supervisor.py](Cockpit/internal/adapters/embedded/wsl_supervisor.py) le rejet exit `2` pour `--grace-seconds 0.5`, `121`, `nan`, `inf`.
-   - `TestWSLSupervisorRejectsIntermediateSymlinkAndReportsCleanupError` *(Review Focus #4)* : via `python`, tester `is_allowed_cleanup_path` sur un chemin à symlink intermédiaire (`False`) et `safe_cleanup` sur une erreur `OSError` simulée (`deleted == False`, `errors` non vide, exit `1`), plus propagation d'erreur dans `deleteWSLCheckpoint`.
+   - `TestWSLSupervisorGraceSecondsAndOuterMargin` *(Review Focus #2)* : affirmer que `BuildWSLSupervisedCommand(..., 35*time.Second)` émet `"--grace-seconds", "35.0"` avant `--` (`"5.0"` si `<= 0`, `"1.0"` pour `500*time.Millisecond`, `"120.0"` pour `200*time.Second`), et vérifier par exécution réelle du script (`wsl.exe -e /usr/bin/python3 -I` sous Windows, `python3` sous Linux ; `t.Skip` motivé si aucun lanceur n'est disponible) sur [wsl_supervisor.py](Cockpit/internal/adapters/embedded/wsl_supervisor.py) le rejet exit `2` pour `--grace-seconds 0.5`, `121`, `nan`, `inf`.
+   - `TestWSLSupervisorRejectsIntermediateSymlinkAndReportsCleanupError` *(Review Focus #4)* : via le même lanceur Python, tester `is_allowed_cleanup_path` sur un chemin à symlink intermédiaire (`False`) et `safe_cleanup` sur une erreur `OSError` simulée (`deleted == False`, `errors` non vide, exit `1`), plus propagation d'erreur dans `deleteWSLCheckpoint`.
 2. Créer `Cockpit/internal/adapters/proc_windows_test.go` (`//go:build windows`) :
-   - `TestWindowsNestedJobObjectKillsGrandchild` : appeler `InitProcessSupervision()`, créer `newPreallocatedJobObject()`, lancer un enfant qui spawn un petit-enfant dormant, tuer/fermer le Job Object et vérifier que le petit-enfant termine dans les 2 s (`0` nouveau `unsafe` — vérifier `NoUnsafeImports`).
+   - `TestWindowsNestedJobObjectKillsGrandchild` : appeler `InitProcessSupervision()`, créer `newPreallocatedJobObject()`, lancer un enfant qui, après `attach`, crée un petit-enfant dormant (fenêtre résiduelle d'`EX-B8.2`), tuer/fermer le Job Object et vérifier que le petit-enfant termine dans les 2 s (`0` nouveau `unsafe` — vérifier `NoUnsafeImports`).
 3. Dans [Cockpit/internal/scheduler/scheduler_test.go](Cockpit/internal/scheduler/scheduler_test.go) :
    - `TestShutdownColabTouchedRaceInvokesOrphanStop` *(Review Focus #2)* : bloquer une cible Colab juste avant `colabTouched = true` (barrière dans `fakeExecutor`/lock), déclencher `Shutdown(shortCtx)` qui expire avant `wg.Wait()`, libérer la cible pour poser `colabTouched = true`, et affirmer que `ColabStop(orphans)` est **obligatoirement** invoqué.
 
@@ -278,8 +281,8 @@ Expected: FAIL (signatures absentes, `Shutdown` saute `ColabStop`).
 - [ ] **Étape 3 : Implémenter la supervision WSL, Windows Nested Job Objects et le correctif `Shutdown()`**
 
 1. [wsl_supervisor.py](Cockpit/internal/adapters/embedded/wsl_supervisor.py) : ajouter `--grace-seconds` borné `[1.0, 120.0]` (`math.isfinite`, `EX-B4.1`) ; durcir `is_allowed_cleanup_path` et `list_wsl_checkpoints` (rejet `..`, vérification `not os.path.islink` sur `/var/tmp/fibcockpit` et chaque composant intermédiaire, `os.path.realpath` + `os.path.commonpath`, `EX-B5.1`) ; retirer `ignore_errors=True` de `safe_cleanup`, capturer `OSError`, retourner `(deleted, errors)`, émettre JSON `{"deleted": deleted, "errors": errors}` et exit `1` sur erreur (`EX-B5.2`).
-2. [Cockpit/internal/adapters/proc.go](Cockpit/internal/adapters/proc.go), [colab.go](Cockpit/internal/adapters/colab.go), [runner.go](Cockpit/internal/adapters/runner.go) : ajouter `DefaultWSLGracePeriod = 5 * time.Second`, `WSLSupervisorOuterMargin = 3 * time.Second`, `gracePeriod` à `BuildWSLSupervisedCommand`, `outerGrace = innerGrace + WSLSupervisorOuterMargin` dans `awaitProcessWithCancel` (`38s` pour `ColabGracePeriod = 35s`, `EX-B4.2`), et propager l'erreur de `deleteWSLCheckpoint` (`EX-B5.2`).
-3. [Cockpit/internal/adapters/proc_windows.go](Cockpit/internal/adapters/proc_windows.go), [proc_unix.go](Cockpit/internal/adapters/proc_unix.go), [Cockpit/cmd/cockpit/main.go](Cockpit/cmd/cockpit/main.go) : implémenter `InitProcessSupervision()` (Job Object racine `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, appelé au démarrage dans `main.go`, `EX-B8.1`), pré-allouer `newPreallocatedJobObject()` avant `cmd.Start()`, attacher immédiatement après `cmd.Start()` avec contrôle `syscall.GetExitCodeProcess == STILL_ACTIVE` (**0 nouveau `unsafe`**), journaliser tout échec, et couvrir `ProcessModeWSLSupervised` et `ProcessModeColabCooperative` sans `TerminateJobObject` prématuré (`EX-B8.2`).
+2. [Cockpit/internal/adapters/proc.go](Cockpit/internal/adapters/proc.go), [colab.go](Cockpit/internal/adapters/colab.go), [runner.go](Cockpit/internal/adapters/runner.go) : ajouter `DefaultWSLGracePeriod = 5 * time.Second`, `WSLSupervisorOuterMargin = 3 * time.Second`, `gracePeriod` (borné à `[1s, 120s]`) à `BuildWSLSupervisedCommand`, `outerGrace = innerGrace + WSLSupervisorOuterMargin` dans `awaitProcessWithCancel` (`38s` pour `ColabGracePeriod = 35s`, `EX-B4.2`), et propager l'erreur de `deleteWSLCheckpoint` (`EX-B5.2`).
+3. [Cockpit/internal/adapters/proc_windows.go](Cockpit/internal/adapters/proc_windows.go), [proc_unix.go](Cockpit/internal/adapters/proc_unix.go), [Cockpit/cmd/cockpit/main.go](Cockpit/cmd/cockpit/main.go) : implémenter `InitProcessSupervision()` (Job Object racine `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, appelé au démarrage dans `main.go`, échec journalisé et non fatal, `EX-B8.1`), pré-allouer `newPreallocatedJobObject()` avant `cmd.Start()`, attacher immédiatement après `cmd.Start()` avec contrôle `syscall.GetExitCodeProcess == STILL_ACTIVE` (**0 nouveau `unsafe`**), journaliser tout échec, et couvrir `ProcessModeWSLSupervised` et `ProcessModeColabCooperative` sans `TerminateJobObject` prématuré (`EX-B8.2`).
 4. [Cockpit/internal/scheduler/scheduler.go](Cockpit/internal/scheduler/scheduler.go) (`:313`, `:338`, `:568`) : sous `s.mu` dans `Shutdown()`, calculer `hadColab := s.colabTouched || s.hasActiveColabTargetLocked()` avant `cancels`, puis relire `hadColab = hadColab || s.colabTouched` sous `s.mu` après le `select` (`<-done` / `<-ctx.Done()`) juste avant `ColabStop(orphans)` (`EX-B8.3`).
 
 - [ ] **Étape 4 : Vérifier les tests, `NoUnsafeImports` et la porte `Cockpit/`**
@@ -353,7 +356,7 @@ if bytesPerFib < NTTBudgetKneeBytes {
 }
 ```
 
-3. Ajouter un addendum court à [CPU/docs/adr/0017-hybrid-fermat-ntt-scale-100b.md](CPU/docs/adr/0017-hybrid-fermat-ntt-scale-100b.md) (`D4`) documentant l'alignement `1536 MiB` (`EX-C1.3`).
+3. Ajouter un addendum court à [CPU/docs/adr/0017-hybrid-fermat-ntt-scale-100b.md](CPU/docs/adr/0017-hybrid-fermat-ntt-scale-100b.md) (`D4`) documentant l'alignement `1536 MiB` et la limite assumée à ratifier (estimation `37,51 GiB` sous le Direct mesuré `40,39 GiB` à `F(100B)`, `EX-C1.1`) (`EX-C1.3`).
 
 - [ ] **Étape 4 : Vérifier les tests, le DAG (`24/49`) et `GOARCH=386`**
 
@@ -489,7 +492,7 @@ Expected: PASS — `all` et `--self-test` verts sur les 4 profils.
 
 - [ ] **Étape 3 : Réduire les 4 `*/internal/invariants_test.go` en wrappers minces et brancher `scripts/check.{ps1,sh}`**
 
-1. Remplacer les 4 fichiers `*/internal/invariants_test.go` par des wrappers de ~50–80 L invoquant `go run ../../scripts/verify_invariants.go --module <mod> --check <subtest>` (depuis le `cwd = <mod>/internal` des tests Go) dans chaque `t.Run(...)` de `TestRepoInvariants`, `--self-test --module <mod>` dans `TestInvariantCheckersRejectViolations`, et préservant `TestZeroCULocalPaths` + `TestMarkdownLinksValid` dans `GPU` (`EX-B11.2`). Vérifier que la réduction nette est `>= 2 500` LOC.
+1. Remplacer les 4 fichiers `*/internal/invariants_test.go` par des wrappers de ~50–80 L invoquant `go run ../../scripts/verify_invariants.go --module <mod> --check <subtest>` (depuis le `cwd = <mod>/internal` des tests Go) dans chaque `t.Run(...)` de `TestRepoInvariants`, `--self-test --module <mod>` dans `TestInvariantCheckersRejectViolations`, et préservant `TestZeroCULocalPaths` + `TestMarkdownLinksValid` dans `GPU` (`EX-B11.2`). Vérifier que la réduction nette est `>= 2 500` LOC. Chaque wrapper documente deux conséquences : les tests de module dépendent désormais de la racine du monorepo (`../../scripts`), et le cache de `go test` ne voit pas les fichiers lus par le sous-processus (les portes passent déjà `-count=1`, à reproduire en local).
 2. Ajouter l'invocation de `go run scripts/verify_invariants.go --module all` et `--self-test` à l'étape 3 (`-RootOnly` / `--root-only`) de [scripts/check.ps1](scripts/check.ps1) (ASCII 7-bit + LF) et [scripts/check.sh](scripts/check.sh) (`EX-B11.3`). Conserver [scripts/verify_docs.go](scripts/verify_docs.go) à son chemin exact.
 
 - [ ] **Étape 4 : Vérifier les 4 modules, `-RootOnly` et la réduction de LOC**
@@ -522,12 +525,12 @@ git commit -m "refactor(invariants): unify 4 module invariant suites into root s
 
 **Files:**
 - Modify: [GPU/internal/oracle/ed25519.go](GPU/internal/oracle/ed25519.go) (`:227`), [CPU/internal/oracle/compare.go](CPU/internal/oracle/compare.go), [GPU/internal/oracle/compare.go](GPU/internal/oracle/compare.go), [CPU/internal/oracle/oracle.go](CPU/internal/oracle/oracle.go) (`:135-173`), [GPU/internal/oracle/oracle.go](GPU/internal/oracle/oracle.go) (`:145-183`), [CPU/internal/fibc/sci61.go](CPU/internal/fibc/sci61.go), [GPU/internal/fibc/sci61.go](GPU/internal/fibc/sci61.go)
-- Modify: [scripts/verify_docs.go](scripts/verify_docs.go)
+- Modify: [scripts/verify_docs.go](scripts/verify_docs.go), libellés « 6/6 » de [scripts/check.ps1](scripts/check.ps1) et [scripts/check.sh](scripts/check.sh), mentions « 6/6 » de [README.md](README.md) et [SAD.md](Architecture/Solution%20Architecture%20Document%20-%20SAD.md) (33 occurrences au total)
 - Test: [GPU/internal/oracle/ed25519_test.go](GPU/internal/oracle/ed25519_test.go), [GPU/internal/oracle/compare_test.go](GPU/internal/oracle/compare_test.go), [CPU/internal/oracle/compare_test.go](CPU/internal/oracle/compare_test.go)
 
 **Interfaces:**
 - Consumes: taxonomie `error_code` (`T5`), structs `TitanCertificate`/`NativeTitanCertificate` (`CPU`, `GPU`, `Colab`, `Cockpit`), `sci61.go` `bf768`.
-- Produces: Règle 7 `checkRule7ProtocolParity(snap *repoSnapshot) (string, error)` dans [scripts/verify_docs.go](scripts/verify_docs.go) avec 4 sous-vérifications mécaniques et `--self-test` étendu (7/7 ou 8/8 témoins négatifs en mémoire).
+- Produces: Règle 7 `checkRule7ProtocolParity(snap *repoSnapshot) (string, error)` dans [scripts/verify_docs.go](scripts/verify_docs.go) avec 4 sous-vérifications mécaniques et `--self-test` étendu (7/7 cas, le cas 7 regroupant 4 sous-témoins en mémoire).
 
 - [ ] **Étape 1 : Écrire les tests en échec pour les 2 micro-dérives `oracle`**
 
@@ -554,7 +557,8 @@ Expected: FAIL (`GPU/internal/oracle/ed25519.go:227` rejette la graine hex 64 o 
    - (b) Bijection AST des tags JSON `TitanCertificate` sur **4 voies** (`CPU/internal/oracle`, `GPU/internal/oracle`, `Colab/internal/report.NativeTitanCertificate`, `Cockpit/internal/domain.NativeTitanCertificate`).
    - (c) Bijection AST de la taxonomie canonique `error_code` sur **5 voies** (`CPU/internal/apperrors/errors.go`, `GPU/internal/cli/run.go`, `Colab/internal/orchestrator/exitnorm.go`, `Cockpit/internal/domain/errors.go`, [Cockpit/web/src/types/api.ts](Cockpit/web/src/types/api.ts)).
    - (d) Parité SHA-256 AST normalisé (`go/printer` sans commentaires) sur `ExactBitlen`, `ExactBitlenLucas`, `IsPrime64`, `ComputeCertSHA256`, `VerifyMerkleInclusion`, `buildEd25519SigningMessage` et le cœur `bf768` de `sci61.go`.
-   - Étendre `runSelfTest()` avec les 4 témoins négatifs en mémoire : (a) altération de `ForbiddenPrimes`, (b) divergence d'un tag JSON `TitanCertificate`, (c) divergence d'une constante `ERR_*`, (d) modification d'une ligne de `ComputeCertSHA256` côté `GPU` seul.
+   - Étendre `runSelfTest()` avec les 4 témoins négatifs en mémoire : (a) altération de `ForbiddenPrimes`, (b) divergence d'un tag JSON `TitanCertificate`, (c) divergence d'une constante `ERR_*`, (d) modification d'une ligne de `ComputeCertSHA256` côté `GPU` seul, regroupés dans un cas unique `[self-test 7/7]`.
+3. Mettre à jour les 33 mentions « 6/6 » (`git grep -n "6/6" -- README.md "Architecture/*.md" scripts/check.ps1 scripts/check.sh`) en « 7/7 », hors entrées historiques du journal de `SAD.md`.
 
 - [ ] **Étape 4 : Vérifier Règle 7, `--self-test`, interop et WASM**
 
@@ -568,12 +572,12 @@ powershell -File scripts\test-interop.ps1; if ($LASTEXITCODE -ne 0) { exit $LAST
 powershell -File scripts\test-wasm-verifier.ps1; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 ```
 
-Expected: PASS — `verify_docs: PASS` (7/7), `--self-test` (7/7 ou 8/8) PASS, `0` `go.sum` dans `GPU`/`Colab`/`Cockpit`, interop & WASM verts.
+Expected: PASS — `verify_docs: PASS` (7/7), `--self-test` (7/7) PASS, `0` `go.sum` dans `GPU`/`Colab`/`Cockpit`, interop & WASM verts.
 
 - [ ] **Étape 5 : Commit**
 
 ```powershell
-git add GPU/internal/oracle CPU/internal/oracle GPU/internal/fibc/sci61.go CPU/internal/fibc/sci61.go scripts/verify_docs.go
+git add GPU/internal/oracle CPU/internal/oracle GPU/internal/fibc/sci61.go CPU/internal/fibc/sci61.go scripts/verify_docs.go scripts/check.ps1 scripts/check.sh README.md "Architecture/Solution Architecture Document - SAD.md"
 git commit -m "feat(governance): reconcile CPU/GPU oracle parity and enforce Rule 7 AST/SHA gate"
 ```
 
@@ -656,7 +660,7 @@ git commit -m "refactor(cpu): promote Takahashi in DoublingStepExecutor and remo
 - Create: `CPU/internal/fibc/scientific_words.go`, `CPU/internal/fibc/scientific_words_test.go`
 - Delete: `CPU/internal/bigfft/scientific.go`, `CPU/internal/bigfft/scientific_test.go`, `CPU/internal/fibonacci/scientific.go`, `CPU/internal/orchestration/scientific.go`
 - Modify: [CPU/internal/cli/display.go](CPU/internal/cli/display.go), [CPU/internal/cli/list.go](CPU/internal/cli/list.go), [CPU/internal/cli/cert.go](CPU/internal/cli/cert.go) (`:147-156`), [CPU/internal/tui/logs.go](CPU/internal/tui/logs.go) (`:207`), [CPU/internal/fibonacci/list_test.go](CPU/internal/fibonacci/list_test.go), [CPU/internal/orchestration/list_test.go](CPU/internal/orchestration/list_test.go)
-- Modify (transition DAG `24/50` synchronisée) : [CPU/internal/arch_test.go](CPU/internal/arch_test.go) (`:81-84`), [README.md](README.md), [SAD.md](Architecture/Solution%20Architecture%20Document%20-%20SAD.md), [CPU/docs/ARCH.md](CPU/docs/ARCH.md), [CPU/docs/architecture/dependency-graph.md](CPU/docs/architecture/dependency-graph.md), [ADR-0017](CPU/docs/adr/0017-hybrid-fermat-ntt-scale-100b.md)
+- Modify (transition DAG `24/50` synchronisée) : [CPU/internal/arch_test.go](CPU/internal/arch_test.go) (`:81-84`), [README.md](README.md), [SAD.md](Architecture/Solution%20Architecture%20Document%20-%20SAD.md), [CPU/docs/ARCH.md](CPU/docs/ARCH.md), [CPU/docs/architecture/dependency-graph.md](CPU/docs/architecture/dependency-graph.md), [ADR-0017](CPU/docs/adr/0017-hybrid-fermat-ntt-scale-100b.md), [CPU/README.md](CPU/README.md), [CPU/docs/BUILD.md](CPU/docs/BUILD.md), [CPU/docs/TESTING.md](CPU/docs/TESTING.md), [CPU/docs/architecture/README.md](CPU/docs/architecture/README.md), [validation-report.md](CPU/docs/architecture/validation/validation-report.md)
 
 **Interfaces:**
 - Consumes: cœur `bf768` interne de [CPU/internal/fibc/sci61.go](CPU/internal/fibc/sci61.go) (lecture seule — zéro modification AST des fonctions verrouillées par Règle 7).
@@ -691,7 +695,7 @@ Expected: FAIL (symboles `FormatScientific`, `FormatScientificWords`, `AppendSci
    - **Étage 2 (~60 LOC, zéro `big.Float`)** : comparaison entière exacte `5^s << s` + `QuoRem` lorsque l'étage 1 retourne `ErrInvalidTopLimbs` ou `bitlen > MaxBitlen`.
 2. Supprimer `CPU/internal/bigfft/scientific.go`, `CPU/internal/bigfft/scientific_test.go`, `CPU/internal/fibonacci/scientific.go` et `CPU/internal/orchestration/scientific.go` (`EX-C3.2`).
 3. Rebrancher `cli/display.go`, `cli/list.go`, `cli/cert.go`, `tui/logs.go`, `fibonacci/list_test.go` et `orchestration/list_test.go` sur `fibc.FormatScientific` / `fibc.FormatScientificWords` / `fibc.AppendScientificWords`.
-4. Mettre à jour [CPU/internal/arch_test.go](CPU/internal/arch_test.go) (`internal/tui` ajoute `internal/fibc`, total `24/50`) et synchroniser dans le même commit `24/50` dans [README.md](README.md), [SAD.md](Architecture/Solution%20Architecture%20Document%20-%20SAD.md), [CPU/docs/ARCH.md](CPU/docs/ARCH.md), [CPU/docs/architecture/dependency-graph.md](CPU/docs/architecture/dependency-graph.md) et [ADR-0017](CPU/docs/adr/0017-hybrid-fermat-ntt-scale-100b.md) (`EX-C3.1`).
+4. Mettre à jour [CPU/internal/arch_test.go](CPU/internal/arch_test.go) (`internal/tui` ajoute `internal/fibc`, total `24/50`) et synchroniser dans le même commit `24/50` dans [README.md](README.md), [SAD.md](Architecture/Solution%20Architecture%20Document%20-%20SAD.md), [CPU/docs/ARCH.md](CPU/docs/ARCH.md), [CPU/docs/architecture/dependency-graph.md](CPU/docs/architecture/dependency-graph.md) et [ADR-0017](CPU/docs/adr/0017-hybrid-fermat-ntt-scale-100b.md) (`EX-C3.1`), puis étendre la mise à jour à chaque document vivant qui cite encore `49` (`CPU/README.md`, `CPU/docs/BUILD.md`, `CPU/docs/TESTING.md`, `CPU/docs/architecture/README.md`, `validation-report.md`) et corriger « `internal/fibc` importé seulement par `internal/cli` » (`CPU/docs/ARCH.md:1114`, `validation-report.md:57`). Dans `SAD.md`, mettre à jour les sections vivantes et laisser intactes les entrées historiques du journal.
 
 - [ ] **Étape 4 : Vérifier tests, 0 allocs, `GOARCH=386`, `verify_docs.go` (Règles 3 & 7) et interop**
 
@@ -701,6 +705,8 @@ go test -C CPU -race ./internal/fibc ./internal/cli ./internal/tui ./internal/bi
 $env:GOARCH = '386'; go build -C CPU ./...; $rc = $LASTEXITCODE; Remove-Item Env:GOARCH; if ($rc -ne 0) { exit $rc }
 go run scripts/verify_docs.go; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 powershell -File scripts\test-interop.ps1; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+git grep -nE '49 (edges|arêtes|direct internal imports|exact edges)|24/49' -- README.md CPU/README.md 'CPU/docs/*.md' ':!CPU/docs/adr'
+if ($LASTEXITCODE -eq 0) { throw 'Compteur DAG CPU 24/49 encore cite dans un document vivant' }
 ```
 
 Expected: PASS — `0 allocs/op`, `verify_docs.go` Règle 3 (`CPU 24/50`) et Règle 7 (`sci61.go` intacte) PASS, `test-interop.ps1` PASS.
@@ -708,7 +714,7 @@ Expected: PASS — `0 allocs/op`, `verify_docs.go` Règle 3 (`CPU 24/50`) et Rè
 - [ ] **Étape 5 : Commit**
 
 ```powershell
-git add CPU/internal/fibc CPU/internal/bigfft CPU/internal/fibonacci CPU/internal/orchestration CPU/internal/cli CPU/internal/tui CPU/internal/arch_test.go README.md "Architecture/Solution Architecture Document - SAD.md" CPU/docs/ARCH.md CPU/docs/architecture/dependency-graph.md CPU/docs/adr/0017-hybrid-fermat-ntt-scale-100b.md
+git add CPU/internal/fibc CPU/internal/bigfft CPU/internal/fibonacci CPU/internal/orchestration CPU/internal/cli CPU/internal/tui CPU/internal/arch_test.go README.md "Architecture/Solution Architecture Document - SAD.md" CPU/docs/ARCH.md CPU/README.md CPU/docs
 git commit -m "refactor(cpu): unify scientific notation in fibc/scientific_words.go (CPU DAG 24/50)"
 ```
 
@@ -896,7 +902,7 @@ foreach ($f in 'ntt_arith.smt2','garner_192.smt2','oracle_bitlen.smt2','memory_s
 }
 ```
 
-Vérifier sur copies temporaires (`[System.IO.Path]::GetTempPath()`) que `M-SMT-1` (`bw &^ c -> bw`), `M-SMT-2` (omission réduction finale `mulModP1Goldilocks`), `M-SMT-3` (omission `s2 += c` dans Garner), `M-SMT-4` (`w2 - b1 -> w2` dans `ExactBitlen`) et `M-SMT-5` (`>= -> >` dans `saturatingScaleSysBytes`) produisent chacune `sat` avec contre-exemple (`EX-F6.2`).
+Appliquer chaque cassure à l'encodage SMT de la fonction, dans une copie temporaire du `.smt2` (`[System.IO.Path]::GetTempPath()`, cf. note du PRD §5.4.5), et vérifier que `M-SMT-1` (`bw &^ c -> bw`), `M-SMT-2` (omission réduction finale `mulModP1Goldilocks`), `M-SMT-3` (omission `s2 += c` dans Garner), `M-SMT-4` (`w2 - b1 -> w2` dans `ExactBitlen`) et `M-SMT-5` (`>= -> >` dans `saturatingScaleSysBytes`) produisent chacune `sat` avec contre-exemple (`EX-F6.2`). La même cassure appliquée à une copie du fichier Go doit faire échouer `gen_smt.go --check`.
 
 Expected: 4/4 `.smt2` retournent `unsat` exclusivement en `< 10 s` cumulés, `5/5` mutations détectées (`sat`).
 
@@ -941,7 +947,7 @@ git commit -m "feat(formal): add pinned bootstrap, Z3 QF_BV/QF_FPBV proofs, AST 
 2. `CPU/internal/fibonacci/memory/gc_control_rapid_test.go` (`EX-F8.2`) : machine à états `rapid.Repeat` sur pool `K ∈ [1, 6]` contrôleurs (`mode ∈ {auto, aggressive, disabled, invalid}`, `origLimit ∈ {MaxInt64, 64 MiB, 4 GiB}` ; actions `Begin`/`End`/double/`WithGCSuccess`/`WithGCPanic`) vérifiant `gcActiveDepth`, `GOGC == -1`, restauration à `depth == 0`, préservation `origLimit`, monotonie `GOMEMLIMIT`, `runtime.GC()` ssi `aggressive`.
 3. `CPU/internal/bigfft/ntt_kernels_rapid_test.go` (`EX-F8.3`) : propriété différentielle `nttDispatchASM` vs `nttDispatchBaseline` sur `garnerStage1X2`, `garnerCarryPass1ChunkWithCarry` (carries saturés inclus), `nttPointwiseMul`/`Sqr`, `Radix4` et `SmallStages`.
 4. `Cockpit/internal/adapters/exitnorm_fuzz_test.go` (`EX-F7.2`, `EX-F9.1`) : `FuzzNormalizeExitCode` (stdlib `testing.F` uniquement) vérifiant image fermée dans les 13 `ErrCode*` moteurs, zéro panic, `exitCode != 0 ==> != OK`, `ctxErr != nil ==> != OK`, déterminisme, invariance casse ASCII, priorités `exit=3`, `130`/`143`, et absence de faux positifs `"param"`/`"whitespace"`/`"[worker] phase="`.
-5. `Cockpit/internal/scheduler/scheduler_fuzz_test.go` (`EX-F7.2`, `EX-F9.2`) : `FuzzSchedulerStateMachine` avec décodeur d'opcodes (`SubmitCompute`, `SubmitBuild`, `Cancel`, `AdvanceTarget`, `List/Get`, `Shutdown`) et `fakeExecutor`/`fakeBuilder` à barrières déterministes vérifiant exclusion mutuelle temps réel (`activeGPUCUDA <= 1`, `activeHeavyLocal <= 1`, `activeColab <= 1`, `activeBuild[e] == 0 || activeCompute[e] == 0`), transitions monotones, persistance `Store` (`0` build, `<= 1` compute terminal), rejet `ErrShuttingDown` et zéro fuite de goroutines.
+5. `Cockpit/internal/scheduler/scheduler_fuzz_test.go` (`EX-F7.2`, `EX-F9.2`) : `FuzzSchedulerStateMachine` avec décodeur d'opcodes (`SubmitCompute`, `SubmitBuild`, `Cancel`, `AdvanceTarget`, `List/Get`, `Shutdown`) générant des cibles `gpu-cuda` légères (`n <= domain.R1AutoMaxIndex`) et lourdes, et `fakeExecutor`/`fakeBuilder` à barrières déterministes vérifiant exclusion mutuelle temps réel (`activeGPUCUDA <= 1`, `activeHeavyLocal <= 1`, `activeColab <= 1`, `activeBuild[e] == 0 || activeCompute[e] == 0`), transitions monotones, persistance `Store` (`0` build, `<= 1` compute terminal), rejet `ErrShuttingDown` et zéro fuite de goroutines.
 
 - [ ] **Étape 3 : Exécuter les suites, vérifier `0` `go.sum` dans `Cockpit/`, `0` `//nolint` dans `CPU/` et prouver `M-PROP-1..6`**
 
@@ -961,8 +967,8 @@ Valider sur copies temporaires que chacune des 6 mutations échoue avec trace mi
 - `M-PROP-2` (`fibc/merkle.go::VerifyMerkleInclusion` : supprimer `proof.ChunkIndex+1 < proof.TotalChunks && proof.ChunkLen != proof.ChunkBytes`),
 - `M-PROP-3` (`memory/gc_control.go::Begin` : supprimer `!gc.begun.CompareAndSwap(false, true)`),
 - `M-PROP-4` (`memory/gc_control.go::applyOrRaiseSafeLimitLocked` : supprimer `if gcSavedMemLimit != math.MaxInt64`),
-- `M-PROP-5` (`adapters/exitnorm.go::NormalizeExitCode` : supprimer `strings.ToLower` ou retourner `ErrCodeOK` sur `exitCode == 1`),
-- `M-PROP-6` (`scheduler/scheduler.go::acquireTargetLocks` : retirer l'acquisition de `s.gpuLocalSem`).
+- `M-PROP-5` (`adapters/exitnorm.go::NormalizeExitCode` : retourner `domain.ErrCodeOK` quand `exitCode == 1`),
+- `M-PROP-6` (`scheduler/scheduler.go::acquireTargetLocks` : retirer l'acquisition de `s.gpuLocalSem` ; détectée via deux cibles `gpu-cuda` légères concurrentes, que `heavyLocalSem` ne sérialise pas).
 *(Review Focus #5 : `ZeroThirdPartyDeps` et absence de `Cockpit/go.sum` vérifiés.)*
 
 Expected: PASS — toutes suites vertes, `0` `//nolint` dans `CPU/`, `0` `go.sum` dans `Cockpit/`, `6/6` mutations détectées.
@@ -998,7 +1004,7 @@ git commit -m "test(formal): migrate CPU to rapid, add 0-dep Cockpit fuzz state 
 - [ ] **Étape 1 : Écrire les 3 spécifications `TLA+` et leurs fichiers `.cfg`**
 
 1. `formal/tla/GCController.tla` + `.cfg` + `GCController_SharedBug.cfg` (`EX-F10.1`) : pas atomiques `BeginCAS`, `BeginCritical`, `EndCAS`, `EndCritical`, `RunDeferredGC`, `PanicAndDeferEnd`, `StutterWhenAllDone` (`N = 3` contrôleurs distincts, `Modes = {"auto", "aggressive"}`, `Sizes = {1, 2}`, `UserLimit ∈ {TRUE, FALSE}`). Invariants `Safety` (`TypeOK`, `DepthMatchesActive`, `GCDisabledWhileActive`, `RestoredWhenIdle`, `UserLimitPreserved`, `SafeLimitMonotonic`) et `Liveness` (`EventuallyRestored`, `AggressiveTriggersDeferredGC` sous `WF_vars(Next)`). `GCController_SharedBug.cfg` autorise le partage d'une même instance par 2 goroutines et doit échouer en 4 étapes (`RestoredWhenIdle` brisé).
-2. `formal/tla/CockpitScheduler.tla` + `.cfg` (`EX-F10.2`) : pas atomiques fidèles à [scheduler.go](Cockpit/internal/scheduler/scheduler.go) intégrant le correctif `EX-B8.3` (`MaxWorkers = 2`, `MaxQueued = 2`, 3 jobs hétérogènes, 3 moteurs, `StutterWhenAllDone`). `Safety` (`NoMutualExclusionViolation`, `ValidStatusTransitions`, `NoBuildPersisted`, `AtMostOnceComputePersist`, `ShutdownColabSafetyNetComplete`) et `Liveness` (`AllJobsEventuallyTerminate`, `AllLocksEventuallyFree`, `ShutdownEventuallyCompletes`).
+2. `formal/tla/CockpitScheduler.tla` + `.cfg` (`EX-F10.2`) : pas atomiques fidèles à [scheduler.go](Cockpit/internal/scheduler/scheduler.go) intégrant le correctif `EX-B8.3` (`MaxWorkers = 2`, `MaxQueued = 2`, 3 jobs hétérogènes dont 2 `gpu-cuda` lourds, 3 moteurs, `StutterWhenAllDone`). `Safety` (`NoMutualExclusionViolation`, `ValidStatusTransitions`, `NoBuildPersisted`, `AtMostOnceComputePersist`, `ShutdownColabSafetyNetComplete`) et `Liveness` (`AllJobsEventuallyTerminate`, `AllLocksEventuallyFree`, `ShutdownEventuallyCompletes`).
 3. `formal/tla/ProcessSupervision.tla` + `.cfg` (`EX-F10.3`) : pas atomiques fidèles à `proc.go`/`proc_windows.go`/`proc_unix.go`/`colab.go`/`wsl_supervisor.py` intégrant `--grace-seconds` (`EX-B4.1`/`EX-B4.2`) et Nested Job Object (`EX-B8.1`/`EX-B8.2`) sur horloge logique 4 jalons (`t0`, `t5s`, `t8s`, `t35s`/`t38s`). `Safety`/`Liveness` (`NoOrphanedProcessGroup`, `SpillDirCleanedOnNormalOrCancelExit`, `ColabSessionBoundedLeakFree`).
 
 - [ ] **Étape 2 : Exécuter `TLC` sur les 3 modèles, la config diagnostique et les 3 mutations `M-TLA-1..3`**
@@ -1014,7 +1020,7 @@ java -XX:+UseParallelGC -cp $jar tlc2.TLC -workers auto -metadir $tmp -config fo
 if ($LASTEXITCODE -eq 0) { throw 'GCController_SharedBug.cfg aurait du produire un contre-exemple' }
 ```
 
-Valider sur copies temporaires que `M-TLA-1` (suppression garde `IF gcActiveDepth = 0`), `M-TLA-2` (inversion `gpuLocalSem` <-> `heavyLocalSem`) et `M-TLA-3` (suppression `WSLReceiveEOFAndSIGTERM`) échouent chacune avec contre-exemple TLC (`EX-F11.1`).
+Valider sur copies temporaires que `M-TLA-1` (suppression garde `IF gcActiveDepth = 0`), `M-TLA-2` (inversion `heavyLocalSem` -> `gpuLocalSem` pour un seul des deux jobs `gpu-cuda` lourds, détectée par `Deadlock reached`) et `M-TLA-3` (suppression `WSLReceiveEOFAndSIGTERM`) échouent chacune avec contre-exemple TLC (`EX-F11.1`).
 
 Expected: 3/3 modèles principaux PASS en `< 25 s` cumulés, `GCController_SharedBug.cfg` reproduit la fuite en 4 étapes, `3/3` mutations détectées.
 
@@ -1066,7 +1072,7 @@ git commit -m "feat(formal): add TLA+ TLC concurrency models, SharedBug witness,
 - [ ] **Étape 2 : Écrire `formal/scripts/test-mutations.ps1` couvrant les 14 mutations normatives**
 
 Implémenter `formal/scripts/test-mutations.ps1` (ASCII 7-bit pur, `Set-StrictMode -Version Latest`, `$ErrorActionPreference = 'Stop'`, parsing `InvariantCulture`, LF strict, `EX-F3.1`, *Review Focus #5*) qui exécute dans un répertoire isolé sous `[System.IO.Path]::GetTempPath()` (avec `try { ... } finally { Remove-Item ... }` garantissant le nettoyage même sur erreur, et `0` modification du working tree) les **14 mutations exactes** du catalogue [PRD.md §5.4.5](PRD.md#545-catalogue-normatif-des-14-mutations-obligatoires) :
-- `M-SMT-1..5` (chaque mutation `.smt2` doit retourner `sat`),
+- `M-SMT-1..5` (cassure appliquée à l'encodage SMT de la fonction dans une copie du `.smt2` : `sat` attendu ; la même cassure sur le fichier Go doit faire échouer `gen_smt.go --check`),
 - `M-PROP-1..4` (chaque mutation Go sur copie temporaire de `CPU/` doit faire échouer `TestMerkleBuilderRapid` ou `TestGCControllerRapid`),
 - `M-PROP-5..6` (chaque mutation Go sur copie temporaire de `Cockpit/` doit faire échouer `FuzzNormalizeExitCode` ou `FuzzSchedulerStateMachine`),
 - `M-TLA-1..3` (chaque mutation `.tla` doit faire échouer `TLC` avec contre-exemple).
