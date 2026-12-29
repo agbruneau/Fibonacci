@@ -120,3 +120,74 @@ func TestCompareCertsV11AndV12(t *testing.T) {
 		t.Fatalf("CompareCerts(sci+len diff) = (%+v, %v)", sciRep, err)
 	}
 }
+
+func TestCompareCerts_CanonicalDiffNamesAndSharedPrimes(t *testing.T) {
+	t.Parallel()
+
+	pA := makeValidV12Cert(t, 1000, oracle.SequencePair, true)
+	pB := makeValidV12Cert(t, 1000, oracle.SequencePair, true)
+	pB.ChallengePrimes = append([]uint64(nil), pA.ChallengePrimes...)
+	pB.Residues = append([]uint64(nil), pA.Residues...)
+	pB.LucasResidues = append([]uint64(nil), pA.LucasResidues...)
+
+	hasDiff := func(rep *oracle.CompareReport, field string) bool {
+		for _, d := range rep.Diffs {
+			if d.Field == field {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 1. Canonical m1_m2_step_mod_ok and challenge_residues_len diff names.
+	badFib := *pB
+	badFib.StepModOK = false
+	badFib.Residues = badFib.Residues[:1]
+	fibRep, err := oracle.CompareCerts(pA, &badFib)
+	if err != nil || fibRep.Match {
+		t.Fatalf("CompareCerts(badFib) = (%+v, %v), want Match=false", fibRep, err)
+	}
+	if !hasDiff(fibRep, "m1_m2_step_mod_ok") {
+		t.Errorf("missing canonical diff m1_m2_step_mod_ok in %+v", fibRep.Diffs)
+	}
+	if !hasDiff(fibRep, "challenge_residues_len") {
+		t.Errorf("missing canonical diff challenge_residues_len in %+v", fibRep.Diffs)
+	}
+	if fibRep.SharedChallengePrimes != 0 {
+		t.Errorf("SharedChallengePrimes on length mismatch = %d, want 0", fibRep.SharedChallengePrimes)
+	}
+
+	// 2. Canonical lucas_challenge_residues_len diff name.
+	lA := makeValidV12Cert(t, 93, oracle.SequenceLucas, true)
+	lB := makeValidV12Cert(t, 93, oracle.SequenceLucas, true)
+	lB.ChallengePrimes = append([]uint64(nil), lA.ChallengePrimes...)
+	lB.LucasResidues = lA.LucasResidues[:1]
+	lucasRep, err := oracle.CompareCerts(lA, lB)
+	if err != nil || lucasRep.Match {
+		t.Fatalf("CompareCerts(badLucas) = (%+v, %v), want Match=false", lucasRep, err)
+	}
+	if !hasDiff(lucasRep, "lucas_challenge_residues_len") {
+		t.Errorf("missing canonical diff lucas_challenge_residues_len in %+v", lucasRep.Diffs)
+	}
+	if lucasRep.SharedChallengePrimes != 0 {
+		t.Errorf("SharedChallengePrimes on lucas length mismatch = %d, want 0", lucasRep.SharedChallengePrimes)
+	}
+
+	// 3. Pair vs Lucas shares primes symmetrically regardless of left/right order.
+	p1000 := makeValidV12Cert(t, 1000, oracle.SequencePair, true)
+	l1000 := makeValidV12Cert(t, 1000, oracle.SequenceLucas, true)
+	l1000.ChallengePrimes = append([]uint64(nil), p1000.ChallengePrimes...)
+	l1000.LucasResidues = append([]uint64(nil), p1000.LucasResidues...)
+	rPL, err := oracle.CompareCerts(p1000, l1000)
+	if err != nil || rPL.Match {
+		t.Fatalf("CompareCerts(pair vs lucas) = (%+v, %v)", rPL, err)
+	}
+	rLP, err := oracle.CompareCerts(l1000, p1000)
+	if err != nil || rLP.Match {
+		t.Fatalf("CompareCerts(lucas vs pair) = (%+v, %v)", rLP, err)
+	}
+	if rPL.SharedChallengePrimes != len(p1000.ChallengePrimes) || rLP.SharedChallengePrimes != len(p1000.ChallengePrimes) {
+		t.Errorf("asymmetric SharedChallengePrimes: pair->lucas=%d, lucas->pair=%d, want %d",
+			rPL.SharedChallengePrimes, rLP.SharedChallengePrimes, len(p1000.ChallengePrimes))
+	}
+}

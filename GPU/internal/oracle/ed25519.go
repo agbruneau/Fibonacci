@@ -224,7 +224,13 @@ func parseEd25519PrivateKey(raw []byte) (ed25519.PrivateKey, error) {
 		return ed25519.NewKeyFromSeed(raw), nil
 	}
 	if len(raw) == ed25519.PrivateKeySize {
-		return validateFullPrivateKey(raw)
+		if k, err := validateFullPrivateKey(raw); err == nil {
+			return k, nil
+		}
+		if seed, hErr := hex.DecodeString(string(raw)); hErr == nil && len(seed) == ed25519.SeedSize {
+			return ed25519.NewKeyFromSeed(seed), nil
+		}
+		return nil, fmt.Errorf("%w: private key seed/public mismatch", ErrInvalidEd25519Key)
 	}
 	trimmed := bytes.TrimSpace(raw)
 	switch len(trimmed) {

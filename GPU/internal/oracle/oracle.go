@@ -141,11 +141,11 @@ var (
 	halfLog2FiveVal *big.Float
 )
 
-// TitanCertificate holds the TitanCert v1 / v1.1 / v1.2 cryptographic execution integrity attestation.
+// TitanCertificate holds the TitanCert v1 / v1.1 / v1.2 cryptographic execution
+// integrity attestation, wire-identical to CPU/internal/oracle.TitanCertificate.
 type TitanCertificate struct {
 	CertVersion           string   `json:"cert_version"`
 	ProtocolVersion       int      `json:"protocol_version"`
-	Sequence              string   `json:"sequence,omitempty"`
 	Engine                string   `json:"engine"`
 	Regime                string   `json:"regime"`
 	N                     uint64   `json:"n"`
@@ -161,6 +161,16 @@ type TitanCertificate struct {
 	StepModOK             bool     `json:"step_mod_ok"`
 	ChallengePrimes       []uint64 `json:"challenge_primes"`
 	Residues              []uint64 `json:"residues"`
+	PeakDiskBytes         *uint64  `json:"peak_disk_bytes,omitempty"`
+	RAMPeakBytes          *uint64  `json:"ram_peak_bytes,omitempty"`
+	ElapsedMS             *uint64  `json:"elapsed_ms,omitempty"`
+	LocalCUCost           *uint64  `json:"local_cu_cost,omitempty"`
+	MerkleChunkBytes      uint64   `json:"merkle_chunk_bytes,omitempty"`
+	MerkleRootSHA256      string   `json:"merkle_root_sha256,omitempty"`
+	CertSHA256            string   `json:"cert_sha256"`
+	Ed25519Pubkey         string   `json:"ed25519_pubkey,omitempty"`
+	Ed25519Sig            string   `json:"ed25519_sig,omitempty"`
+	Sequence              string   `json:"sequence,omitempty"`
 	LucasBitlen           uint64   `json:"lucas_bitlen,omitempty"`
 	LucasLimbs            uint64   `json:"lucas_limbs,omitempty"`
 	LUCCSHA256            string   `json:"lucc_sha256,omitempty"`
@@ -171,15 +181,6 @@ type TitanCertificate struct {
 	LucasResidues         []uint64 `json:"lucas_residues,omitempty"`
 	LucasMerkleRootSHA256 string   `json:"lucas_merkle_root_sha256,omitempty"`
 	LucasIdentityOK       *bool    `json:"lucas_identity_ok,omitempty"`
-	PeakDiskBytes         *uint64  `json:"peak_disk_bytes,omitempty"`
-	RAMPeakBytes          *uint64  `json:"ram_peak_bytes,omitempty"`
-	ElapsedMS             *uint64  `json:"elapsed_ms,omitempty"`
-	LocalCUCost           *uint64  `json:"local_cu_cost,omitempty"`
-	MerkleChunkBytes      uint64   `json:"merkle_chunk_bytes,omitempty"`
-	MerkleRootSHA256      string   `json:"merkle_root_sha256,omitempty"`
-	CertSHA256            string   `json:"cert_sha256"`
-	Ed25519Pubkey         string   `json:"ed25519_pubkey,omitempty"`
-	Ed25519Sig            string   `json:"ed25519_sig,omitempty"`
 }
 
 // ExactBitlen computes the exact bit length of F(n) for all n in [0, MaxSupportedIndex]
@@ -216,10 +217,9 @@ func IsPrime64(n uint64) bool {
 	}
 
 	s := bits.TrailingZeros64(n - 1)
-	d := (n - 1) >> uint(s)
+	d := (n - 1) >> (uint(s) & 0x3f)
 	m := newMont64Base(n)
 	negOneMont := n - m.r1
-	// Test base 2 first without computing r2 (rejects virtually all composites in 1 base).
 	base2Mont := addMod64(m.r1, m.r1, n)
 	if !passesMillerRabinBaseMont(m, base2Mont, d, s, negOneMont) {
 		return false
@@ -531,6 +531,9 @@ func ComputeCertSHA256(c *TitanCertificate) (string, error) {
 	if c == nil {
 		return "", errors.New("oracle: nil certificate")
 	}
+	if c.ProtocolVersion < 0 {
+		return "", fmt.Errorf("oracle: negative protocol_version %d", c.ProtocolVersion)
+	}
 	if err := validateCertVersionFields(c); err != nil {
 		return "", err
 	}
@@ -573,19 +576,24 @@ func ComputeCertSHA256(c *TitanCertificate) (string, error) {
 		writeTranscriptU64(h, &scratch, *c.LocalCUCost)
 	}
 	if c.CertVersion == CertVersionV12 {
-		writeTranscriptStr(h, &scratch, c.Sequence)
-		writeTranscriptU64(h, &scratch, c.LucasBitlen)
-		writeTranscriptU64(h, &scratch, c.LucasLimbs)
-		writeTranscriptStr(h, &scratch, c.LUCCSHA256)
-		writeTranscriptStr(h, &scratch, c.LucasBoundarySHA256)
-		writeTranscriptU64Slice(h, &scratch, c.LucasLowLimbs)
-		writeTranscriptU64Slice(h, &scratch, c.LucasTopLimbs)
-		writeTranscriptStr(h, &scratch, c.LucasSci)
-		writeTranscriptU64Slice(h, &scratch, c.LucasResidues)
-		writeTranscriptStr(h, &scratch, c.LucasMerkleRootSHA256)
-		writeTranscriptBool(h, c.LucasIdentityOK != nil && *c.LucasIdentityOK)
+		writeV12CertTranscript(h, &scratch, c)
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	var sum [sha256.Size]byte
+	return hex.EncodeToString(h.Sum(sum[:0])), nil
+}
+
+func writeV12CertTranscript(h hash.Hash, scratch *[8]byte, c *TitanCertificate) {
+	writeTranscriptStr(h, scratch, c.Sequence)
+	writeTranscriptU64(h, scratch, c.LucasBitlen)
+	writeTranscriptU64(h, scratch, c.LucasLimbs)
+	writeTranscriptStr(h, scratch, c.LUCCSHA256)
+	writeTranscriptStr(h, scratch, c.LucasBoundarySHA256)
+	writeTranscriptU64Slice(h, scratch, c.LucasLowLimbs)
+	writeTranscriptU64Slice(h, scratch, c.LucasTopLimbs)
+	writeTranscriptStr(h, scratch, c.LucasSci)
+	writeTranscriptU64Slice(h, scratch, c.LucasResidues)
+	writeTranscriptStr(h, scratch, c.LucasMerkleRootSHA256)
+	writeTranscriptBool(h, c.LucasIdentityOK != nil && *c.LucasIdentityOK)
 }
 
 // SealCert applies default version/protocol fields if unset, validates structural invariants,

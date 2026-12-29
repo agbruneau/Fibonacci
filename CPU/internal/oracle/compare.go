@@ -187,16 +187,19 @@ func compareSciFields(rep *CompareReport, a, b *TitanCertificate, bothFib, bothL
 }
 
 func compareChallengeResidues(rep *CompareReport, a, b *TitanCertificate, bothFib, bothLucas bool) {
-	if bothFib && (len(a.ChallengePrimes) != len(a.Residues) || len(b.ChallengePrimes) != len(b.Residues)) {
+	fibLenMismatch := bothFib && (len(a.ChallengePrimes) != len(a.Residues) || len(b.ChallengePrimes) != len(b.Residues))
+	if fibLenMismatch {
 		rep.addDiff("challenge_residues_len",
 			fmt.Sprintf("%d/%d", len(a.ChallengePrimes), len(a.Residues)),
 			fmt.Sprintf("%d/%d", len(b.ChallengePrimes), len(b.Residues)))
-		return
 	}
-	if bothLucas && (len(a.ChallengePrimes) != len(a.LucasResidues) || len(b.ChallengePrimes) != len(b.LucasResidues)) {
+	lucasLenMismatch := bothLucas && (len(a.ChallengePrimes) != len(a.LucasResidues) || len(b.ChallengePrimes) != len(b.LucasResidues))
+	if lucasLenMismatch {
 		rep.addDiff("lucas_challenge_residues_len",
 			fmt.Sprintf("%d/%d", len(a.ChallengePrimes), len(a.LucasResidues)),
 			fmt.Sprintf("%d/%d", len(b.ChallengePrimes), len(b.LucasResidues)))
+	}
+	if fibLenMismatch || lucasLenMismatch {
 		return
 	}
 

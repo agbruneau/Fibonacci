@@ -143,8 +143,8 @@ func normalizeSci61Inputs(bitlen uint64, topLimbs []uint64, exactIn bool) (normT
 		}
 		topLimbs = topLimbs[len(topLimbs)-BoundaryLimbWindow:]
 	}
-	expectedTopBits := int(bitlen - 64*(totalLimbs-1))
-	if bits.Len64(topLimbs[len(topLimbs)-1]) != expectedTopBits {
+	expectedTopBits := bitlen - 64*(totalLimbs-1)
+	if uint64(bits.Len64(topLimbs[len(topLimbs)-1])&0x7f) != expectedTopBits {
 		return nil, false, 0, fmt.Errorf("%w: top limb bit length mismatch", ErrInvalidTopLimbs)
 	}
 	return topLimbs, exactIn, totalLimbs, nil
@@ -166,11 +166,15 @@ func resolveRoundedMantissa(scaledLo, scaledHi bf768, topLimbs []uint64, skipped
 	if rLo == rHi {
 		return rLo, nil
 	}
+	if precision < MinSciPrecision {
+		return u128{}, fmt.Errorf("%w: precision %d", ErrInvalidPrecision, precision)
+	}
 	diff := subU128(rHi, rLo)
-	if diff.hi != 0 || diff.lo > 1 || exp10 < uint64(precision-1) {
+	precMinus1 := uint64(precision - 1)
+	if diff.hi != 0 || diff.lo > 1 || exp10 < precMinus1 {
 		return u128{}, fmt.Errorf("%w: insufficient top limbs for precision %d", ErrInvalidTopLimbs, precision)
 	}
-	shift10 := exp10 - uint64(precision-1)
+	shift10 := exp10 - precMinus1
 	if shift10 > maxExactMidpointShift10 {
 		if !exactIn && exp10 > 0 && cmpBF768ToHalfInt(scaledLo, rLo) >= 0 {
 			return rHi, nil
@@ -230,19 +234,20 @@ func compareExactMidpoint(topLimbs []uint64, skippedLimbs uint64, m u128, shift1
 }
 
 func buildScaledCandidate2X(topLimbs []uint64, skippedLimbs uint64, addMaxSkipped bool) (out [exactMidpointStackWords]uint64, n int) {
+	skip := int(skippedLimbs & 0x3f)
 	var carry uint64
-	if addMaxSkipped && skippedLimbs > 0 {
+	if addMaxSkipped && skip > 0 {
 		out[0] = ^uint64(1)
-		for i := uint64(1); i < skippedLimbs; i++ {
+		for i := 1; i < skip; i++ {
 			out[i] = ^uint64(0)
 		}
 		carry = 1
 	}
 	for i, w := range topLimbs {
-		out[skippedLimbs+uint64(i)] = (w << 1) | carry
+		out[skip+i] = (w << 1) | carry
 		carry = w >> 63
 	}
-	n = int(skippedLimbs) + len(topLimbs)
+	n = skip + len(topLimbs)
 	if carry != 0 {
 		out[n] = carry
 		n++
@@ -301,11 +306,11 @@ func cmpLimbSlices(a, b []uint64) int {
 }
 
 func buildInputInterval(bitlen, totalLimbs uint64, topLimbs []uint64, exactIn bool) (outLo, outHi bf768) {
-	topBits := int(bitlen - 64*(totalLimbs-1))
-	lz := uint(64 - topBits)
+	topBits := (bitlen - 64*(totalLimbs-1)) & 0x7f
+	lz := uint(64-topBits) & 0x3f
 
 	var lo bf768
-	lo.exp = int64(bitlen)
+	lo.exp = boundedBitlenInt64(bitlen)
 	n := len(topLimbs)
 	for j := range n {
 		cur := topLimbs[n-1-j]
@@ -326,24 +331,31 @@ func buildInputInterval(bitlen, totalLimbs uint64, topLimbs []uint64, exactIn bo
 
 	skipped := totalLimbs - uint64(n)
 	bitsInTop := bitlen - 64*skipped
-	shift := 768 - int(bitsInTop)
+	shift := 768 - int(bitsInTop&0x3ff)
 	hi := lo
 	if skipped > 0 && bitlen <= 768 {
-		setBitRange(&hi.mant, 768-int(bitlen), shift)
+		setBitRange(&hi.mant, 768-int(bitlen&0x3ff), shift)
 		return lo, hi
 	}
 	return lo, addBitBF768(hi, shift)
 }
 
+func boundedBitlenInt64(bitlen uint64) int64 {
+	if bitlen > MaxBitlen {
+		return int64(MaxBitlen)
+	}
+	return int64(bitlen)
+}
+
 func setBitRange(mant *[12]uint64, lowBit, highBitExcl int) {
 	for b := lowBit; b < highBitExcl; b++ {
-		mant[b/64] |= uint64(1) << uint(b%64)
+		mant[b/64] |= uint64(1) << (uint(b) & 0x3f)
 	}
 }
 
 func addBitBF768(x bf768, bitPos int) bf768 {
 	word := bitPos / 64
-	add := uint64(1) << uint(bitPos%64)
+	add := uint64(1) << (uint(bitPos) & 0x3f)
 	var carry uint64
 	x.mant[word], carry = bits.Add64(x.mant[word], add, 0)
 	for i := word + 1; i < 12 && carry != 0; i++ {
@@ -370,7 +382,7 @@ func applyInvPow10(lo, hi bf768, e10 uint64) (outLo, outHi bf768) {
 func bf768FromU128(v u128) bf768 {
 	var out bf768
 	if v.hi != 0 {
-		lz := uint(bits.LeadingZeros64(v.hi))
+		lz := uint(bits.LeadingZeros64(v.hi)) & 0x3f
 		out.exp = int64(128 - lz)
 		if lz == 0 {
 			out.mant[11] = v.hi
@@ -381,7 +393,7 @@ func bf768FromU128(v u128) bf768 {
 		}
 		return out
 	}
-	lz := uint(bits.LeadingZeros64(v.lo))
+	lz := uint(bits.LeadingZeros64(v.lo)) & 0x3f
 	out.exp = int64(64 - lz)
 	out.mant[11] = v.lo << lz
 	return out
@@ -458,9 +470,9 @@ func roundBF768ToU128(x bf768) u128 {
 		return u128{}
 	}
 
-	shift := 768 - int(x.exp)
+	shift := 768 - int(x.exp&0x3ff)
 	wordIdx := shift / 64
-	bitIdx := uint(shift % 64)
+	bitIdx := uint(shift) & 0x3f
 
 	var intPart u128
 	switch {
@@ -476,7 +488,7 @@ func roundBF768ToU128(x bf768) u128 {
 
 	hbPos := shift - 1
 	hbWord := hbPos / 64
-	hbBit := uint(hbPos % 64)
+	hbBit := uint(hbPos) & 0x3f
 	halfBit := (x.mant[hbWord] >> hbBit) & 1
 	sticky := (x.mant[hbWord]&((uint64(1)<<hbBit)-1)) != 0 || anyNonZero(x.mant[:hbWord])
 

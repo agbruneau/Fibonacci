@@ -118,6 +118,19 @@ func TestEd25519SignVerifyAndKeyPerms(t *testing.T) {
 		}
 	}
 
+	// 64-byte hex seed without trailing newline must be accepted identically to CPU.
+	noNL := filepath.Join(dir, "seed_hex_no_nl.key")
+	if wErr := os.WriteFile(noNL, []byte(hex.EncodeToString(priv.Seed())), 0o600); wErr != nil {
+		t.Fatalf("WriteFile seed_hex_no_nl: %v", wErr)
+	}
+	loadedNoNL, lErr := oracle.LoadEd25519PrivateKeyFile(noNL)
+	if lErr != nil {
+		t.Fatalf("LoadEd25519PrivateKeyFile(seed_hex_no_nl): %v", lErr)
+	}
+	if !loadedNoNL.Equal(priv) {
+		t.Fatalf("LoadEd25519PrivateKeyFile(seed_hex_no_nl) key mismatch")
+	}
+
 	// Test both public key encodings (32B raw, 64-hex).
 	pubFormats := []struct {
 		name string
@@ -503,4 +516,29 @@ func deriveBinetTopLimbsTest(n, bitlen uint64) []uint64 {
 	sum.SetMantExp(sum, shiftExp)
 	topInt, _ := sum.Int(nil)
 	return bigIntToLimbs(topInt)
+}
+
+func TestLoadPrivateKey_64ByteHexSeedWithoutNewline(t *testing.T) {
+	t.Parallel()
+
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "seed_64_no_newline.key")
+	hexSeed := []byte(hex.EncodeToString(priv.Seed()))
+	if len(hexSeed) != ed25519.PrivateKeySize {
+		t.Fatalf("unexpected hex seed length %d", len(hexSeed))
+	}
+	if wErr := os.WriteFile(path, hexSeed, 0o600); wErr != nil {
+		t.Fatalf("WriteFile: %v", wErr)
+	}
+	loaded, lErr := oracle.LoadEd25519PrivateKeyFile(path)
+	if lErr != nil {
+		t.Fatalf("LoadEd25519PrivateKeyFile(64-byte hex seed without newline): %v", lErr)
+	}
+	if !loaded.Equal(priv) {
+		t.Fatal("loaded private key does not match generated private key")
+	}
 }

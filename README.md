@@ -103,7 +103,7 @@ Fibonacci/                            # Dépôt GitHub agbruneau/Fibonacci (modu
 │   ├── test-wasm-verifier.ps1        # Harnais Windows PS 5.1 build-wasm + tsc --checkJs + Playwright E2E hors-ligne (0 CU / 0 USD)
 │   ├── test-wasm-verifier.sh         # Harnais POSIX/WSL build-wasm + tsc --checkJs + Playwright E2E hors-ligne (0 CU / 0 USD)
 │   ├── wasm-verifier-e2e/            # Config tsc --checkJs & suite Playwright E2E hors-ligne du portail titancert-wasm
-│   └── verify_docs.go                # Garde mécanique doc<->code Go stdlib 0-dep (--self-test 6/6)
+│   └── verify_docs.go                # Garde mécanique doc<->code Go stdlib 0-dep (--self-test 7/7)
 ├── CPU/                              # FibCalc (module github.com/agbruneau/Fib/CPU, go 1.26.1)
 │   ├── cmd/
 │   │   ├── fibcalc/                  # CLI/TUI principal + profil PGO default.pgo
@@ -193,13 +193,13 @@ make test-interop                   # Interopérabilité croisée FIBC v1, LUCC 
 make test-wasm-verifier             # Build titancert-wasm + tsc --checkJs + Playwright E2E hors-ligne (0 CU / 0 USD, 0 requête externe)
 make build                          # Compile CPU/build/fibcalc, GPU/build/fibtitan, Colab/build/fibcolab et Cockpit/build/cockpit
 make clean                          # Purge les artefacts build/coverage à la racine, dans CPU/, GPU/, Colab/ et Cockpit/
-bash scripts/check.sh --root-only   # Vérifie uniquement la sync tools.env (4 voies), les liens Markdown racine et verify_docs (6/6)
+bash scripts/check.sh --root-only   # Vérifie uniquement la sync tools.env (4 voies), les liens Markdown racine et verify_docs (7/7)
 ```
 
 ```powershell
 # Windows PowerShell 5.1 / 7+ (depuis la racine Fibonacci\)
 powershell -ExecutionPolicy Bypass -File scripts\check.ps1             # Porte complète (racine + CPU/ + GPU/ + Colab/ 0 CU + Cockpit/ 0 CU + interop)
-powershell -ExecutionPolicy Bypass -File scripts\check.ps1 -RootOnly   # Sync tools.env (4 voies) + liens Markdown racine + verify_docs (6/6)
+powershell -ExecutionPolicy Bypass -File scripts\check.ps1 -RootOnly   # Sync tools.env (4 voies) + liens Markdown racine + verify_docs (7/7)
 powershell -ExecutionPolicy Bypass -File scripts\test-interop.ps1      # Interopérabilité croisée FIBC v1, LUCC v1, sci, TitanCert v1.1/v1.2 & Merkle (binaires temporaires nettoyés)
 powershell -ExecutionPolicy Bypass -File scripts\test-wasm-verifier.ps1 # Build titancert-wasm + tsc --checkJs + Playwright E2E hors-ligne (0 CU / 0 USD)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\campaign-win.ps1 -Profile A -DryRun  # Pré-vol campagne OOC Profil A (0 CU, 0 o écrit)

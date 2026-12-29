@@ -207,6 +207,10 @@ func VerifyMerkleInclusion(chunkData []byte, proof MerkleProof, expectedRoot [32
 	if err := ValidateMerkleChunkBytes(proof.ChunkBytes); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidMerkleProof, err)
 	}
+	return verifyMerkleInclusionUnchecked(chunkData, proof, expectedRoot)
+}
+
+func verifyMerkleInclusionUnchecked(chunkData []byte, proof MerkleProof, expectedRoot [32]byte) error {
 	if proof.TotalChunks == 0 || proof.ChunkIndex >= proof.TotalChunks {
 		return fmt.Errorf("%w: chunk index %d out of range for %d chunks", ErrInvalidMerkleProof, proof.ChunkIndex, proof.TotalChunks)
 	}

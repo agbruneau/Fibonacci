@@ -28,7 +28,7 @@ type CertDiff struct {
 // TitanCertificates (v1, v1.1, or v1.2).
 type CompareReport struct {
 	Match                 bool              `json:"match"`
-	Sequence              string            `json:"sequence"`
+	Sequence              string            `json:"sequence,omitempty"`
 	N                     uint64            `json:"n"`
 	Bitlen                uint64            `json:"bitlen"`
 	Limbs                 uint64            `json:"limbs"`
@@ -60,8 +60,15 @@ func CompareCerts(a, b *TitanCertificate) (*CompareReport, error) {
 
 	seqA := EffectiveSequence(a)
 	seqB := EffectiveSequence(b)
-	m1, _ := FastDoublingModUint64(a.N, StepWitnessPrimeM1)
-	m2, _ := FastDoublingModUint64(a.N, StepWitnessPrimeM2)
+
+	var m1, m2 uint64
+	if seqA == SequenceLucas {
+		m1 = FastDoublingLucasModUint64(a.N, StepWitnessPrimeM1)
+		m2 = FastDoublingLucasModUint64(a.N, StepWitnessPrimeM2)
+	} else {
+		m1, _ = FastDoublingModUint64(a.N, StepWitnessPrimeM1)
+		m2, _ = FastDoublingModUint64(a.N, StepWitnessPrimeM2)
+	}
 	rep := &CompareReport{
 		Sequence:    seqA,
 		N:           a.N,
@@ -81,14 +88,18 @@ func CompareCerts(a, b *TitanCertificate) (*CompareReport, error) {
 	if a.N != b.N {
 		rep.addDiff("n", strconv.FormatUint(a.N, 10), strconv.FormatUint(b.N, 10))
 	}
-	compareCommonWitnesses(rep, a, b)
 
-	if seqA != SequenceLucas && seqB != SequenceLucas {
-		compareFibFields(rep, a, b)
+	bothFib := seqA != SequenceLucas && seqB != SequenceLucas
+	bothLucas := seqA != SequenceFib && seqB != SequenceFib
+
+	if bothFib {
+		compareFibCoreFields(rep, a, b)
 	}
-	if seqA != SequenceFib && seqB != SequenceFib {
-		compareLucasFields(rep, a, b)
+	if bothLucas {
+		compareLucasCoreFields(rep, a, b)
 	}
+	compareWitnessAndMerkleFields(rep, a, b, bothFib, bothLucas)
+	compareSciAndChallenges(rep, a, b, bothFib, bothLucas)
 
 	rep.Match = len(rep.Diffs) == 0
 	return rep, nil
@@ -98,24 +109,7 @@ func (r *CompareReport) addDiff(field, left, right string) {
 	r.Diffs = append(r.Diffs, CertDiff{Field: field, Left: left, Right: right})
 }
 
-func compareCommonWitnesses(rep *CompareReport, a, b *TitanCertificate) {
-	if !a.StepModOK || !b.StepModOK {
-		rep.addDiff("m1_m2_step_mod_ok", strconv.FormatBool(a.StepModOK), strconv.FormatBool(b.StepModOK))
-	}
-	if !a.ParentCassiniOK || !b.ParentCassiniOK {
-		rep.addDiff("parent_cassini_ok", strconv.FormatBool(a.ParentCassiniOK), strconv.FormatBool(b.ParentCassiniOK))
-	}
-	if a.MerkleChunkBytes != b.MerkleChunkBytes {
-		rep.addDiff("merkle_chunk_bytes",
-			strconv.FormatUint(a.MerkleChunkBytes, 10),
-			strconv.FormatUint(b.MerkleChunkBytes, 10))
-	}
-	if a.SciPrecision != b.SciPrecision {
-		rep.addDiff("sci_precision", strconv.Itoa(a.SciPrecision), strconv.Itoa(b.SciPrecision))
-	}
-}
-
-func compareFibFields(rep *CompareReport, a, b *TitanCertificate) {
+func compareFibCoreFields(rep *CompareReport, a, b *TitanCertificate) {
 	if a.Bitlen != b.Bitlen {
 		rep.addDiff("bitlen", strconv.FormatUint(a.Bitlen, 10), strconv.FormatUint(b.Bitlen, 10))
 	}
@@ -134,16 +128,9 @@ func compareFibFields(rep *CompareReport, a, b *TitanCertificate) {
 	if !slices.Equal(a.TopLimbs, b.TopLimbs) {
 		rep.addDiff("top_limbs", fmt.Sprintf("%v", a.TopLimbs), fmt.Sprintf("%v", b.TopLimbs))
 	}
-	if subtle.ConstantTimeCompare([]byte(a.MerkleRootSHA256), []byte(b.MerkleRootSHA256)) != 1 {
-		rep.addDiff("merkle_root_sha256", a.MerkleRootSHA256, b.MerkleRootSHA256)
-	}
-	if a.SciPrecision == b.SciPrecision && a.Sci != b.Sci {
-		rep.addDiff("sci", a.Sci, b.Sci)
-	}
-	compareChallengeResidues(rep, "challenge_prime", a.ChallengePrimes, a.Residues, b.ChallengePrimes, b.Residues, true)
 }
 
-func compareLucasFields(rep *CompareReport, a, b *TitanCertificate) {
+func compareLucasCoreFields(rep *CompareReport, a, b *TitanCertificate) {
 	idA := a.LucasIdentityOK != nil && *a.LucasIdentityOK
 	idB := b.LucasIdentityOK != nil && *b.LucasIdentityOK
 	if !idA || !idB {
@@ -167,42 +154,82 @@ func compareLucasFields(rep *CompareReport, a, b *TitanCertificate) {
 	if !slices.Equal(a.LucasTopLimbs, b.LucasTopLimbs) {
 		rep.addDiff("lucas_top_limbs", fmt.Sprintf("%v", a.LucasTopLimbs), fmt.Sprintf("%v", b.LucasTopLimbs))
 	}
-	if subtle.ConstantTimeCompare([]byte(a.LucasMerkleRootSHA256), []byte(b.LucasMerkleRootSHA256)) != 1 {
-		rep.addDiff("lucas_merkle_root_sha256", a.LucasMerkleRootSHA256, b.LucasMerkleRootSHA256)
-	}
-	if a.SciPrecision == b.SciPrecision && a.LucasSci != b.LucasSci {
-		rep.addDiff("lucas_sci", a.LucasSci, b.LucasSci)
-	}
-	countShared := EffectiveSequence(a) == SequenceLucas
-	compareChallengeResidues(rep, "lucas_challenge_prime", a.ChallengePrimes, a.LucasResidues, b.ChallengePrimes, b.LucasResidues, countShared)
 }
 
-func compareChallengeResidues(
-	rep *CompareReport,
-	prefix string,
-	primesA, resA, primesB, resB []uint64,
-	countShared bool,
-) {
-	if len(primesA) != len(resA) || len(primesB) != len(resB) {
-		rep.addDiff(prefix+"_len",
-			fmt.Sprintf("%d/%d", len(primesA), len(resA)),
-			fmt.Sprintf("%d/%d", len(primesB), len(resB)))
+func compareWitnessAndMerkleFields(rep *CompareReport, a, b *TitanCertificate, bothFib, bothLucas bool) {
+	if !a.StepModOK || !b.StepModOK {
+		rep.addDiff("m1_m2_step_mod_ok", strconv.FormatBool(a.StepModOK), strconv.FormatBool(b.StepModOK))
+	}
+	if !a.ParentCassiniOK || !b.ParentCassiniOK {
+		rep.addDiff("parent_cassini_ok", strconv.FormatBool(a.ParentCassiniOK), strconv.FormatBool(b.ParentCassiniOK))
+	}
+	if a.MerkleChunkBytes != b.MerkleChunkBytes {
+		rep.addDiff("merkle_chunk_bytes",
+			strconv.FormatUint(a.MerkleChunkBytes, 10),
+			strconv.FormatUint(b.MerkleChunkBytes, 10))
+	}
+	if bothFib && subtle.ConstantTimeCompare([]byte(a.MerkleRootSHA256), []byte(b.MerkleRootSHA256)) != 1 {
+		rep.addDiff("merkle_root_sha256", a.MerkleRootSHA256, b.MerkleRootSHA256)
+	}
+	if bothLucas && subtle.ConstantTimeCompare([]byte(a.LucasMerkleRootSHA256), []byte(b.LucasMerkleRootSHA256)) != 1 {
+		rep.addDiff("lucas_merkle_root_sha256", a.LucasMerkleRootSHA256, b.LucasMerkleRootSHA256)
+	}
+}
+
+func compareSciAndChallenges(rep *CompareReport, a, b *TitanCertificate, bothFib, bothLucas bool) {
+	compareSciFields(rep, a, b, bothFib, bothLucas)
+	compareChallengeResidues(rep, a, b, bothFib, bothLucas)
+}
+
+func compareSciFields(rep *CompareReport, a, b *TitanCertificate, bothFib, bothLucas bool) {
+	if a.SciPrecision != b.SciPrecision {
+		rep.addDiff("sci_precision", strconv.Itoa(a.SciPrecision), strconv.Itoa(b.SciPrecision))
 		return
 	}
-	leftByPrime := make(map[uint64]uint64, len(primesA))
-	for i, p := range primesA {
-		leftByPrime[p] = resA[i]
+	if bothFib && a.Sci != b.Sci {
+		rep.addDiff("sci", a.Sci, b.Sci)
 	}
-	for i, p := range primesB {
-		if leftRes, ok := leftByPrime[p]; ok {
-			if countShared {
-				rep.SharedChallengePrimes++
-			}
-			if leftRes != resB[i] {
-				rep.addDiff(fmt.Sprintf("%s[%d]", prefix, p),
-					strconv.FormatUint(leftRes, 10),
-					strconv.FormatUint(resB[i], 10))
-			}
+	if bothLucas && a.LucasSci != b.LucasSci {
+		rep.addDiff("lucas_sci", a.LucasSci, b.LucasSci)
+	}
+}
+
+func compareChallengeResidues(rep *CompareReport, a, b *TitanCertificate, bothFib, bothLucas bool) {
+	fibLenMismatch := bothFib && (len(a.ChallengePrimes) != len(a.Residues) || len(b.ChallengePrimes) != len(b.Residues))
+	if fibLenMismatch {
+		rep.addDiff("challenge_residues_len",
+			fmt.Sprintf("%d/%d", len(a.ChallengePrimes), len(a.Residues)),
+			fmt.Sprintf("%d/%d", len(b.ChallengePrimes), len(b.Residues)))
+	}
+	lucasLenMismatch := bothLucas && (len(a.ChallengePrimes) != len(a.LucasResidues) || len(b.ChallengePrimes) != len(b.LucasResidues))
+	if lucasLenMismatch {
+		rep.addDiff("lucas_challenge_residues_len",
+			fmt.Sprintf("%d/%d", len(a.ChallengePrimes), len(a.LucasResidues)),
+			fmt.Sprintf("%d/%d", len(b.ChallengePrimes), len(b.LucasResidues)))
+	}
+	if fibLenMismatch || lucasLenMismatch {
+		return
+	}
+
+	leftIdx := make(map[uint64]int, len(a.ChallengePrimes))
+	for i, p := range a.ChallengePrimes {
+		leftIdx[p] = i
+	}
+	for j, p := range b.ChallengePrimes {
+		i, ok := leftIdx[p]
+		if !ok {
+			continue
+		}
+		rep.SharedChallengePrimes++
+		if bothFib && a.Residues[i] != b.Residues[j] {
+			rep.addDiff(fmt.Sprintf("challenge_prime[%d]", p),
+				strconv.FormatUint(a.Residues[i], 10),
+				strconv.FormatUint(b.Residues[j], 10))
+		}
+		if bothLucas && a.LucasResidues[i] != b.LucasResidues[j] {
+			rep.addDiff(fmt.Sprintf("lucas_challenge_prime[%d]", p),
+				strconv.FormatUint(a.LucasResidues[i], 10),
+				strconv.FormatUint(b.LucasResidues[j], 10))
 		}
 	}
 }

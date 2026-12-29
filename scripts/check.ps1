@@ -4,7 +4,7 @@
 # Steps (stop at first failure):
 #   1. Verify CPU, GPU, Colab, and Cockpit scripts/tools.env 4-way pin sync (GOLANGCI_LINT, GOVULNCHECK)
 #   2. Verify relative Markdown links in root *.md files
-#   3. Run scripts/verify_docs.go (doc<->code AST invariants + 6/6 --self-test) and scripts/verify_invariants.go
+#   3. Run scripts/verify_docs.go (doc<->code AST invariants + 7/7 --self-test) and scripts/verify_invariants.go
 #   4. Run CPU/scripts/check.ps1
 #   5. Run GPU/scripts/check.ps1
 #   6. Run Colab/scripts/check.ps1 (0 CU)
@@ -204,7 +204,7 @@ function Initialize-GoToolchain {
 }
 
 function Invoke-VerifyDocs {
-    Write-Step "3. verify_docs (doc<->code AST invariants & 6/6 --self-test) & verify_invariants"
+    Write-Step "3. verify_docs (doc<->code AST invariants & 7/7 --self-test) & verify_invariants"
     Initialize-GoToolchain
     $verifyScript = Join-Path $RepoRoot 'scripts\verify_docs.go'
     $invariantsScript = Join-Path $RepoRoot 'scripts\verify_invariants.go'
