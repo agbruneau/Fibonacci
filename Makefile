@@ -1,7 +1,7 @@
 # Root POSIX/WSL Makefile for the Fib monorepo (CPU/ FibCalc + GPU/ FibTitan + Colab/ FibColab + Cockpit/ FibCockpit).
 # On native Windows hosts, run scripts/check.ps1 and scripts/test-interop.ps1.
 
-.PHONY: help check check-cpu check-gpu check-colab check-cockpit test-interop test-wasm-verifier build clean
+.PHONY: help check check-cpu check-gpu check-colab check-cockpit test-interop test-wasm-verifier verify-formal build clean
 
 ## help: Display available monorepo targets
 help:
@@ -51,6 +51,10 @@ test-interop:
 ## test-wasm-verifier: Build titancert-wasm and run offline tsc + Playwright E2E verifier gate (0 CU / 0 USD)
 test-wasm-verifier:
 	@bash scripts/test-wasm-verifier.sh
+
+## verify-formal: Run the unified formal verification gate (gen_smt, Z3, rapid/fuzz, TLA+ TLC; < 60s, 0 CU / 0 USD)
+verify-formal:
+	@bash formal/scripts/verify-formal.sh
 
 ## build: Build CPU/ (fibcalc), GPU/ (fibtitan), Colab/ (fibcolab), and Cockpit/ (cockpit) binaries
 build:
