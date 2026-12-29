@@ -20,11 +20,11 @@ description: "Vérifie formellement par model checking TLA+ (TLC) la sûreté et
   - `Cockpit/internal/adapters/colab.go` :: `ColabGracePeriod`, `executeColab`, `ColabStop`
   - `Cockpit/internal/adapters/embedded/wsl_supervisor.py` :: `parse_args` (`--grace-seconds`), `watch_stdin`, `terminate_group`, `safe_cleanup`
   - `formal/tla/GCController.tla`, `formal/tla/GCController.cfg`, `formal/tla/GCController_SharedBug.cfg`, `formal/tla/CockpitScheduler.tla`, `formal/tla/CockpitScheduler.cfg`, `formal/tla/ProcessSupervision.tla`, `formal/tla/ProcessSupervision.cfg`
-- **Commit de synchronisation (`sync_commit`) :** `f8d0f0ad6d82aec4b0b4f51e11376a363e164e24`
+- **Commit de synchronisation (`sync_commit`) :** `84562750465779c1d4bce1641e95b6c838ee0604`
 - **Contrôle de dérive :**
 
 ```powershell
-git diff f8d0f0ad6d82aec4b0b4f51e11376a363e164e24..HEAD -- CPU/internal/fibonacci/memory/gc_control.go Cockpit/internal/scheduler/scheduler.go Cockpit/internal/adapters/proc.go Cockpit/internal/adapters/proc_windows.go Cockpit/internal/adapters/proc_unix.go Cockpit/internal/adapters/colab.go Cockpit/internal/adapters/embedded/wsl_supervisor.py
+git diff 84562750465779c1d4bce1641e95b6c838ee0604..HEAD -- CPU/internal/fibonacci/memory/gc_control.go Cockpit/internal/scheduler/scheduler.go Cockpit/internal/adapters/proc.go Cockpit/internal/adapters/proc_windows.go Cockpit/internal/adapters/proc_unix.go Cockpit/internal/adapters/colab.go Cockpit/internal/adapters/embedded/wsl_supervisor.py
 ```
 
 ## Exécution
@@ -67,7 +67,7 @@ Retourne `0` en succès (3/3 modèles principaux PASS sans `-deadlock`, `GCContr
 2. Vérifier si la régression correspond à l'une des trois mutations de référence (`M-TLA-1..3`) ou aux deux contre-exemples normatifs ci-dessous :
    - `M-TLA-1` (`GCController.tla`) : retrait de la garde `IF gcActiveDepth = 0` avant sauvegarde de `gcSavedPercent` -> `BeginCritical` d'un 2e contrôleur capture `GOGC = -1`, brisant `RestoredWhenIdle` au retour à l'état inactif.
    - `M-TLA-2` (`CockpitScheduler.tla`) : inversion de l'ordre `heavyLocalSem -> gpuLocalSem` sur un seul des deux jobs `gpu-cuda` lourds -> cycle d'attente mutuelle détecté par `TLC` (`Deadlock reached`) sans violer `NoMutualExclusionViolation`.
-   - `M-TLA-3` (`ProcessSupervision.tla`) : retrait de `WSLReceiveEOFAndSIGTERM` (watchdog `stdin` désactivé) -> `GoOuterTimeoutKill` après `CancelCtx` (ou `CockpitCrash` en mode WSL2) laisse `wslPgAlive = TRUE`, brisant `NoOrphanedProcessGroup`.
+   - `M-TLA-3` (`ProcessSupervision.tla`) : retrait de `WSLReceiveEOFAndSIGTERM` (watchdog `stdin` désactivé) -> `GoOuterTimeoutKill` après `CancelCtx` (ou `CockpitCrash` en mode WSL2) laisse `wslPgAlive = TRUE`, brisant `NoOrphanedProcessGroup` (dans `ProcessSupervision.tla`, `TLC` détecte déjà la suppression de `WSLReceiveEOFAndSIGTERM` par `Deadlock reached`, l'horloge logique ne pouvant plus avancer sans `wslTermSent`).
 
 ### Diagramme de référence : course `Shutdown()` ↔ `colabTouched` (constat historique corrigé par `EX-B8.3`)
 

@@ -18,8 +18,8 @@ description: "Vérifie formellement par tests property-based à états (pgregory
   - `CPU/internal/bigfft/ntt_kernels_asm_test.go` & `CPU/internal/bigfft/ntt_kernels_rapid_test.go::TestNTTKernelsASMVsBaselineRapid`
   - `Cockpit/internal/adapters/exitnorm.go::NormalizeExitCode`
   - `Cockpit/internal/scheduler/scheduler.go::Scheduler`, `acquireTargetLocks`, `Shutdown`, `SubmitCompute`, `SubmitBuild`
-- **Commit de synchronisation (`sync_commit`) :** `f8d0f0ad6d82aec4b0b4f51e11376a363e164e24`
-- **Contrôle de dérive :** `git diff f8d0f0ad6d82aec4b0b4f51e11376a363e164e24..HEAD -- CPU/internal/fibc/merkle.go CPU/internal/fibonacci/memory/gc_control.go CPU/internal/fibonacci/fibonacci_property_test.go CPU/internal/bigfft/ntt_kernels_asm_test.go Cockpit/internal/adapters/exitnorm.go Cockpit/internal/scheduler/scheduler.go`
+- **Commit de synchronisation (`sync_commit`) :** `84562750465779c1d4bce1641e95b6c838ee0604`
+- **Contrôle de dérive :** `git diff 84562750465779c1d4bce1641e95b6c838ee0604..HEAD -- CPU/internal/fibc/merkle.go CPU/internal/fibonacci/memory/gc_control.go CPU/internal/fibonacci/fibonacci_property_test.go CPU/internal/bigfft/ntt_kernels_asm_test.go Cockpit/internal/adapters/exitnorm.go Cockpit/internal/scheduler/scheduler.go`
 
 ## Exécution
 

@@ -20,13 +20,13 @@ description: "Vérifie formellement par Z3 SMT (QF_BV et QF_FPBV) l'arithmétiqu
   - `CPU/internal/fibonacci/memory/gc_control.go` :: `DefaultMemoryLimitMultiplier`, `computeSafeMemoryLimit`, `saturatingScaleSysBytes`, `saturatingDouble`
   - `CPU/internal/fibonacci/memory/budget.go` :: `NTTBudgetKneeBytes`, `stateMultiplier`..`baselineMinN`, `EstimateMemoryUsage`, `satMul`, `satAdd`
   - `formal/smt/gen_smt.go`, `formal/smt/ast_lock.json`, `formal/smt/{ntt_arith,garner_192,oracle_bitlen,memory_sat}.smt2`
-- **Commit de synchronisation (`sync_commit`) :** `f8d0f0ad6d82aec4b0b4f51e11376a363e164e24`
+- **Commit de synchronisation (`sync_commit`) :** `84562750465779c1d4bce1641e95b6c838ee0604`
 - **Contrôle de dérive :**
 
 ```powershell
 $env:GOTOOLCHAIN = 'local'
 go run formal/smt/gen_smt.go --check
-git diff f8d0f0ad6d82aec4b0b4f51e11376a363e164e24..HEAD -- CPU/internal/bigfft/ntt_primes.go CPU/internal/bigfft/ntt_kernels_ref.go CPU/internal/bigfft/ntt_words_64.go CPU/internal/oracle/oracle.go CPU/internal/oracle/lucas.go CPU/internal/fibonacci/memory/gc_control.go CPU/internal/fibonacci/memory/budget.go
+git diff 84562750465779c1d4bce1641e95b6c838ee0604..HEAD -- CPU/internal/bigfft/ntt_primes.go CPU/internal/bigfft/ntt_kernels_ref.go CPU/internal/bigfft/ntt_words_64.go CPU/internal/oracle/oracle.go CPU/internal/oracle/lucas.go CPU/internal/fibonacci/memory/gc_control.go CPU/internal/fibonacci/memory/budget.go
 ```
 
 ## Exécution
