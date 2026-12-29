@@ -4,7 +4,7 @@
 # Steps (stop at first failure):
 #   1. Verify CPU, GPU, Colab, and Cockpit scripts/tools.env 4-way pin sync (GOLANGCI_LINT, GOVULNCHECK)
 #   2. Verify relative Markdown links in root *.md files
-#   3. Run scripts/verify_docs.go (doc<->code AST invariants + 6/6 --self-test)
+#   3. Run scripts/verify_docs.go (doc<->code AST invariants + 6/6 --self-test) and scripts/verify_invariants.go
 #   4. Run CPU/scripts/check.sh
 #   5. Run GPU/scripts/check.sh
 #   6. Run Colab/scripts/check.sh (0 CU)
@@ -186,10 +186,12 @@ ensure_go_toolchain() {
 }
 
 check_verify_docs() {
-    step "3. verify_docs (doc<->code AST invariants & 6/6 --self-test)"
+    step "3. verify_docs (doc<->code AST invariants & 6/6 --self-test) & verify_invariants"
     ensure_go_toolchain
     GOTOOLCHAIN=local go run "${REPO_ROOT}/scripts/verify_docs.go"
     GOTOOLCHAIN=local go run "${REPO_ROOT}/scripts/verify_docs.go" --self-test
+    GOTOOLCHAIN=local go run "${REPO_ROOT}/scripts/verify_invariants.go" --module all
+    GOTOOLCHAIN=local go run "${REPO_ROOT}/scripts/verify_invariants.go" --module all --self-test
 }
 
 check_tools_env_sync
@@ -258,6 +260,7 @@ echo "================ monorepo summary ================"
 echo "tools.env sync (4-way):  PASS"
 echo "root markdown links:     PASS"
 echo "verify_docs + self-test: PASS"
+echo "verify_invariants:       PASS"
 echo "CPU/ gate:               PASS"
 echo "GPU/ gate:               PASS"
 echo "Colab/ gate (0 CU):      PASS"

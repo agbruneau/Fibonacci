@@ -13,6 +13,9 @@
 *.sh text eol=lf
 *.ps1 text eol=lf
 *.py text eol=lf
+*.smt2 text eol=lf
+*.tla text eol=lf
+*.cfg text eol=lf
 *.ipynb text eol=lf
 *.md text eol=lf
 *.json text eol=lf

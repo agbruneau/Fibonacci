@@ -4,7 +4,7 @@
 # Steps (stop at first failure):
 #   1. Verify CPU, GPU, Colab, and Cockpit scripts/tools.env 4-way pin sync (GOLANGCI_LINT, GOVULNCHECK)
 #   2. Verify relative Markdown links in root *.md files
-#   3. Run scripts/verify_docs.go (doc<->code AST invariants + 6/6 --self-test)
+#   3. Run scripts/verify_docs.go (doc<->code AST invariants + 6/6 --self-test) and scripts/verify_invariants.go
 #   4. Run CPU/scripts/check.ps1
 #   5. Run GPU/scripts/check.ps1
 #   6. Run Colab/scripts/check.ps1 (0 CU)
@@ -204,9 +204,10 @@ function Initialize-GoToolchain {
 }
 
 function Invoke-VerifyDocs {
-    Write-Step "3. verify_docs (doc<->code AST invariants & 6/6 --self-test)"
+    Write-Step "3. verify_docs (doc<->code AST invariants & 6/6 --self-test) & verify_invariants"
     Initialize-GoToolchain
     $verifyScript = Join-Path $RepoRoot 'scripts\verify_docs.go'
+    $invariantsScript = Join-Path $RepoRoot 'scripts\verify_invariants.go'
     $hadToolchain = Test-Path Env:GOTOOLCHAIN
     $prevToolchain = if ($hadToolchain) { $env:GOTOOLCHAIN } else { $null }
     try {
@@ -220,6 +221,16 @@ function Invoke-VerifyDocs {
         & go run $verifyScript --self-test
         if ($LASTEXITCODE -ne 0) {
             throw "FAIL: verify_docs.go --self-test exited $LASTEXITCODE"
+        }
+        $global:LASTEXITCODE = 0
+        & go run $invariantsScript --module all
+        if ($LASTEXITCODE -ne 0) {
+            throw "FAIL: verify_invariants.go --module all exited $LASTEXITCODE"
+        }
+        $global:LASTEXITCODE = 0
+        & go run $invariantsScript --module all --self-test
+        if ($LASTEXITCODE -ne 0) {
+            throw "FAIL: verify_invariants.go --module all --self-test exited $LASTEXITCODE"
         }
     } finally {
         if ($hadToolchain) {
@@ -268,6 +279,7 @@ try {
     Write-Host "tools.env sync (4-way):  PASS"
     Write-Host "root markdown links:     PASS"
     Write-Host "verify_docs + self-test: PASS"
+    Write-Host "verify_invariants:       PASS"
     Write-Host "CPU/ gate:               PASS"
     Write-Host "GPU/ gate:               PASS"
     Write-Host "Colab/ gate (0 CU):      PASS"
