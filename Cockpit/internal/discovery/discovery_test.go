@@ -273,3 +273,51 @@ func TestBuildAllNineAllowlistedTargetsAndRealDefaultRunner(t *testing.T) {
 		t.Errorf("real defaultCommandRunner build cpu-win failed: %v", err)
 	}
 }
+
+func TestDiscoverySanitizesEngineEnv(t *testing.T) {
+	t.Setenv("FIBCALC_SEQUENCE", "lucas")
+	t.Setenv("FIBTITAN_FOO", "1")
+	t.Setenv("FIBCOLAB_BAR", "1")
+	t.Setenv("FIBCOLAB_COLAB_BIN", "/opt/colab")
+	t.Setenv("FIBCOLAB_SSH_BIN", "/usr/bin/ssh")
+	t.Setenv("GOFLAGS", "-mod=readonly")
+	t.Setenv("CC", "gcc")
+
+	filtered := discovery.SanitizeDiscoveryEnv(os.Environ())
+	envMap := make(map[string]string, len(filtered))
+	for _, kv := range filtered {
+		k, v, ok := strings.Cut(kv, "=")
+		if ok {
+			envMap[strings.ToUpper(k)] = v
+		}
+	}
+
+	for _, blocked := range []string{"FIBCALC_SEQUENCE", "FIBTITAN_FOO", "FIBCOLAB_BAR"} {
+		if _, found := envMap[blocked]; found {
+			t.Errorf("expected %s to be stripped from discovery env", blocked)
+		}
+	}
+	if envMap["FIBCOLAB_COLAB_BIN"] != "/opt/colab" || envMap["FIBCOLAB_SSH_BIN"] != "/usr/bin/ssh" {
+		t.Errorf("expected FIBCOLAB_COLAB_BIN/FIBCOLAB_SSH_BIN preserved: %v", envMap)
+	}
+	if envMap["GOFLAGS"] != "-mod=readonly" || envMap["CC"] != "gcc" {
+		t.Errorf("expected denylist-only behavior to preserve GOFLAGS and CC, got GOFLAGS=%q CC=%q", envMap["GOFLAGS"], envMap["CC"])
+	}
+
+	// Verify real defaultCommandRunner strips FIBCALC_* while preserving GOFLAGS.
+	realRoot := t.TempDir()
+	cpuPkg := filepath.Join(realRoot, "CPU", "cmd", "fibcalc")
+	if err := os.MkdirAll(cpuPkg, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realRoot, "CPU", "go.mod"), []byte("module example.com/fakefibenv\n\ngo 1.26.1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cpuPkg, "main.go"), []byte("package main\nfunc main(){}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc := discovery.New(realRoot)
+	if err := svc.Build(t.Context(), domain.BuildCPUWin, nil); err != nil {
+		t.Errorf("real Build with sanitized env and GOFLAGS failed: %v", err)
+	}
+}

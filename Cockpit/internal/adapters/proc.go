@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"strings"
 	"time"
 )
 
@@ -42,6 +44,7 @@ type ProcessSpec struct {
 	Mode           ProcessMode
 	CleanupWSLDirs []string
 	GracePeriod    time.Duration
+	ExtraEnv       []string
 	CaptureStdout  bool
 	OnStdoutLine   func(line string)
 	OnStderrLine   func(line string)
@@ -77,6 +80,88 @@ func BuildWSLSupervisedCommand(wslBin, targetBin string, targetArgs, cleanupDirs
 	return wslBin, args
 }
 
+// BuildSanitizedEnv builds a clean subprocess environment from baseEnv using an
+// explicit allowlist (plus Windows/CUDA runtime paths verified on host) while
+// stripping FIBCALC_*, FIBTITAN_*, FIBCOLAB_* (except FIBCOLAB_COLAB_BIN and
+// FIBCOLAB_SSH_BIN), NO_COLOR, CLICOLOR_FORCE, and Windows '=' drive-dir keys,
+// merging extraEnv, and enforcing GOTOOLCHAIN=local.
+func BuildSanitizedEnv(baseEnv, extraEnv []string) []string {
+	out := make([]string, 0, len(baseEnv)+len(extraEnv)+1)
+	indexByKey := make(map[string]int, len(baseEnv)+len(extraEnv)+1)
+
+	setEntry := func(kv string) {
+		if kv == "" || strings.HasPrefix(kv, "=") {
+			return
+		}
+		key, _, hasEq := strings.Cut(kv, "=")
+		if !hasEq || key == "" {
+			return
+		}
+		upperKey := strings.ToUpper(key)
+		if idx, exists := indexByKey[upperKey]; exists {
+			out[idx] = kv
+			return
+		}
+		indexByKey[upperKey] = len(out)
+		out = append(out, kv)
+	}
+
+	for _, kv := range baseEnv {
+		if kv == "" || strings.HasPrefix(kv, "=") {
+			continue
+		}
+		key, _, hasEq := strings.Cut(kv, "=")
+		if !hasEq || key == "" {
+			continue
+		}
+		upperKey := strings.ToUpper(key)
+		if isBlockedEngineEnvKey(upperKey) || !isAllowedBaseEnvKey(upperKey) {
+			continue
+		}
+		setEntry(kv)
+	}
+
+	for _, kv := range extraEnv {
+		setEntry(kv)
+	}
+	setEntry("GOTOOLCHAIN=local")
+	return out
+}
+
+func isBlockedEngineEnvKey(upperKey string) bool {
+	if upperKey == "FIBCOLAB_COLAB_BIN" || upperKey == "FIBCOLAB_SSH_BIN" {
+		return false
+	}
+	if strings.HasPrefix(upperKey, "FIBCALC_") ||
+		strings.HasPrefix(upperKey, "FIBTITAN_") ||
+		strings.HasPrefix(upperKey, "FIBCOLAB_") {
+		return true
+	}
+	return upperKey == "NO_COLOR" || upperKey == "CLICOLOR_FORCE"
+}
+
+func isAllowedBaseEnvKey(upperKey string) bool {
+	switch upperKey {
+	case "PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT",
+		"SYSTEMDRIVE", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "CUDA_PATH",
+		"TEMP", "TMP", "TMPDIR",
+		"USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
+		"HOME", "USER", "LOGNAME",
+		"LANG", "LC_ALL", "TZ",
+		"NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+		"CUDA_VISIBLE_DEVICES", "LD_LIBRARY_PATH",
+		"GOOGLE_APPLICATION_CREDENTIALS",
+		"SSH_AUTH_SOCK",
+		"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+		"SSL_CERT_FILE", "WSLENV",
+		"FIBCOLAB_COLAB_BIN", "FIBCOLAB_SSH_BIN":
+		return true
+	}
+	return strings.HasPrefix(upperKey, "XDG_") ||
+		strings.HasPrefix(upperKey, "CLOUDSDK_") ||
+		strings.HasPrefix(upperKey, "GCLOUD_")
+}
+
 // RunProcess executes spec directly (no shell), enforcing OS-specific
 // supervision, bounded output capture, and cooperative teardown.
 func RunProcess(ctx context.Context, spec ProcessSpec) ProcessResult {
@@ -91,6 +176,7 @@ func RunProcess(ctx context.Context, spec ProcessSpec) ProcessResult {
 	procCtx, procCancel := context.WithCancel(context.Background())
 	defer procCancel()
 	cmd := exec.CommandContext(procCtx, bin, args...)
+	cmd.Env = BuildSanitizedEnv(os.Environ(), spec.ExtraEnv)
 	switch spec.Mode {
 	case ProcessModeColabCooperative:
 		configureColabProcess(cmd)

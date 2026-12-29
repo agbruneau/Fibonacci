@@ -170,6 +170,34 @@ func (r *Runner) executeCPU(
 		return res
 	}
 
+	if spec.CalibrationProfile != "" {
+		if vErr := domain.ValidateStateFileID("calibration_profile", spec.CalibrationProfile); vErr != nil {
+			res.ErrorCode = domain.ErrCodeUsage
+			res.ErrorMessage = vErr.Error()
+			res.ElapsedMS = elapsedMS(start)
+			return res
+		}
+		if r.artifacts != nil {
+			p, pErr := r.artifacts.ProfilePath(spec.CalibrationProfile)
+			if pErr != nil {
+				res.ErrorCode = domain.ErrCodeUsage
+				res.ErrorMessage = pErr.Error()
+				res.ElapsedMS = elapsedMS(start)
+				return res
+			}
+			if useWSL {
+				p, pErr = r.toLinuxPathIfWindows(p)
+				if pErr != nil {
+					res.ErrorCode = domain.ErrCodeUsage
+					res.ErrorMessage = pErr.Error()
+					res.ElapsedMS = elapsedMS(start)
+					return res
+				}
+			}
+			spec.CalibrationProfile = p
+		}
+	}
+
 	args := BuildFibCalcArgs(req, spec, n, certArg, fibcArg)
 	mode := ProcessModeLocal
 	if useWSL {
@@ -200,7 +228,7 @@ func (r *Runner) finalizeCPUResult(
 	procRes ProcessResult,
 ) domain.TargetResultDTO {
 	if procRes.Err != nil || procRes.ExitCode != 0 {
-		res.ErrorCode = NormalizeExitCode(domain.EngineCPU, procRes.ExitCode, ctx.Err(), procRes.Stderr, errString(procRes.Err))
+		res.ErrorCode = NormalizeFailureCode(domain.EngineCPU, procRes.ExitCode, ctx.Err(), "", procRes.Stderr, errString(procRes.Err), domain.ErrCodeRuntimeIO)
 		res.ErrorMessage = firstNonEmpty(strings.TrimSpace(procRes.Stderr), errString(procRes.Err), fmt.Sprintf("fibcalc exited %d", procRes.ExitCode))
 		if res.ErrorCode == domain.ErrCodeCanceled {
 			res.Status = domain.JobStatusCanceled

@@ -153,7 +153,7 @@ func (r *Runner) verifyWithFibTitan(
 		}
 	}
 	resp.OK = false
-	resp.ErrorCode = NormalizeExitCode(domain.EngineGPU, proc.ExitCode, ctx.Err(), proc.Stderr, errString(proc.Err))
+	resp.ErrorCode = NormalizeFailureCode(domain.EngineGPU, proc.ExitCode, ctx.Err(), "", proc.Stderr, errString(proc.Err), domain.ErrCodeVerifyFailed)
 	resp.Error = firstNonEmpty(strings.TrimSpace(proc.Stderr), errString(proc.Err), fmt.Sprintf("fibtitan verify exited %d", proc.ExitCode))
 	return resp
 }
@@ -282,14 +282,14 @@ func (r *Runner) verifyWithFibCalc(
 	resp.ElapsedMS = elapsedMS(start)
 
 	parseFibCalcVerifyOutput(string(proc.Stdout), &resp)
-	if proc.Err == nil && proc.ExitCode == 0 {
+	if proc.Err == nil && proc.ExitCode == 0 && (resp.Status == domain.ProofVerifiedEndToEnd || resp.Status == domain.ProofCertConsistent) {
 		resp.OK = true
 		resp.ErrorCode = domain.ErrCodeOK
 		return resp
 	}
 	resp.OK = false
-	resp.ErrorCode = NormalizeExitCode(domain.EngineCPU, proc.ExitCode, ctx.Err(), proc.Stderr, errString(proc.Err))
-	resp.Error = firstNonEmpty(strings.TrimSpace(proc.Stderr), strings.TrimSpace(string(proc.Stdout)), errString(proc.Err))
+	resp.ErrorCode = NormalizeFailureCode(domain.EngineCPU, proc.ExitCode, ctx.Err(), "", proc.Stderr, errString(proc.Err), domain.ErrCodeVerifyFailed)
+	resp.Error = firstNonEmpty(strings.TrimSpace(proc.Stderr), strings.TrimSpace(string(proc.Stdout)), errString(proc.Err), fmt.Sprintf("fibcalc verify failed (%s)", resp.ErrorCode))
 	return resp
 }
 
@@ -455,7 +455,7 @@ func (r *Runner) CompareCerts(ctx context.Context, req domain.CompareCertsReques
 		resp.Error = firstNonEmpty(strings.TrimSpace(proc.Stderr), "certificates disagree")
 		return resp
 	}
-	resp.ErrorCode = NormalizeExitCode(domain.EngineCPU, proc.ExitCode, ctx.Err(), proc.Stderr, errString(proc.Err))
+	resp.ErrorCode = NormalizeFailureCode(domain.EngineCPU, proc.ExitCode, ctx.Err(), "", proc.Stderr, errString(proc.Err), domain.ErrCodeRuntimeIO)
 	resp.Error = firstNonEmpty(strings.TrimSpace(proc.Stderr), errString(proc.Err), fmt.Sprintf("fibcalc compare-cert exited %d", proc.ExitCode))
 	return resp
 }

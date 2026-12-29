@@ -70,7 +70,7 @@ type ticketEntry struct {
 }
 
 // Manager provides confined os.Root access to certs, exports, spill,
-// checkpoints, and read-only GPU/contracts artifacts.
+// checkpoints, profiles, leases, and read-only GPU/contracts artifacts.
 type Manager struct {
 	dataDir         string
 	contractsDir    string
@@ -78,6 +78,8 @@ type Manager struct {
 	exportsRoot     *os.Root
 	spillRoot       *os.Root
 	checkpointsRoot *os.Root
+	profilesRoot    *os.Root
+	leasesRoot      *os.Root
 	contractsRoot   *os.Root
 
 	mu      sync.Mutex
@@ -134,6 +136,8 @@ func (m *Manager) openWritableRoots() error {
 		{"exports", &m.exportsRoot},
 		{"spill", &m.spillRoot},
 		{"checkpoints", &m.checkpointsRoot},
+		{"profiles", &m.profilesRoot},
+		{"leases", &m.leasesRoot},
 	}
 	for _, t := range targets {
 		dir := filepath.Join(m.dataDir, t.sub)
@@ -160,6 +164,8 @@ func (m *Manager) Close() error {
 		&m.exportsRoot,
 		&m.spillRoot,
 		&m.checkpointsRoot,
+		&m.profilesRoot,
+		&m.leasesRoot,
 		&m.contractsRoot,
 	}
 	for _, rp := range roots {
@@ -204,6 +210,60 @@ func (m *Manager) ExportPath(id string) (string, error) {
 		return "", fmt.Errorf("%w: %w", ErrInvalidID, err)
 	}
 	return filepath.Join(m.dataDir, "exports", id), nil
+}
+
+// ProfilePath validates id and returns a confined path under <dataDir>/profiles/.
+func (m *Manager) ProfilePath(id string) (string, error) {
+	return m.confinedStateFilePath(m.profilesRoot, "profiles", id)
+}
+
+// LeasePath validates id and returns a confined path under <dataDir>/leases/.
+func (m *Manager) LeasePath(id string) (string, error) {
+	return m.confinedStateFilePath(m.leasesRoot, "leases", id)
+}
+
+func (m *Manager) confinedStateFilePath(root *os.Root, sub, id string) (string, error) {
+	if err := domain.ValidateArtifactID(id); err != nil {
+		return "", fmt.Errorf("%w: %w", ErrInvalidID, err)
+	}
+	if root == nil {
+		return "", fmt.Errorf("artifacts: %s root is closed", sub)
+	}
+	info, err := root.Lstat(id)
+	if err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
+			return "", fmt.Errorf("%w: %s/%s must be a regular file", ErrInvalidID, sub, id)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", wrapRootLookupErr(sub, id, err)
+	}
+	return filepath.Join(m.dataDir, sub, id), nil
+}
+
+// ListLeasePaths enumerates valid lease files under <dataDir>/leases/, skipping
+// temporary files (e.g., .leases-*.tmp) and non-regular entries.
+func (m *Manager) ListLeasePaths() ([]string, error) {
+	if m.leasesRoot == nil {
+		return []string{}, nil
+	}
+	entries, err := fs.ReadDir(m.leasesRoot.FS(), ".")
+	if err != nil {
+		return nil, fmt.Errorf("artifacts: list leases: %w", err)
+	}
+	paths := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		name := entry.Name()
+		if domain.ValidateArtifactID(name) != nil {
+			continue
+		}
+		info, lErr := m.leasesRoot.Lstat(name)
+		if lErr != nil || info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
+			continue
+		}
+		paths = append(paths, filepath.Join(m.dataDir, "leases", name))
+	}
+	sort.Strings(paths)
+	return paths, nil
 }
 
 // SplitCertFilename returns the canonical unit cert filename for a fibtitan list item.

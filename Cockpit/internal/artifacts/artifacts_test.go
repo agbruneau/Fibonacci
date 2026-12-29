@@ -531,3 +531,79 @@ func TestLuccArtifactClassificationAndTitanCertV12Preview(t *testing.T) {
 		t.Errorf("expected TitanCert v1.2 preview in certs, got %+v", listed.Certs)
 	}
 }
+
+func TestValidateStateFileIDAndConfinedPaths(t *testing.T) {
+	t.Parallel()
+
+	mgr, dataDir := openTestManager(t, false)
+
+	profPath, err := mgr.ProfilePath("ryzen9")
+	if err != nil {
+		t.Fatalf("ProfilePath(ryzen9) error: %v", err)
+	}
+	wantProf := filepath.Join(dataDir, "profiles", "ryzen9")
+	if profPath != wantProf {
+		t.Errorf("ProfilePath = %q, want %q", profPath, wantProf)
+	}
+
+	leasePath, err := mgr.LeasePath("leases.json")
+	if err != nil {
+		t.Fatalf("LeasePath(leases.json) error: %v", err)
+	}
+	wantLease := filepath.Join(dataDir, "leases", "leases.json")
+	if leasePath != wantLease {
+		t.Errorf("LeasePath = %q, want %q", leasePath, wantLease)
+	}
+
+	for _, bad := range []string{"../evil", "/tmp/leases.json", `C:\a\b`, "-flag"} {
+		if _, pErr := mgr.ProfilePath(bad); !errors.Is(pErr, artifacts.ErrInvalidID) {
+			t.Errorf("ProfilePath(%q) = %v, want ErrInvalidID", bad, pErr)
+		}
+		if _, lErr := mgr.LeasePath(bad); !errors.Is(lErr, artifacts.ErrInvalidID) {
+			t.Errorf("LeasePath(%q) = %v, want ErrInvalidID", bad, lErr)
+		}
+	}
+
+	// ListLeasePaths returns only valid artifact IDs and skips temp files (.leases-123.tmp).
+	leasesDir := filepath.Join(dataDir, "leases")
+	for _, name := range []string{"team.json", "leases.json", ".leases-123.tmp"} {
+		if wErr := os.WriteFile(filepath.Join(leasesDir, name), []byte("{}"), 0o600); wErr != nil {
+			t.Fatal(wErr)
+		}
+	}
+	if mkErr := os.MkdirAll(filepath.Join(leasesDir, "subdir"), 0o700); mkErr != nil {
+		t.Fatal(mkErr)
+	}
+	paths, lErr := mgr.ListLeasePaths()
+	if lErr != nil {
+		t.Fatalf("ListLeasePaths: %v", lErr)
+	}
+	if len(paths) != 2 || paths[0] != filepath.Join(leasesDir, "leases.json") || paths[1] != filepath.Join(leasesDir, "team.json") {
+		t.Fatalf("ListLeasePaths = %v, want [leases.json, team.json]", paths)
+	}
+
+	// Existing regular file passes ProfilePath/LeasePath; existing directory is rejected.
+	if wErr := os.WriteFile(wantProf, []byte("{}"), 0o600); wErr != nil {
+		t.Fatal(wErr)
+	}
+	if got, pErr := mgr.ProfilePath("ryzen9"); pErr != nil || got != wantProf {
+		t.Errorf("existing ProfilePath(ryzen9) = (%q, %v), want %q", got, pErr, wantProf)
+	}
+	if _, lErr := mgr.LeasePath("subdir"); !errors.Is(lErr, artifacts.ErrInvalidID) {
+		t.Errorf("LeasePath(subdir) = %v, want ErrInvalidID", lErr)
+	}
+
+	// Closed manager guards for ProfilePath, LeasePath, and ListLeasePaths.
+	if clErr := mgr.Close(); clErr != nil {
+		t.Fatalf("Close: %v", clErr)
+	}
+	if _, pErr := mgr.ProfilePath("ryzen9"); pErr == nil {
+		t.Error("expected ProfilePath error on closed manager")
+	}
+	if _, lErr := mgr.LeasePath("leases.json"); lErr == nil {
+		t.Error("expected LeasePath error on closed manager")
+	}
+	if closedPaths, lErr := mgr.ListLeasePaths(); lErr != nil || len(closedPaths) != 0 {
+		t.Errorf("ListLeasePaths on closed manager = (%v, %v), want ([], nil)", closedPaths, lErr)
+	}
+}

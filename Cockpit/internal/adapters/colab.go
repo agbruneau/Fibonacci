@@ -441,6 +441,17 @@ func (r *Runner) executeColab(
 		return res
 	}
 
+	if spec.LeaseFile != "" {
+		resolvedLease, lErr := r.resolveLeaseFilePath(spec.LeaseFile, useWSL)
+		if lErr != nil {
+			res.ErrorCode = domain.ErrCodeUsage
+			res.ErrorMessage = lErr.Error()
+			res.ElapsedMS = elapsedMS(start)
+			return res
+		}
+		spec.LeaseFile = resolvedLease
+	}
+
 	args := BuildFibColabArgs(req, spec, n, sessionName, certArg)
 	mode := ProcessModeColabCooperative
 	if useWSL {
@@ -521,6 +532,23 @@ func (r *Runner) prepareColabCertPath(jobID, targetID string, useWSL bool) (cert
 	return certID, p, nil
 }
 
+func (r *Runner) resolveLeaseFilePath(leaseID string, useWSL bool) (string, error) {
+	if err := domain.ValidateStateFileID("lease_file", leaseID); err != nil {
+		return "", err
+	}
+	if r.artifacts == nil {
+		return leaseID, nil
+	}
+	p, err := r.artifacts.LeasePath(leaseID)
+	if err != nil {
+		return "", err
+	}
+	if useWSL {
+		return r.toLinuxPathIfWindows(p)
+	}
+	return p, nil
+}
+
 func finalizeColabProbeResult(res domain.TargetResultDTO, ctxErr error, proc ProcessResult) domain.TargetResultDTO {
 	var raw rawColabProbe
 	parsed := len(proc.Stdout) > 0 && json.Unmarshal(proc.Stdout, &raw) == nil
@@ -529,7 +557,7 @@ func finalizeColabProbeResult(res domain.TargetResultDTO, ctxErr error, proc Pro
 		if parsed {
 			reason = raw.Reason
 		}
-		res.ErrorCode = NormalizeExitCode(domain.EngineColab, proc.ExitCode, ctxErr, proc.Stderr, reason)
+		res.ErrorCode = NormalizeFailureCode(domain.EngineColab, proc.ExitCode, ctxErr, "", proc.Stderr, reason, domain.ErrCodeRuntimeIO)
 		res.ErrorMessage = firstNonEmpty(reason, strings.TrimSpace(proc.Stderr), errString(proc.Err), fmt.Sprintf("fibcolab probe exited %d", proc.ExitCode))
 		if res.ErrorCode == domain.ErrCodeCanceled {
 			res.Status = domain.JobStatusCanceled
@@ -557,7 +585,7 @@ func finalizeColabRunResult(res domain.TargetResultDTO, certID string, ctxErr er
 		if parsed {
 			reason = raw.Reason
 		}
-		res.ErrorCode = NormalizeExitCode(domain.EngineColab, proc.ExitCode, ctxErr, proc.Stderr, reason)
+		res.ErrorCode = NormalizeFailureCode(domain.EngineColab, proc.ExitCode, ctxErr, "", proc.Stderr, reason, domain.ErrCodeRuntimeIO)
 		res.ErrorMessage = firstNonEmpty(reason, strings.TrimSpace(proc.Stderr), errString(proc.Err), fmt.Sprintf("fibcolab exited %d", proc.ExitCode))
 		if res.ErrorCode == domain.ErrCodeCanceled {
 			res.Status = domain.JobStatusCanceled
@@ -651,7 +679,11 @@ func (r *Runner) ColabSessionUp(ctx context.Context, req domain.ColabSessionUpRe
 		args = append(args, "--allow-unmeasured")
 	}
 	if req.LeaseFile != "" {
-		args = append(args, "--lease-file", req.LeaseFile)
+		resolvedLease, lErr := r.resolveLeaseFilePath(req.LeaseFile, useWSL)
+		if lErr != nil {
+			return domain.ColabSessionUpResponseDTO{OK: false, Session: sessionName, GPUTier: req.GPUTier, TTLSec: req.TTLSec, Error: lErr.Error()}
+		}
+		args = append(args, "--lease-file", resolvedLease)
 	}
 
 	mode := ProcessModeColabCooperative
@@ -669,22 +701,29 @@ func (r *Runner) ColabSessionUp(ctx context.Context, req domain.ColabSessionUpRe
 
 	var raw rawColabSessionReport
 	if len(proc.Stdout) > 0 && json.Unmarshal(proc.Stdout, &raw) == nil {
+		ok := raw.OK && proc.ExitCode == 0
+		errMsg := ""
+		if !ok {
+			code := NormalizeFailureCode(domain.EngineColab, proc.ExitCode, ctx.Err(), "", proc.Stderr, raw.Reason, domain.ErrCodeRuntimeIO)
+			errMsg = firstNonEmpty(raw.Reason, strings.TrimSpace(proc.Stderr), errString(proc.Err), fmt.Sprintf("fibcolab session up failed (%s)", code))
+		}
 		return domain.ColabSessionUpResponseDTO{
-			OK:       raw.OK && proc.ExitCode == 0,
+			OK:       ok,
 			Session:  firstNonEmpty(raw.Session, sessionName),
 			Endpoint: raw.Endpoint,
 			GPUTier:  firstNonEmpty(raw.GPUTier, req.GPUTier),
 			TTLSec:   req.TTLSec,
 			URL:      raw.URL,
-			Error:    firstNonEmpty(raw.Reason, strings.TrimSpace(proc.Stderr)),
+			Error:    errMsg,
 		}
 	}
+	code := NormalizeFailureCode(domain.EngineColab, proc.ExitCode, ctx.Err(), "", proc.Stderr, errString(proc.Err), domain.ErrCodeRuntimeIO)
 	return domain.ColabSessionUpResponseDTO{
 		OK:      false,
 		Session: sessionName,
 		GPUTier: req.GPUTier,
 		TTLSec:  req.TTLSec,
-		Error:   firstNonEmpty(strings.TrimSpace(proc.Stderr), errString(proc.Err), fmt.Sprintf("fibcolab session up exited %d", proc.ExitCode)),
+		Error:   firstNonEmpty(strings.TrimSpace(proc.Stderr), errString(proc.Err), fmt.Sprintf("fibcolab session up exited %d (%s)", proc.ExitCode, code)),
 	}
 }
 
@@ -725,18 +764,20 @@ func (r *Runner) ColabSessionURL(ctx context.Context, session string) domain.Col
 }
 
 // ColabStop executes an immediate 0-CU kill switch (single, orphans, or all).
+// For Scope == "orphans", it invokes fibcolab stop --orphans once for the default
+// lease store and once per confined lease file returned by artifacts.ListLeasePaths().
 func (r *Runner) ColabStop(ctx context.Context, req domain.ColabStopRequestDTO) domain.ColabStopResponseDTO {
-	args := []string{"stop", "--json"}
+	baseArgs := []string{"stop", "--json"}
 	switch req.Scope {
 	case "single":
 		if err := domain.ValidateStopTarget(req.Session); err != nil {
 			return domain.ColabStopResponseDTO{OK: false, Scope: req.Scope, Stopped: []string{}, RemainingSessions: []domain.ColabSessionDTO{}, Error: err.Error()}
 		}
-		args = append(args, "-s", req.Session)
+		baseArgs = append(baseArgs, "-s", req.Session)
 	case "orphans":
-		args = append(args, "--orphans")
+		baseArgs = append(baseArgs, "--orphans")
 	case "all":
-		args = append(args, "--all")
+		baseArgs = append(baseArgs, "--all")
 	default:
 		return domain.ColabStopResponseDTO{OK: false, Scope: req.Scope, Stopped: []string{}, RemainingSessions: []domain.ColabSessionDTO{}, Error: "scope must be single, orphans, or all"}
 	}
@@ -749,34 +790,73 @@ func (r *Runner) ColabStop(ctx context.Context, req domain.ColabStopRequestDTO) 
 	if useWSL {
 		mode = ProcessModeWSLSupervised
 	}
-	proc := r.execFn(ctx, ProcessSpec{
-		Bin:           bin,
-		Args:          args,
-		Mode:          mode,
-		CaptureStdout: true,
-		WSLBinary:     r.wslBin(),
-	})
 
-	var raw rawColabSessionReport
-	if len(proc.Stdout) > 0 && json.Unmarshal(proc.Stdout, &raw) == nil {
-		stopped := raw.StoppedSessions
-		if stopped == nil {
-			stopped = []string{}
-		}
-		return domain.ColabStopResponseDTO{
-			OK:                raw.OK && proc.ExitCode == 0,
-			Scope:             req.Scope,
-			Stopped:           stopped,
-			RemainingSessions: mapColabSessions(raw.Sessions),
-			Error:             firstNonEmpty(raw.Reason, strings.TrimSpace(proc.Stderr)),
+	invocations := [][]string{baseArgs}
+	var preErrs []string
+	if req.Scope == "orphans" && r.artifacts != nil {
+		leasePaths, lErr := r.artifacts.ListLeasePaths()
+		if lErr != nil {
+			preErrs = append(preErrs, lErr.Error())
+		} else {
+			for _, lp := range leasePaths {
+				argPath := lp
+				if useWSL {
+					translated, tErr := r.toLinuxPathIfWindows(lp)
+					if tErr != nil {
+						preErrs = append(preErrs, tErr.Error())
+						continue
+					}
+					argPath = translated
+				}
+				storeArgs := make([]string, len(baseArgs), len(baseArgs)+2)
+				copy(storeArgs, baseArgs)
+				storeArgs = append(storeArgs, "--lease-file", argPath)
+				invocations = append(invocations, storeArgs)
+			}
 		}
 	}
+
+	allOK := len(preErrs) == 0
+	errs := preErrs
+	stopped := []string{}
+	seenStopped := make(map[string]bool)
+	remaining := []domain.ColabSessionDTO{}
+
+	for _, args := range invocations {
+		proc := r.execFn(ctx, ProcessSpec{
+			Bin:           bin,
+			Args:          args,
+			Mode:          mode,
+			CaptureStdout: true,
+			WSLBinary:     r.wslBin(),
+		})
+		var raw rawColabSessionReport
+		if len(proc.Stdout) > 0 && json.Unmarshal(proc.Stdout, &raw) == nil {
+			for _, s := range raw.StoppedSessions {
+				if !seenStopped[s] {
+					seenStopped[s] = true
+					stopped = append(stopped, s)
+				}
+			}
+			remaining = mapColabSessions(raw.Sessions)
+			if !raw.OK || proc.ExitCode != 0 {
+				allOK = false
+				code := NormalizeFailureCode(domain.EngineColab, proc.ExitCode, ctx.Err(), "", proc.Stderr, raw.Reason, domain.ErrCodeRuntimeIO)
+				errs = append(errs, firstNonEmpty(raw.Reason, strings.TrimSpace(proc.Stderr), errString(proc.Err), fmt.Sprintf("fibcolab stop failed (%s)", code)))
+			}
+			continue
+		}
+		allOK = false
+		code := NormalizeFailureCode(domain.EngineColab, proc.ExitCode, ctx.Err(), "", proc.Stderr, errString(proc.Err), domain.ErrCodeRuntimeIO)
+		errs = append(errs, firstNonEmpty(strings.TrimSpace(proc.Stderr), errString(proc.Err), fmt.Sprintf("fibcolab stop exited %d (%s)", proc.ExitCode, code)))
+	}
+
 	return domain.ColabStopResponseDTO{
-		OK:                false,
+		OK:                allOK,
 		Scope:             req.Scope,
-		Stopped:           []string{},
-		RemainingSessions: []domain.ColabSessionDTO{},
-		Error:             firstNonEmpty(strings.TrimSpace(proc.Stderr), errString(proc.Err), fmt.Sprintf("fibcolab stop exited %d", proc.ExitCode)),
+		Stopped:           stopped,
+		RemainingSessions: remaining,
+		Error:             strings.Join(errs, "; "),
 	}
 }
 

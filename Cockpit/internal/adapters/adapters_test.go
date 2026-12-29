@@ -34,6 +34,11 @@ func TestHelperProcess(t *testing.T) {
 	case "sleep":
 		time.Sleep(10 * time.Second)
 		os.Exit(0)
+	case "env":
+		for _, kv := range os.Environ() {
+			fmt.Fprintln(os.Stdout, kv)
+		}
+		os.Exit(0)
 	}
 }
 
@@ -783,7 +788,7 @@ func TestJ5UniversalProgressMerkleProofCheckpointsAndSSHArgs(t *testing.T) {
 		CheckpointPolicy: "auto",
 		Resume:           "prev_run",
 		FallbackCPU:      true,
-		LeaseFile:        "/tmp/leases.json",
+		LeaseFile:        "leases.json",
 	}, cb)
 	if sshRes.Status != domain.JobStatusCompleted || !strings.HasPrefix(sshRes.Engine, "ssh-") {
 		t.Fatalf("SSH executeColab failed: %+v", sshRes)
@@ -1013,4 +1018,378 @@ func containsPair(args []string, flag, val string) bool {
 		}
 	}
 	return false
+}
+
+func TestNormalizeExitCode_CtxPriorityAndSignals(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		engine string
+		code   int
+		ctxErr error
+		stderr string
+		reason string
+		want   string
+	}{
+		{"exit0_canceled", domain.EngineCPU, 0, context.Canceled, "", "", domain.ErrCodeCanceled},
+		{"exit0_deadline", domain.EngineGPU, 0, context.DeadlineExceeded, "", "", domain.ErrCodeTimeout},
+		{"exit0_colab_canceled", domain.EngineColab, 0, context.Canceled, "", "", domain.ErrCodeCanceled},
+		{"exit3_cpu_canceled", domain.EngineCPU, 3, context.Canceled, "", "", domain.ErrCodeVerifyFailed},
+		{"exit3_gpu_deadline", domain.EngineGPU, 3, context.DeadlineExceeded, "", "", domain.ErrCodeVerifyFailed},
+		{"exit2_gpu_deadline", domain.EngineGPU, 2, context.DeadlineExceeded, "", "", domain.ErrCodeUsage},
+		{"exit2_colab_canceled", domain.EngineColab, 2, context.Canceled, "", "", domain.ErrCodeUsage},
+		{"exit137_oom_with_ctx", domain.EngineGPU, 137, context.DeadlineExceeded, "killed by oom-killer", "", domain.ErrCodePreflightRAM},
+		{"exit137_oom_no_ctx", domain.EngineCPU, 137, nil, "Out of memory: Killed process", "", domain.ErrCodePreflightRAM},
+		{"exit130_deadline", domain.EngineCPU, 130, context.DeadlineExceeded, "", "", domain.ErrCodeTimeout},
+		{"exit143_deadline", domain.EngineGPU, 143, context.DeadlineExceeded, "", "", domain.ErrCodeTimeout},
+		{"exit137_no_oom_deadline", domain.EngineColab, 137, context.DeadlineExceeded, "terminated", "", domain.ErrCodeTimeout},
+		{"exit130_cpu_no_ctx", domain.EngineCPU, 130, nil, "", "", domain.ErrCodeCanceled},
+		{"exit130_gpu_no_ctx", domain.EngineGPU, 130, nil, "", "", domain.ErrCodeCanceled},
+		{"exit130_colab_no_ctx", domain.EngineColab, 130, nil, "", "", domain.ErrCodeCanceled},
+		{"exit143_cpu_no_ctx", domain.EngineCPU, 143, nil, "", "", domain.ErrCodeCanceled},
+		{"exit143_gpu_no_ctx", domain.EngineGPU, 143, nil, "", "", domain.ErrCodeCanceled},
+		{"exit143_colab_no_ctx", domain.EngineColab, 143, nil, "", "", domain.ErrCodeCanceled},
+		{"exit137_bare_cpu", domain.EngineCPU, 137, nil, "", "", domain.ErrCodeRuntimeIO},
+		{"exit137_bare_gpu", domain.EngineGPU, 137, nil, "", "", domain.ErrCodeRuntimeIO},
+		{"exit137_bare_colab", domain.EngineColab, 137, nil, "", "", domain.ErrCodeRuntimeIO},
+		{"exit1_cpu_canceled", domain.EngineCPU, 1, context.Canceled, "", "", domain.ErrCodeCanceled},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := adapters.NormalizeExitCode(tc.engine, tc.code, tc.ctxErr, tc.stderr, tc.reason)
+			if got != tc.want {
+				t.Errorf("NormalizeExitCode(%s, %d, %v, %q) = %q, want %q",
+					tc.engine, tc.code, tc.ctxErr, tc.stderr, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNormalizeExitCode_NoFalsePositives(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		engine string
+		stderr string
+		reject string
+	}{
+		{
+			name:   "worker_progress_prefix_and_native_worker_error",
+			engine: domain.EngineGPU,
+			stderr: "[worker] phase=compute step=1/10 elapsed=5ms\nprotocol: native worker error",
+			reject: domain.ErrCodeBinaryMissing,
+		},
+		{
+			name:   "ram_substring_in_parameter_frame_program",
+			engine: domain.EngineCPU,
+			stderr: "invalid parameter frame in program",
+			reject: domain.ErrCodePreflightRAM,
+		},
+		{
+			name:   "space_and_tmp_substrings",
+			engine: domain.EngineColab,
+			stderr: "whitespace in /tmp/fibcolab-123",
+			reject: domain.ErrCodePreflightDisk,
+		},
+		{
+			name:   "auth_substring_in_author",
+			engine: domain.EngineColab,
+			stderr: "author metadata missing",
+			reject: domain.ErrCodeAuthColab,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := adapters.NormalizeExitCode(tc.engine, 4, nil, tc.stderr, "")
+			if got == tc.reject {
+				t.Errorf("NormalizeExitCode(%s, 4, %q) = %q, false positive must not match", tc.engine, tc.stderr, got)
+			}
+		})
+	}
+}
+
+func TestNormalizeExitCode_RealEngineSentinels(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		engine string
+		exit   int
+		stderr string
+		want   string
+	}{
+		{"cpu_memory_error", domain.EngineCPU, 4, "memory error: requested 1 bytes, available 0 bytes (limit: 0)", domain.ErrCodePreflightRAM},
+		{"cpu_memory_limit_parse", domain.EngineCPU, 4, `invalid memory limit "8GiB": unknown suffix`, domain.ErrCodePreflightRAM},
+		{"cpu_disk_space_error", domain.EngineCPU, 4, `insufficient disk space for "/out.fibc": estimated output requires 10 GB, only 1 GB available`, domain.ErrCodePreflightDisk},
+		{"gpu_ram_budget", domain.EngineGPU, 4, "sysinfo: insufficient host RAM budget", domain.ErrCodePreflightRAM},
+		{"gpu_inproc_ram", domain.EngineGPU, 4, "sysinfo: inproc RAM requirement exceeds available memory", domain.ErrCodePreflightRAM},
+		{"gpu_disk_budget", domain.EngineGPU, 4, "sysinfo: insufficient physical disk budget", domain.ErrCodePreflightDisk},
+		{"gpu_spill_fs", domain.EngineGPU, 4, "sysinfo: spill filesystem or path rejected", domain.ErrCodePreflightDisk},
+		{"gpu_worker_missing", domain.EngineGPU, 4, `protocol: worker binary not found: /build/fibtitan-cuda`, domain.ErrCodeBinaryMissing},
+		{"gpu_worker_disallowed", domain.EngineGPU, 4, `protocol: worker binary disallowed by SEC-EXEC-01: "/tmp/evil"`, domain.ErrCodeBinaryMissing},
+		{"colab_not_found", domain.EngineColab, 4, "colabcli: colab binary not found", domain.ErrCodeBinaryMissing},
+		{"colab_auth_required", domain.EngineColab, 4, "colabcli: authentication or scopes invalid", domain.ErrCodeAuthColab},
+		{"colab_quota_unavail", domain.EngineColab, 4, "colabcli: accelerator quota or capacity unavailable", domain.ErrCodeQuotaColab},
+		{"colab_disk", domain.EngineColab, 4, "remoteprobe: insufficient /tmp disk space for 35 GiB safety margin", domain.ErrCodePreflightDisk},
+		{"colab_ram", domain.EngineColab, 4, "remoteprobe: insufficient VM RAM for requested index and mode", domain.ErrCodePreflightRAM},
+		{"colab_unmeasured", domain.EngineColab, 4, "remoteprobe: index exceeds measured CPU range (100B); pass --allow-unmeasured to proceed", domain.ErrCodeUnmeasuredRange},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := adapters.NormalizeExitCode(tc.engine, tc.exit, nil, tc.stderr, "")
+			if got != tc.want {
+				t.Errorf("NormalizeExitCode(%s, %d, %q) = %q, want %q", tc.engine, tc.exit, tc.stderr, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNormalizeFailureCode_NeverOK(t *testing.T) {
+	t.Parallel()
+
+	// Direct NormalizeFailureCode guarantees non-OK even when exit=0 and ctxErr=nil.
+	if got := adapters.NormalizeFailureCode(domain.EngineGPU, 0, nil, "", "", "", domain.ErrCodeVerifyFailed); got == domain.ErrCodeOK || got != domain.ErrCodeVerifyFailed {
+		t.Errorf("NormalizeFailureCode fallback = %q, want %q", got, domain.ErrCodeVerifyFailed)
+	}
+	if got := adapters.NormalizeFailureCode(domain.EngineColab, 0, nil, domain.ErrCodeOK, "", "", ""); got == domain.ErrCodeOK || got == "" {
+		t.Errorf("NormalizeFailureCode with OK structured code returned %q", got)
+	}
+
+	art := openArtifactsForTest(t)
+	if err := art.WriteCert("x.cert.json", []byte(`{"cert_version":"1.1","n":10}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. !raw.Verified in verifyWithFibTitan with exit 0 -> ErrorCode != OK.
+	rTitan := adapters.New(t.TempDir(), art).WithTestConfig("linux", func(_ context.Context, _ adapters.ProcessSpec) adapters.ProcessResult {
+		return adapters.ProcessResult{ExitCode: 0, Stdout: []byte(`{"status":"FAILED","verified":false}`)}
+	}, adapters.BinaryOverrides{})
+	vTitan := rTitan.VerifyArtifact(t.Context(), domain.VerifyRequestDTO{Scope: domain.ScopeCerts, ID: "x.cert.json", Verifier: "fibtitan"})
+	if vTitan.OK || vTitan.ErrorCode == domain.ErrCodeOK || vTitan.ErrorCode == "" {
+		t.Errorf("verifyWithFibTitan(!Verified) returned %+v", vTitan)
+	}
+
+	// 2. Empty stdout in verifyWithFibCalc with exit 0 -> OK=false and ErrorCode != OK.
+	rCalc := adapters.New(t.TempDir(), art).WithTestConfig("linux", func(_ context.Context, _ adapters.ProcessSpec) adapters.ProcessResult {
+		return adapters.ProcessResult{ExitCode: 0, Stdout: nil}
+	}, adapters.BinaryOverrides{})
+	vCalc := rCalc.VerifyArtifact(t.Context(), domain.VerifyRequestDTO{Scope: domain.ScopeCerts, ID: "x.cert.json", Verifier: "fibcalc"})
+	if vCalc.OK || vCalc.ErrorCode == domain.ErrCodeOK || vCalc.ErrorCode == "" {
+		t.Errorf("verifyWithFibCalc(empty stdout) returned %+v", vCalc)
+	}
+
+	// 3. !raw.OK in colab probe & run with exit 0 -> ErrorCode != OK.
+	rColab := adapters.New(t.TempDir(), art).WithTestConfig("linux", func(_ context.Context, spec adapters.ProcessSpec) adapters.ProcessResult {
+		if slices.Contains(spec.Args, "probe") {
+			return adapters.ProcessResult{ExitCode: 0, Stdout: []byte(`{"ok":false}`)}
+		}
+		return adapters.ProcessResult{ExitCode: 0, Stdout: []byte(`{"ok":false}`)}
+	}, adapters.BinaryOverrides{})
+	probeRes := rColab.ExecuteTarget(t.Context(), "j_p", domain.CreateJobRequestDTO{N: "0"}, domain.TargetSpecDTO{TargetID: domain.TargetColabProbe, GPUTier: "L4", ConfirmSpendCU: true}, adapters.ExecutionCallbacks{})
+	if probeRes.Status != domain.JobStatusFailed || probeRes.ErrorCode == domain.ErrCodeOK || probeRes.ErrorCode == "" {
+		t.Errorf("colab probe !raw.OK returned %+v", probeRes)
+	}
+	runRes := rColab.ExecuteTarget(t.Context(), "j_r", domain.CreateJobRequestDTO{N: "10"}, domain.TargetSpecDTO{TargetID: domain.TargetColabGPU, GPUTier: "L4", ConfirmSpendCU: true}, adapters.ExecutionCallbacks{})
+	if runRes.Status != domain.JobStatusFailed || runRes.ErrorCode == domain.ErrCodeOK || runRes.ErrorCode == "" {
+		t.Errorf("colab run !raw.OK returned %+v", runRes)
+	}
+
+	// 4. Invalid JSON in planGPU with exit 0 -> OK=false and non-OK warning code.
+	rPlan := adapters.New(t.TempDir(), art).WithTestConfig("linux", func(_ context.Context, _ adapters.ProcessSpec) adapters.ProcessResult {
+		return adapters.ProcessResult{ExitCode: 0, Stdout: []byte("{not-json")}
+	}, adapters.BinaryOverrides{})
+	planResp, pErr := rPlan.Plan(t.Context(), domain.PlanRequestDTO{N: "100", Targets: []string{domain.TargetGPUInproc}})
+	if pErr != nil || planResp.GPU == nil || planResp.GPU.OK || len(planResp.GPU.Warnings) == 0 || planResp.GPU.Warnings[0] == domain.ErrCodeOK {
+		t.Errorf("planGPU(invalid JSON) returned %+v err=%v", planResp.GPU, pErr)
+	}
+}
+
+func TestRunProcessSanitizesEnv(t *testing.T) {
+	t.Setenv("FIBCALC_SEQUENCE", "lucas")
+	t.Setenv("FIBTITAN_FOO", "1")
+	t.Setenv("FIBCOLAB_BAR", "1")
+	t.Setenv("UNRELATED_SECRET", "x")
+	t.Setenv("FIBCOLAB_COLAB_BIN", "/opt/colab")
+	t.Setenv("FIBCOLAB_SSH_BIN", "/usr/bin/ssh")
+
+	base := append(os.Environ(), "=C:=C:\\secret", "NO_COLOR=1", "CLICOLOR_FORCE=1")
+	sanitized := adapters.BuildSanitizedEnv(base, []string{"CUSTOM_EXTRA=yes"})
+
+	envMap := make(map[string]string, len(sanitized))
+	for _, kv := range sanitized {
+		if strings.HasPrefix(kv, "=") {
+			t.Errorf("Windows drive-dir entry leaked: %q", kv)
+		}
+		k, v, ok := strings.Cut(kv, "=")
+		if ok {
+			envMap[strings.ToUpper(k)] = v
+		}
+	}
+
+	for _, blocked := range []string{"FIBCALC_SEQUENCE", "FIBTITAN_FOO", "FIBCOLAB_BAR", "UNRELATED_SECRET", "NO_COLOR", "CLICOLOR_FORCE"} {
+		if _, found := envMap[blocked]; found {
+			t.Errorf("blocked/unrelated env var %s leaked into sanitized env", blocked)
+		}
+	}
+	if envMap["GOTOOLCHAIN"] != "local" {
+		t.Errorf("GOTOOLCHAIN = %q, want local", envMap["GOTOOLCHAIN"])
+	}
+	if _, ok := envMap["PATH"]; !ok {
+		t.Error("expected PATH to be preserved")
+	}
+	if envMap["CUSTOM_EXTRA"] != "yes" {
+		t.Errorf("CUSTOM_EXTRA = %q, want yes", envMap["CUSTOM_EXTRA"])
+	}
+	if envMap["FIBCOLAB_COLAB_BIN"] != "/opt/colab" || envMap["FIBCOLAB_SSH_BIN"] != "/usr/bin/ssh" {
+		t.Errorf("expected FIBCOLAB_COLAB_BIN and FIBCOLAB_SSH_BIN preserved, got colab=%q ssh=%q", envMap["FIBCOLAB_COLAB_BIN"], envMap["FIBCOLAB_SSH_BIN"])
+	}
+
+	// Verify real RunProcess subprocess inherits sanitized env only.
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	res := adapters.RunProcess(t.Context(), adapters.ProcessSpec{
+		Bin:           exe,
+		Args:          []string{"-test.run=^TestHelperProcess$", "--", "env"},
+		Mode:          adapters.ProcessModeLocal,
+		ExtraEnv:      []string{"CUSTOM_EXTRA=yes"},
+		CaptureStdout: true,
+	})
+	if res.ExitCode != 0 {
+		t.Fatalf("env helper failed: exit=%d err=%v stderr=%s", res.ExitCode, res.Err, res.Stderr)
+	}
+	outStr := string(res.Stdout)
+	for _, blocked := range []string{"FIBCALC_SEQUENCE=", "FIBTITAN_FOO=", "FIBCOLAB_BAR=", "UNRELATED_SECRET="} {
+		if strings.Contains(outStr, blocked) {
+			t.Errorf("child process saw %s in stdout", blocked)
+		}
+	}
+	if !strings.Contains(outStr, "GOTOOLCHAIN=local") || !strings.Contains(outStr, "CUSTOM_EXTRA=yes") {
+		t.Errorf("child process missing GOTOOLCHAIN=local or CUSTOM_EXTRA=yes")
+	}
+}
+
+func TestColabStopCoversEveryLeaseStore(t *testing.T) {
+	t.Parallel()
+
+	art := openArtifactsForTest(t)
+	leasesDir := filepath.Join(art.DataDir(), "leases")
+	for _, name := range []string{"leases.json", "team.json", ".leases-123.tmp"} {
+		if err := os.WriteFile(filepath.Join(leasesDir, name), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var calls [][]string
+	r := adapters.New(t.TempDir(), art).WithTestConfig("linux", func(_ context.Context, spec adapters.ProcessSpec) adapters.ProcessResult {
+		calls = append(calls, slices.Clone(spec.Args))
+		return adapters.ProcessResult{Stdout: []byte(`{"action":"stop","stopped_sessions":["s1"],"sessions":[],"ok":true}`)}
+	}, adapters.BinaryOverrides{})
+
+	resp := r.ColabStop(t.Context(), domain.ColabStopRequestDTO{Scope: "orphans"})
+	if !resp.OK {
+		t.Fatalf("ColabStop(orphans) failed: %+v", resp)
+	}
+	if len(calls) != 3 {
+		t.Fatalf("expected 3 fibcolab stop invocations (default + 2 valid lease files), got %d: %v", len(calls), calls)
+	}
+	if slices.Contains(calls[0], "--lease-file") {
+		t.Errorf("first invocation should target default lease store, got %v", calls[0])
+	}
+	want1 := filepath.Join(leasesDir, "leases.json")
+	want2 := filepath.Join(leasesDir, "team.json")
+	if !containsPair(calls[1], "--lease-file", want1) {
+		t.Errorf("second invocation missing --lease-file %q: %v", want1, calls[1])
+	}
+	if !containsPair(calls[2], "--lease-file", want2) {
+		t.Errorf("third invocation missing --lease-file %q: %v", want2, calls[2])
+	}
+	for _, c := range calls {
+		if slices.Contains(c, filepath.Join(leasesDir, ".leases-123.tmp")) {
+			t.Errorf("temp lease file .leases-123.tmp must be skipped: %v", c)
+		}
+	}
+}
+
+func TestRunnerResolvesConfinedStateFilePaths(t *testing.T) {
+	t.Parallel()
+
+	art := openArtifactsForTest(t)
+	var seenCPUArgs, seenColabArgs, seenSessionUpArgs []string
+	r := adapters.New(t.TempDir(), art).WithTestConfig("linux", func(_ context.Context, spec adapters.ProcessSpec) adapters.ProcessResult {
+		switch {
+		case slices.Contains(spec.Args, "-calibration-profile"):
+			seenCPUArgs = slices.Clone(spec.Args)
+			return adapters.ProcessResult{Stdout: []byte("55\n")}
+		case slices.Contains(spec.Args, "up"):
+			seenSessionUpArgs = slices.Clone(spec.Args)
+			return adapters.ProcessResult{Stdout: []byte(`{"action":"up","session":"fc-ckp-1","ok":true}`)}
+		default:
+			seenColabArgs = slices.Clone(spec.Args)
+			return adapters.ProcessResult{Stdout: []byte(`{"ok":true,"bitlen":"6","limbs":"1","sci":"5.5e+1"}`)}
+		}
+	}, adapters.BinaryOverrides{})
+
+	cpuRes := r.ExecuteTarget(t.Context(), "j_prof", domain.CreateJobRequestDTO{N: "10"}, domain.TargetSpecDTO{
+		TargetID:           domain.TargetCPUFibCalc,
+		CalibrationProfile: "ryzen9",
+	}, adapters.ExecutionCallbacks{})
+	if cpuRes.Status != domain.JobStatusCompleted {
+		t.Fatalf("CPU with CalibrationProfile failed: %+v", cpuRes)
+	}
+	wantProf := filepath.Join(art.DataDir(), "profiles", "ryzen9")
+	if !containsPair(seenCPUArgs, "-calibration-profile", wantProf) {
+		t.Errorf("expected -calibration-profile %q, got %v", wantProf, seenCPUArgs)
+	}
+
+	colabRes := r.ExecuteTarget(t.Context(), "j_lease", domain.CreateJobRequestDTO{N: "10"}, domain.TargetSpecDTO{
+		TargetID:       domain.TargetColabGPU,
+		GPUTier:        "L4",
+		ConfirmSpendCU: true,
+		LeaseFile:      "leases.json",
+	}, adapters.ExecutionCallbacks{})
+	if colabRes.Status != domain.JobStatusCompleted {
+		t.Fatalf("Colab with LeaseFile failed: %+v", colabRes)
+	}
+	wantLease := filepath.Join(art.DataDir(), "leases", "leases.json")
+	if !containsPair(seenColabArgs, "--lease-file", wantLease) {
+		t.Errorf("expected --lease-file %q, got %v", wantLease, seenColabArgs)
+	}
+
+	upResp := r.ColabSessionUp(t.Context(), domain.ColabSessionUpRequestDTO{
+		GPUTier:        "L4",
+		TTLSec:         60,
+		ConfirmSpendCU: true,
+		LeaseFile:      "leases.json",
+	})
+	if !upResp.OK || !containsPair(seenSessionUpArgs, "--lease-file", wantLease) {
+		t.Errorf("expected ColabSessionUp --lease-file %q, got resp=%+v args=%v", wantLease, upResp, seenSessionUpArgs)
+	}
+
+	// Reject traversal directly in ExecuteTarget even if caller bypassed API validator.
+	badCPU := r.ExecuteTarget(t.Context(), "j_bad_prof", domain.CreateJobRequestDTO{N: "10"}, domain.TargetSpecDTO{
+		TargetID:           domain.TargetCPUFibCalc,
+		CalibrationProfile: "../evil",
+	}, adapters.ExecutionCallbacks{})
+	if badCPU.ErrorCode != domain.ErrCodeUsage {
+		t.Errorf("expected ERR_USAGE for traversal CalibrationProfile, got %+v", badCPU)
+	}
+	badColab := r.ExecuteTarget(t.Context(), "j_bad_lease", domain.CreateJobRequestDTO{N: "10"}, domain.TargetSpecDTO{
+		TargetID:       domain.TargetColabGPU,
+		GPUTier:        "L4",
+		ConfirmSpendCU: true,
+		LeaseFile:      "/tmp/leases.json",
+	}, adapters.ExecutionCallbacks{})
+	if badColab.ErrorCode != domain.ErrCodeUsage {
+		t.Errorf("expected ERR_USAGE for absolute LeaseFile, got %+v", badColab)
+	}
 }

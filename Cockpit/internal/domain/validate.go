@@ -48,6 +48,14 @@ func ValidateArtifactID(id string) error {
 	return nil
 }
 
+// ValidateStateFileID checks that a profile or lease filename is a safe artifact ID.
+func ValidateStateFileID(field, id string) error {
+	if err := ValidateArtifactID(id); err != nil {
+		return fmt.Errorf("invalid %s %q: %w", field, id, err)
+	}
+	return nil
+}
+
 // ValidateArtifactScope checks that scope is one of certs, exports, or contracts.
 func ValidateArtifactScope(scope string) error {
 	switch scope {
@@ -353,6 +361,11 @@ func validateCPUTargetSpec(spec *TargetSpecDTO) error {
 	if spec.Threshold < -1 || spec.FFTThreshold < -1 || spec.StrassenThreshold < 0 {
 		return errors.New("invalid negative CPU threshold")
 	}
+	if spec.CalibrationProfile != "" {
+		if err := ValidateStateFileID("calibration_profile", spec.CalibrationProfile); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -547,6 +560,11 @@ func validateCommonRemoteTargetOptions(spec *TargetSpecDTO) error {
 		}
 		spec.CPUAlgo = low
 	}
+	if spec.LeaseFile != "" {
+		if err := ValidateStateFileID("lease_file", spec.LeaseFile); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -670,6 +688,11 @@ func ValidateColabSessionUpRequest(req *ColabSessionUpRequestDTO) error {
 	}
 	if req.Session != "" {
 		if err := ValidateSessionName(req.Session); err != nil {
+			return err
+		}
+	}
+	if req.LeaseFile != "" {
+		if err := ValidateStateFileID("lease_file", req.LeaseFile); err != nil {
 			return err
 		}
 	}

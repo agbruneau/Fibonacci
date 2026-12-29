@@ -442,9 +442,36 @@ func (s *Service) buildWSLMake(ctx context.Context, relDir string, onLog func(st
 	return s.runCmdFn(ctx, wslBin, []string{"-e", "/usr/bin/make", "-C", wslDir}, nil, onLog)
 }
 
+// SanitizeDiscoveryEnv filters baseEnv using a denylist only so toolchain
+// variables (GOPATH, GOCACHE, GOFLAGS, CC, CGO_*, CUDA_PATH, etc.) pass through
+// while engine overrides (FIBCALC_*, FIBTITAN_*, FIBCOLAB_* except
+// FIBCOLAB_COLAB_BIN and FIBCOLAB_SSH_BIN) are stripped.
+func SanitizeDiscoveryEnv(baseEnv []string) []string {
+	out := make([]string, 0, len(baseEnv))
+	for _, kv := range baseEnv {
+		if kv == "" || strings.HasPrefix(kv, "=") {
+			continue
+		}
+		key, _, hasEq := strings.Cut(kv, "=")
+		if !hasEq || key == "" {
+			continue
+		}
+		upperKey := strings.ToUpper(key)
+		if upperKey != "FIBCOLAB_COLAB_BIN" && upperKey != "FIBCOLAB_SSH_BIN" {
+			if strings.HasPrefix(upperKey, "FIBCALC_") ||
+				strings.HasPrefix(upperKey, "FIBTITAN_") ||
+				strings.HasPrefix(upperKey, "FIBCOLAB_") {
+				continue
+			}
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
 func defaultProbeRunner(ctx context.Context, bin string, args []string) (string, error) {
 	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local")
+	cmd.Env = append(SanitizeDiscoveryEnv(os.Environ()), "GOTOOLCHAIN=local")
 	out, err := cmd.Output()
 	if err != nil {
 		return "", err
@@ -454,7 +481,7 @@ func defaultProbeRunner(ctx context.Context, bin string, args []string) (string,
 
 func defaultCommandRunner(ctx context.Context, bin string, args, extraEnv []string, onLog func(stream, line string)) error {
 	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Env = append(os.Environ(), extraEnv...)
+	cmd.Env = append(SanitizeDiscoveryEnv(os.Environ()), extraEnv...)
 
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {

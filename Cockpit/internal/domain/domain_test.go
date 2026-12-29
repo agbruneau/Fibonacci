@@ -787,3 +787,55 @@ func TestJ6SequenceValidationAndTitanCertV12RoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateStateFileIDAndConfinedPaths(t *testing.T) {
+	t.Parallel()
+
+	for _, okID := range []string{"ryzen9", "leases.json", "team_1-profile.json"} {
+		if err := domain.ValidateStateFileID("calibration_profile", okID); err != nil {
+			t.Errorf("ValidateStateFileID(%q) unexpected error: %v", okID, err)
+		}
+	}
+	for _, badID := range []string{"../evil", "/tmp/leases.json", `C:\a\b`, "-flag", ".hidden", "a..b", ""} {
+		if err := domain.ValidateStateFileID("lease_file", badID); err == nil {
+			t.Errorf("ValidateStateFileID(%q) expected error, got nil", badID)
+		}
+	}
+
+	// ValidateCreateJobRequest rejects unsafe CalibrationProfile and LeaseFile.
+	for _, bad := range []string{"../evil", "/tmp/leases.json", `C:\a\b`, "-flag"} {
+		if err := domain.ValidateCreateJobRequest(&domain.CreateJobRequestDTO{
+			N:       "10",
+			Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc, CalibrationProfile: bad}},
+		}); err == nil {
+			t.Errorf("expected CalibrationProfile=%q to be rejected", bad)
+		}
+		if err := domain.ValidateCreateJobRequest(&domain.CreateJobRequestDTO{
+			N:       "10",
+			Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, GPUTier: "L4", ConfirmSpendCU: true, LeaseFile: bad}},
+		}); err == nil {
+			t.Errorf("expected LeaseFile=%q to be rejected on colab target", bad)
+		}
+		if err := domain.ValidateColabSessionUpRequest(&domain.ColabSessionUpRequestDTO{
+			GPUTier: "L4", TTLSec: 60, ConfirmSpendCU: true, LeaseFile: bad,
+		}); err == nil {
+			t.Errorf("expected LeaseFile=%q to be rejected on ColabSessionUp", bad)
+		}
+	}
+
+	// Valid IDs accepted across all 3 entrypoints.
+	if err := domain.ValidateCreateJobRequest(&domain.CreateJobRequestDTO{
+		N: "10",
+		Targets: []domain.TargetSpecDTO{
+			{TargetID: domain.TargetCPUFibCalc, CalibrationProfile: "ryzen9"},
+			{TargetID: domain.TargetColabGPU, GPUTier: "L4", ConfirmSpendCU: true, LeaseFile: "leases.json"},
+		},
+	}); err != nil {
+		t.Errorf("valid CalibrationProfile/LeaseFile rejected: %v", err)
+	}
+	if err := domain.ValidateColabSessionUpRequest(&domain.ColabSessionUpRequestDTO{
+		GPUTier: "L4", TTLSec: 60, ConfirmSpendCU: true, LeaseFile: "leases.json",
+	}); err != nil {
+		t.Errorf("valid ColabSessionUp LeaseFile rejected: %v", err)
+	}
+}
