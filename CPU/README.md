@@ -378,10 +378,7 @@ Liste complète : [`.env.example`](.env.example) (`27` variables `FIBCALC_*`). P
 
 ## Développement et tests
 
-- **CI GitHub Actions** ([`../.github/workflows/ci.yml`](../.github/workflows/ci.yml), réintroduite le 2026-09-07,
-  [ADR-0012](docs/adr/0012-audit-2026-09-livre-decisions.md) D1) : `6` jobs `cpu-*` sur Ubuntu et
-  Windows à chaque poussée (`cpu-gate`, `cpu-gmp`, `cpu-cross-build`, `cpu-arm64` natif `ubuntu-24.04-arm`, `cpu-docker` multi-arch) plus le fuzzing hebdomadaire (`cpu-fuzz`). Le gate local
-  (`scripts/check.ps1` / `scripts/check.sh`) reste le chemin rapide.
+- **Portes qualité locales déterministes** : la porte locale ([`scripts/check.ps1`](scripts/check.ps1) / [`scripts/check.sh`](scripts/check.sh), orchestrée à la racine par [`../scripts/check.ps1`](../scripts/check.ps1), [`../scripts/check.sh`](../scripts/check.sh) et [`../Makefile`](../Makefile)) exécute compilation, `go vet`, tests `-race -shuffle=on`, `-tags gmp` (si `gmp.h` présent), `golangci-lint`, plancher de couverture `>= 90 %`, `govulncheck` et contrôle croisé [`../scripts/test-interop.ps1`](../scripts/test-interop.ps1) / [`../scripts/test-interop.sh`](../scripts/test-interop.sh) *(les anciens workflows `.github/workflows/ci.yml` et `release.yml`, réintroduits le 2026-09-07 sous [ADR-0012](docs/adr/0012-audit-2026-09-livre-decisions.md) D1, ont été retirés dans `e4603dc`)*.
 - **Outils épinglés** dans [`scripts/tools.env`](scripts/tools.env) et exécutés par
   `go run <pkg>@<version>` : rien à installer, et un binaire ne peut plus périmer en silence
   contre la chaîne Go (c'est ce qui avait cassé le lint, puis `govulncheck`, `gosec` et

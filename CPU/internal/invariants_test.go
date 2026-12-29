@@ -2,6 +2,7 @@ package internal_test
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"go/parser"
 	"go/token"
@@ -251,6 +252,10 @@ func TestInvariantCheckersRejectViolations(t *testing.T) {
 
 	if err := checkMarkdownLinks(t.TempDir(), "README.md", []byte("See [broken](missing-target.md).\n")); err == nil {
 		t.Error("expected broken relative Markdown link rejection")
+	}
+	multiErr := checkMarkdownLinks(t.TempDir(), "README.md", []byte("First [a](broken1.md) and [b](broken2.md).\n"))
+	if multiErr == nil || !strings.Contains(multiErr.Error(), "broken1.md") || !strings.Contains(multiErr.Error(), "broken2.md") {
+		t.Errorf("expected aggregated errors mentioning both broken1.md and broken2.md, got: %v", multiErr)
 	}
 
 	for _, bad := range []string{
@@ -642,6 +647,7 @@ func checkMarkdownLinks(root, rel string, data []byte) error {
 	baseDir := filepath.Dir(filepath.Join(root, filepath.FromSlash(rel)))
 	inFence := false
 	lineNo := 0
+	var errs []error
 	for line := range strings.SplitSeq(string(data), "\n") {
 		lineNo++
 		trimmed := strings.TrimSpace(line)
@@ -662,11 +668,11 @@ func checkMarkdownLinks(root, rel string, data []byte) error {
 			}
 			resolved := filepath.Join(baseDir, filepath.FromSlash(target))
 			if _, err := os.Stat(resolved); err != nil {
-				return fmt.Errorf("%s:%d broken relative Markdown link %q", rel, lineNo, target)
+				errs = append(errs, fmt.Errorf("%s:%d broken relative Markdown link %q", rel, lineNo, target))
 			}
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 var (

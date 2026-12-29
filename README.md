@@ -86,9 +86,6 @@ Validation croisée locale `[MESURÉ]` (`0 CU`, `0 o` résiduel `D-08`) du mode 
 
 ```text
 Fibonacci/                            # Dépôt GitHub agbruneau/Fibonacci (modules Go github.com/agbruneau/Fib/*)
-├── .github/workflows/
-│   ├── ci.yml                        # CI GitHub Actions unifiée (13 jobs : CPU + ARM64, GPU + ARM64, Colab 0 CU, Cockpit 0 CU, interop, WASM verifier)
-│   └── release.yml                   # Chaîne de release SemVer reproductible (archives multi-OS/arch, SHA256SUMS, SBOM CycloneDX 1.5, SLSA v1 Build L2)
 ├── Architecture/
 │   └── Solution Architecture Document - SAD.md  # Document d'architecture de solution (SAD v2.0.0, vérifié par verify_docs.go)
 ├── .gitattributes                    # Normalisation LF (*.py, *.ipynb inclus) et règles binaires monorepo
@@ -179,9 +176,9 @@ Fibonacci/                            # Dépôt GitHub agbruneau/Fibonacci (modu
     └── Makefile                      # build-web, build, build-win, build-dev, check, check-go, test, lint, vulncheck, clean
 ```
 
-Accès rapide : [`.github/workflows/ci.yml`](.github/workflows/ci.yml) · [`.github/workflows/release.yml`](.github/workflows/release.yml) · [`Architecture/`](Architecture/) · [`Makefile`](Makefile) · [`scripts/`](scripts/) · [`CPU/`](CPU/) · [`GPU/`](GPU/) · [`Colab/`](Colab/) · [`Cockpit/`](Cockpit/).
+Accès rapide : [`Architecture/`](Architecture/) · [`Makefile`](Makefile) · [`scripts/`](scripts/) · [`scripts/check.ps1`](scripts/check.ps1) · [`scripts/check.sh`](scripts/check.sh) · [`CPU/`](CPU/) · [`GPU/`](GPU/) · [`Colab/`](Colab/) · [`Cockpit/`](Cockpit/).
 
-## Orchestration racine et CI
+## Orchestration racine et portes locales
 
 ### Portes qualité et interopérabilité à la racine
 
@@ -208,43 +205,14 @@ powershell -ExecutionPolicy Bypass -File scripts\test-wasm-verifier.ps1 # Build 
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\campaign-win.ps1 -Profile A -DryRun  # Pré-vol campagne OOC Profil A (0 CU, 0 o écrit)
 ```
 
-### CI GitHub Actions unifiée ([`.github/workflows/ci.yml`](.github/workflows/ci.yml))
+### Gouvernance locale déterministe et vérificateur WASM hors-ligne (`0 CU / 0 USD`)
 
-Le workflow racine exécute 13 jobs sur `push` / `pull_request` vers `main` (plus `schedule` hebdomadaire et `workflow_dispatch`) à **`0 CU / 0 USD`** :
-
-| Job | Plateforme | Périmètre |
-| --- | --- | --- |
-| `cpu-gate` | `ubuntu-latest`, `windows-latest` | `gofmt`, `go mod tidy -diff`, `CPU/scripts/check.{sh,ps1}` (`-race`, garde `0 zmm`, garde `STR-02` `Dockerfile`↔`Makefile`, lint, `>= 90 %`, `govulncheck`) |
-| `cpu-gmp` | `ubuntu-latest` | `libgmp-dev`, `-tags gmp -race`, validation 4 algos `-algo all` (`fib`, `lucas`, `pair`), benchmark GMP |
-| `cpu-cross-build` | `ubuntu-latest` | Cross-compile `386` (+ `vet` tests), `arm`, `arm64`, `windows`/`darwin`, `-tags purego -race` |
-| `cpu-arm64` | `ubuntu-24.04-arm` | Build/vet natif `arm64`, `-race` sur noyaux ASM `arm64` + `-tags purego`, parité `FIBC`/`sci`/`TitanCert` jusqu'à `F(10M)` |
-| `cpu-docker` | `ubuntu-latest` | Vérification `0` `apt-get`, `BUILD_DATE` déterministe (`SOURCE_DATE_EPOCH`), build multi-arch `linux/amd64,linux/arm64` `./CPU/Dockerfile` (`distroless`), vérification `--version` et smoke test |
-| `cpu-fuzz` | `ubuntu-latest` (hebdo / manuel) | Mutation fuzzing 120 s sur les 7 cibles `Fuzz*` de `CPU/` |
-| `gpu-go-gate` | `ubuntu-latest`, `windows-latest` | `gofmt`, `0` dépendance / `0` `go.sum`, `vet` linux+windows, `-race` (dont `fibtitan campaign` et `cmd/titancert-wasm`), bijection DAG `11/13/4` + invariants, 12 vecteurs (`6 .fibc` + `6 .lucc`), lint, couverture (`> 90 %` global, `>= 95 %` `fibc`/`oracle`), `govulncheck` |
-| `gpu-native-gate` | `ubuntu-latest` | Compilation `fibtitan-cpu`, `GPU/scripts/check.sh` (Go + C++20 ASan/UBSan/TSan/gcov dont `DirectPreadPoolEngine` + `readelf -d` + CUDA host tests/gcov) |
-| `gpu-native-arm64` | `ubuntu-24.04-arm` | Compilation `fibtitan-cpu` `-march=armv8.2-a` (`readelf -d`, `ARMv8.2 +crypto`), C++20 ASan/TSan/`gcov > 90 %`, tests Go `GPU/` `-race`, 12 vecteurs et `doctor --json` (`io_backend_mode`) |
-| `colab-gate` | `ubuntu-latest`, `windows-latest` | `gofmt`, `Colab/scripts/check.{sh,ps1}` (**`0 CU / 0 USD`** : `0` dep / `0` `go.sum`, `vet` linux+windows, `py_compile` sous Linux, `-race`, arch+invariants, lint, `> 90 %` global / `>= 95 %` `budget` & `remoteprobe`, `govulncheck`) |
-| `cockpit-gate` | `ubuntu-latest`, `windows-latest` | `gofmt`, Node `22` + `pnpm` + Playwright Chromium, `Cockpit/scripts/check.{sh,ps1}` (**`0 CU / 0 USD`** : `0` dep / `0` `go.sum`, `vet` linux+windows, `py_compile` sous Linux, `-race`, DAG `10/22/2` + invariants, lint, `> 90 %` global / `>= 95 %` `domain` & `artifacts` & `scheduler`, `govulncheck`, web `typecheck`/`lint`/Vitest `> 90 %`/`build`, `-tags embed_web`, Playwright E2E `10/10`) |
-| `interop-fibc` | `ubuntu-latest`, `windows-latest` | Sync 4 voies `tools.env` + liens Markdown + `verify_docs.go` (`--self-test` `6/6`) (`check.sh --root-only` / `check.ps1 -RootOnly`) + `scripts/test-interop.{sh,ps1}` (`fibcalc` $\leftrightarrow$ `fibtitan`, `FIBC` v1, `LUCC` v1, `pair`, `TitanCert v1.1/v1.2`) |
-| `wasm-verifier-gate` | `ubuntu-latest` | `GOOS=js GOARCH=wasm go vet ./cmd/titancert-wasm` + `scripts/test-wasm-verifier.sh` (`make -C GPU build-wasm` → `GPU/build/verifier/`, `tsc --noEmit --checkJs`, Playwright E2E hors-ligne `0` requête externe, `0` erreur console, `0 CU / 0 USD`) |
-
-### Releases reproductibles, SBOM CycloneDX 1.5, provenance SLSA v1 Build L2 et vérificateur WASM hors-ligne ([`.github/workflows/release.yml`](.github/workflows/release.yml))
-
-La chaîne de distribution est déclenchée exclusivement sur les tags SemVer stables `vMAJOR.MINOR.PATCH` (pré-versions `-*` explicitement exclues) ou en mode **dry-run** sans publication via `workflow_dispatch`, avec **100 % des actions GitHub tierces épinglées par SHA complet de 40 caractères**, permissions par défaut `contents: read` (escalade `contents: write`, `id-token: write`, `attestations: write` isolée sur le seul job de publication/attestation) et **`0 CU / 0 USD`** :
-
-- **Artefacts publiés** (chaque archive inclut [`LICENSE`](LICENSE) et [`NOTICE`](NOTICE)) : `fibcalc` (`linux/amd64`, `linux/arm64`, `windows/amd64`, `darwin/arm64`), `fibtitan` (`linux/amd64`, `linux/arm64`, `windows/amd64`), `fibtitan-cpu` (`linux/amd64` `x86-64-v3`, `linux/arm64` `armv8.2-a` + `[[gnu::target("+crypto")]]`), `fibcolab` (`linux/amd64`, `windows/amd64`), `cockpit` (`linux/amd64`, `windows/amd64`, `-tags embed_web`), **`titancert-verifier-web.tar.gz`**, `SHA256SUMS.txt` et `4` **SBOM CycloneDX 1.5 JSON** (`sbom-{cpu,gpu,colab,cockpit}.cdx.json`).
-- **Reproductibilité binaire & provenance SLSA v1 Build L2** : double compilation indépendante bloquante de `fibcalc` (`CGO_ENABLED=0 -pgo=auto -trimpath -buildvcs=false`, `SOURCE_DATE_EPOCH`, `SHA-256 A == SHA-256 B`) et attestations signées via `actions/attest-build-provenance`. Vérification publique sur le dépôt `agbruneau/Fibonacci` :
+> *Note historique* : les anciens workflows GitHub Actions `.github/workflows/ci.yml` et `.github/workflows/release.yml` ont été retirés dans `e4603dc`. La validation complète du monorepo repose sur les portes locales déterministes ([`scripts/check.ps1`](scripts/check.ps1), [`scripts/check.sh`](scripts/check.sh), [`Makefile`](Makefile), [`scripts/verify_docs.go`](scripts/verify_docs.go), [`scripts/test-interop.ps1`](scripts/test-interop.ps1) / [`scripts/test-interop.sh`](scripts/test-interop.sh) et [`scripts/test-wasm-verifier.ps1`](scripts/test-wasm-verifier.ps1) / [`scripts/test-wasm-verifier.sh`](scripts/test-wasm-verifier.sh)) exécutées à **`0 CU / 0 USD`** :
 
 ```bash
-# Vérifier la provenance cryptographique SLSA v1 Build L2 de n'importe quelle archive publiée
-gh attestation verify <archive> --repo agbruneau/Fibonacci
-
-# Vérifier l'intégrité SHA-256 locale
-sha256sum -c --ignore-missing SHA256SUMS.txt
-
-# Lancer le vérificateur public TitanCert WASM 100 % hors-ligne (0 serveur tiers, 0 CDN, File.slice 16 MiB O(1) RAM)
-mkdir -p verifier && tar -xzf titancert-verifier-web.tar.gz -C verifier
-python3 -m http.server 8080 --bind 127.0.0.1 --directory verifier
+# Construire et tester le vérificateur public TitanCert WASM 100 % hors-ligne (0 serveur tiers, 0 CDN, File.slice 16 MiB O(1) RAM)
+make -C GPU build-wasm
+python3 -m http.server 8080 --bind 127.0.0.1 --directory GPU/build/verifier
 # Ouvrir http://127.0.0.1:8080/ dans un navigateur local
 ```
 
@@ -486,7 +454,7 @@ Autres cibles de [`Cockpit/Makefile`](Cockpit/Makefile) : `build-web`, `build`, 
 L'unification du monorepo `agbruneau/Fibonacci` (modules Go `github.com/agbruneau/Fib/*`) est complétée sur ses 4 modules :
 
 - **Modules Go unifiés et alignés** : `github.com/agbruneau/Fib/CPU`, `github.com/agbruneau/Fib/GPU`, `github.com/agbruneau/Fib/Colab` et `github.com/agbruneau/Fib/Cockpit` déclarent tous `go 1.26.1` avec isolation mutuelle bidirectionnelle vérifiée par AST (`NoNeighborInternalImports` / `NoNeighborModuleImports`) et outils épinglés synchronisés à 4 voies (`tools.env`).
-- **CI, distribution SLSA et orchestration racine actives** : [`.github/workflows/ci.yml`](.github/workflows/ci.yml) consolide les 13 jobs CI (`CPU/` + ARM64, `GPU/` + ARM64, `Colab/` `0 CU`, `Cockpit/` `0 CU`, interopérabilité croisée et `wasm-verifier-gate`), [`.github/workflows/release.yml`](.github/workflows/release.yml) industrialise la distribution reproductible SemVer (SBOM CycloneDX 1.5, double build `fibcalc`, SLSA v1 Build L2 `--repo agbruneau/Fibonacci`, `titancert-verifier-web.tar.gz`), tandis que [`Makefile`](Makefile), [`scripts/check.ps1`](scripts/check.ps1), [`scripts/check.sh`](scripts/check.sh) et [`scripts/verify_docs.go`](scripts/verify_docs.go) fournissent une porte locale unique (`0 CU / 0 USD`).
+- **Portes qualité et orchestration racine actives** : [`Makefile`](Makefile), [`scripts/check.ps1`](scripts/check.ps1), [`scripts/check.sh`](scripts/check.sh), [`scripts/verify_docs.go`](scripts/verify_docs.go), [`scripts/test-interop.ps1`](scripts/test-interop.ps1) / [`scripts/test-interop.sh`](scripts/test-interop.sh) et [`scripts/test-wasm-verifier.ps1`](scripts/test-wasm-verifier.ps1) / [`scripts/test-wasm-verifier.sh`](scripts/test-wasm-verifier.sh) fournissent les portes locales déterministes (`0 CU / 0 USD`) couvrant les 4 modules, l'interopérabilité croisée et le vérificateur WASM hors-ligne *(les anciens workflows `.github/workflows/ci.yml` et `.github/workflows/release.yml` ont été retirés dans `e4603dc`)*.
 - **Documentation et liens vérifiés** : zéro lien Markdown relatif brisé à la racine (`scripts/check.{ps1,sh}`), dans le SAD (`scripts/verify_docs.go`), dans `CPU/`, dans `GPU/`, dans `Colab/` et dans `Cockpit/` (`MarkdownLinksValid`).
 
 ## Licence et attributions tierces

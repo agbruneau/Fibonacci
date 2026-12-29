@@ -16,11 +16,13 @@ E10-R5 / Sprint S4-T5.
 | macOS | arm64 (Apple Silicon) | ❌ disabled when cross-compiling | ❌ (cross-compile only) | `make build-all` (build only) |
 | WASI / js | — | — | — | not supported — `go build ./...` fails in the third-party TUI stack (see §6) |
 
-**32-bit: compiles, but is not tested by CI nor distributed.** Since 2026-09-07
+**32-bit: compiles and passes `go vet` locally, not distributed.** Since 2026-09-07
 (audit TYP-01), `GOOS=linux GOARCH=386 go build ./...`, `GOARCH=arm` and
-`GOARCH=arm64` all exit 0, and CI guards these three targets
-([`../../.github/workflows/ci.yml`](../../.github/workflows/ci.yml), job `cpu-cross-build`; the `arm` step was missing
-until 2026-11-07, although this paragraph already claimed it). Since
+`GOARCH=arm64` all exit 0 *(formerly guarded by `.github/workflows/ci.yml`, job
+`cpu-cross-build`, removed in `e4603dc`; verify locally via `GOARCH=386 go build ./...`
+and `go vet ./...`, alongside [`../scripts/check.sh`](../scripts/check.sh) /
+[`../scripts/check.ps1`](../scripts/check.ps1); the `arm` step was missing
+until 2026-11-07, although this paragraph already claimed it)*. Since
 2026-11-07 the same job also runs `GOOS=linux GOARCH=386 go vet ./...`, which
 type-checks the test files: three 64-bit constants had kept
 `internal/bigfft`'s tests from compiling on 386 while the build step stayed

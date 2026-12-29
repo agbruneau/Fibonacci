@@ -144,10 +144,9 @@ today is **not** what "fuzz testing" usually means.
 > 1. **Every `go test` replays the seed corpus** deterministically, as ordinary
 >    subtests. That has always been true, and it is the bulk of what these
 >    targets buy day to day.
-> 2. **Mutation fuzzing now runs on a schedule.** `make fuzz-smoke` fuzzes all
->    seven targets for 30 s each locally, and [`../../.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs
->    them for 120 s each every Monday and on demand, uploading any crasher as an
->    artifact. Before that date nothing ever mutated an input: `grep -rn "fuzz"
+> 2. **Mutation fuzzing runs via `make fuzz-smoke`**, which fuzzes all
+>    seven targets for 30 s each locally (the former weekly `.github/workflows/ci.yml`
+>    `cpu-fuzz` job was removed in `e4603dc`). Before 2026-09-07 nothing ever mutated an input: `grep -rn "fuzz"
 >    scripts/ Makefile` returned nothing, and the cumulative fuzzing time this
 >    repository had ever received was recorded nowhere.
 >
@@ -501,10 +500,14 @@ go test -v ./test/e2e/
 
 ## Local Validation Guardrails (A5-02 + A5-10)
 
-Since 2026-09-07 (audit PRO-01 / ADR-0012 D1) [`../../.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs the
-same sequence on every push and pull request, with `-race -shuffle=on -count=1`,
-plus jobs covering `-tags gmp` (`cpu-gmp`), 32-bit/cross-arch builds and `-tags purego` (`cpu-cross-build`), native Linux ARM64 `-race` + purego parity (`cpu-arm64`), multi-arch Docker (`cpu-docker`), and weekly fuzzing (`cpu-fuzz`). The local guardrails below remain the
-fast path and are still expected to be green before pushing:
+Since 2026-09-07 (audit PRO-01 / ADR-0012 D1), the local quality gates
+([`../scripts/check.ps1`](../scripts/check.ps1) / [`../scripts/check.sh`](../scripts/check.sh)
+and root [`../../scripts/check.ps1`](../../scripts/check.ps1) /
+[`../../scripts/check.sh`](../../scripts/check.sh) / [`../../Makefile`](../../Makefile))
+enforce `-race -shuffle=on -count=1`, lint, the 90% coverage floor, and `govulncheck`
+*(the former `.github/workflows/ci.yml` workflow covering `cpu-gmp`, `cpu-cross-build`,
+`cpu-arm64`, `cpu-docker`, and `cpu-fuzz` was removed in `e4603dc`)*. The local
+guardrails below are the authoritative gate before pushing:
 
 | Guardrail | Role |
 |---|---|
@@ -522,7 +525,7 @@ described in [Fuzz Testing](#fuzz-testing); bounded mutation fuzzing runs via
 
 On Windows hosts without gcc, the `-race` run is executable via WSL (`wsl go test -race ./...`); with MinGW installed it runs natively (and `scripts/check.ps1` enables `-race` automatically when `gcc` is on `PATH`).
 
-In CI, [`../../.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs `go test -race -shuffle=on -count=1 ./...` on every push and pull request across Ubuntu and Windows; locally, re-run `scripts/check.ps1` or `scripts/check.sh` rather than trusting a dated reading.
+Re-run [`../scripts/check.ps1`](../scripts/check.ps1) or [`../scripts/check.sh`](../scripts/check.sh) (`go test -race -shuffle=on -count=1 ./...`) locally across Ubuntu/WSL and Windows rather than trusting a dated reading *(the former `.github/workflows/ci.yml` push/PR matrix was removed in `e4603dc`)*.
 
 ## Test Organization
 

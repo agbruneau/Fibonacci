@@ -350,32 +350,36 @@ These limits are relaxed in `_test.go` files to accommodate table-driven test
 patterns, along with `gosec`, `unparam` and `noctx` (the e2e suites spawn
 `go build` and the built binary on purpose).
 
-## Continuous Integration
+## Local Quality Gates and Verification Matrix
 
-[`../../.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs on every push and pull request to `main`
-(reinstated 2026-09-07, audit PRO-01 / ADR-0012 D1, reversing ADR-0004 §B3 and
-ADR-0010 D4, and consolidated at the monorepo root alongside the GPU, Colab, Cockpit, WASM, and interop jobs). CPU jobs (`6`):
+> *Historical note:* the remote GitHub Actions `.github/workflows/ci.yml` workflow
+> (reinstated 2026-09-07, audit PRO-01 / ADR-0012 D1, reversing ADR-0004 §B3 and
+> ADR-0010 D4) was removed in commit `e4603dc`. Governance now runs through the
+> deterministic local gates ([`../scripts/check.sh`](../scripts/check.sh),
+> [`../scripts/check.ps1`](../scripts/check.ps1), [`../../Makefile`](../../Makefile),
+> [`../../scripts/check.sh`](../../scripts/check.sh),
+> [`../../scripts/check.ps1`](../../scripts/check.ps1),
+> [`../../scripts/test-interop.sh`](../../scripts/test-interop.sh), and
+> [`../../scripts/test-wasm-verifier.sh`](../../scripts/test-wasm-verifier.sh)).
 
-| Job | What it covers |
+| Target / Check | What it covers |
 |---|---|
-| `cpu-gate` (ubuntu + windows) | gofmt, `go mod tidy -diff`, `scripts/check.sh` / `scripts/check.ps1` (build, zero-`zmm` check on Linux, vet, `go test -race -shuffle=on -count=1`, lint, 90% coverage floor, govulncheck) |
-| `cpu-gmp` | `-tags gmp` build/vet/test with `libgmp-dev` installed; verifies `-algo all` runs four calculators and `fast == gmp` SHA-256 parity across `fib`, `lucas`, and `pair`, plus benchmarks Fast Doubling against GMP (artifact `bench-gmp`) |
-| `cpu-cross-build` | `GOARCH=386`, `GOARCH=arm`, `GOARCH=arm64`, `windows`/`darwin` compile checks, `go vet` of the whole module (test files included) under `GOARCH=386`; `go test -tags purego -race ./internal/bigfft/ ./internal/fibonacci/` |
-| `cpu-arm64` (`ubuntu-24.04-arm`, 0 CU) | native `linux/arm64` build, vet, `-race` tests on `arith_arm64.s`/`ntt_kernels_arm64.s`, `-tags purego -race` fallback tests, and bit-for-bit ARM64 ASM vs purego FIBC/sci/`TitanCert` parity through `F(10M)` (`ADR-0018`) |
-| `cpu-docker` | verifies zero `apt-get` in `CPU/Dockerfile`, builds multi-arch `linux/amd64,linux/arm64` with deterministic `SOURCE_DATE_EPOCH`, asserts version symbols are injected, runs a calculation smoke test |
-| `cpu-fuzz` | weekly (and on demand) mutation fuzzing, 120s per target (all 7 fuzz targets) |
+| `scripts/check.sh` / `scripts/check.ps1` | gofmt, `go mod tidy -diff`, build, zero-`zmm` check on Linux, vet, `go test -race -shuffle=on -count=1`, lint, 90% coverage floor, govulncheck |
+| `scripts/check.sh` (`-tags gmp`) | `-tags gmp` build/vet/test with `libgmp-dev` installed; verifies `-algo all` runs four calculators and `fast == gmp` SHA-256 parity across `fib`, `lucas`, and `pair`, plus benchmarks Fast Doubling against GMP |
+| Cross-arch & `purego` | `GOARCH=386`, `GOARCH=arm`, `GOARCH=arm64`, `windows`/`darwin` compile checks, `go vet ./...` under `GOARCH=386`; `go test -tags purego -race ./internal/bigfft/ ./internal/fibonacci/` |
+| Native `arm64` | native `linux/arm64` build, vet, `-race` tests on `arith_arm64.s`/`ntt_kernels_arm64.s`, `-tags purego -race` fallback tests, and bit-for-bit ARM64 ASM vs purego FIBC/sci/`TitanCert` parity through `F(10M)` (`ADR-0018`) |
+| `CPU/Dockerfile` | verifies zero `apt-get` in `CPU/Dockerfile`, builds multi-arch `linux/amd64,linux/arm64` with deterministic `SOURCE_DATE_EPOCH`, asserts version symbols are injected, runs a calculation smoke test |
+| `make fuzz-smoke` | bounded mutation fuzzing, 30s per target (all 7 fuzz targets) |
 
 Tool versions come from `scripts/tools.env`, the same file the local gates read.
 
 ## Local Pre-Commit Checks
 
-The local gate is the fast path; CI is the guarantee. Two gate scripts run the
-same core sequence (build, vet, test, lint, 90% coverage floor, govulncheck).
+Two gate scripts run the core sequence (build, vet, test, lint, 90% coverage floor, govulncheck).
 Two deliberate differences remain: `check.sh` adds step `1b` (zero AVX-512
 `zmm` check on `x86_64` module symbols + `PROTO-04` negative witness) and step
 `3b` that builds, vets and tests under `-tags gmp` when the libgmp headers are
-present; `check.ps1` has no counterpart for those two steps. CI closes that gap
-on every push.
+present; `check.ps1` has no counterpart for those two steps.
 
 The race detector is **required by default** in both gates (audit D4 2026-09-03,
 hardened by `PRE-13`): `check.ps1` probes `CGO_ENABLED=1` and a C compiler

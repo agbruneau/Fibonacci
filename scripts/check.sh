@@ -78,7 +78,7 @@ check_tools_env_sync() {
 
 check_root_markdown_links() {
     step "2. root Markdown relative links"
-    local md_file line trimmed rest full target resolved
+    local md_file line trimmed rest full target decoded_target rem resolved
     local in_fence=0 line_no=0 checked=0 broken=0 md_count=0
     local link_re='\]\(([^)#[:space:]]+)(#[^)[:space:]]*)?\)'
 
@@ -108,7 +108,14 @@ check_root_markdown_links() {
                     http://*|https://*|mailto:*|\#*) continue ;;
                 esac
                 checked=$((checked + 1))
-                resolved="${REPO_ROOT}/${target}"
+                decoded_target=""
+                rem="${target}"
+                while [[ "${rem}" =~ ^([^%]*)%([0-9A-Fa-f]{2})(.*)$ ]]; do
+                    decoded_target+="${BASH_REMATCH[1]}$(printf "\\x${BASH_REMATCH[2]}")"
+                    rem="${BASH_REMATCH[3]}"
+                done
+                decoded_target+="${rem}"
+                resolved="${REPO_ROOT}/${decoded_target}"
                 if [ ! -e "${resolved}" ]; then
                     printf 'FAIL: %s:%d broken relative Markdown link %s\n' "$(basename "${md_file}")" "${line_no}" "${target}" >&2
                     broken=$((broken + 1))

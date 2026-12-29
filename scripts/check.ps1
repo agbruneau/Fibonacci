@@ -110,7 +110,8 @@ function Test-RootMarkdownLinks {
                     continue
                 }
                 $checked++
-                $relPath = $target.Replace('/', '\')
+                $decodedTarget = [System.Uri]::UnescapeDataString($target)
+                $relPath = $decodedTarget.Replace('/', '\')
                 $resolved = Join-Path $file.DirectoryName $relPath
                 if (-not (Test-Path -LiteralPath $resolved)) {
                     $broken.Add(("{0}:{1} broken relative Markdown link '{2}'" -f $file.Name, $lineNo, $target))

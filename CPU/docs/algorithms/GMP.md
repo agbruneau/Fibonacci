@@ -187,9 +187,7 @@ What these ratios do and do not measure:
   and the 2026-12 Linux 2-vCPU run use different CPUs and core counts; compare
   ratios within one artifact only.
 
-The CI `cpu-gmp` job ([`../../../.github/workflows/ci.yml`](../../../.github/workflows/ci.yml)) runs the benchmark on every push
-and uploads `bench-gmp.txt`, stamped with the runner, CPU model and run ID. The
-archived files are local/devbox runs, not CI runner outputs.
+The local Linux/WSL gate ([`../../scripts/check.sh`](../../scripts/check.sh) step `3b` when `libgmp-dev` headers are installed, or `make bench` / `go test -tags gmp`) runs the GMP build, verification, and benchmark suite locally *(the former `.github/workflows/ci.yml` `cpu-gmp` job was removed in `e4603dc`)*. The archived files are local/devbox runs.
 
 ## Implementation Details
 

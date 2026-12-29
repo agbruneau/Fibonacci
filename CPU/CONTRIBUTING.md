@@ -172,9 +172,10 @@ perf(bigfft): optimize FFT butterfly operations
 
 3. **Make your changes** and commit them
 
-4. **Run checks locally.** GitHub Actions runs the same sequence on every push
-   and pull request ([`../.github/workflows/ci.yml`](../.github/workflows/ci.yml)), but the local gate is faster
-   and should still be green before you push.
+4. **Run checks locally.** Run the deterministic local quality gates before you
+   commit or push (`scripts/check.sh` / `scripts/check.ps1`, or the monorepo
+   root gates [`../scripts/check.sh`](../scripts/check.sh),
+   [`../scripts/check.ps1`](../scripts/check.ps1), and [`../Makefile`](../Makefile)):
 
    ```bash
    # Linux / macOS / WSL (make check is just a wrapper around this)
