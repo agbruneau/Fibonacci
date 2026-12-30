@@ -90,12 +90,15 @@ func TestParseArgsValidationAndTPURejection(t *testing.T) {
 		}
 	}
 
-	// Deferred --with-gmp / --cpu-algo gmp rejection.
+	// Unsupported --with-gmp / --cpu-algo gmp / --cpu-algo fft rejection (FibCalc v6.0.0).
 	if _, err := ParseArgs([]string{"run", "1M", "--gpu", "L4", "--with-gmp"}); !errors.Is(err, ErrUsage) {
 		t.Errorf("expected --with-gmp rejection, got %v", err)
 	}
 	if _, err := ParseArgs([]string{"run", "1M", "--gpu", "L4", "--cpu-algo", "gmp"}); !errors.Is(err, ErrUsage) {
 		t.Errorf("expected --cpu-algo gmp rejection, got %v", err)
+	}
+	if _, err := ParseArgs([]string{"run", "1M", "--gpu", "L4", "--cpu-algo", "fft"}); !errors.Is(err, ErrUsage) {
+		t.Errorf("expected --cpu-algo fft rejection, got %v", err)
 	}
 
 	// Cross-verify defaults: precision=34, challenge-primes=32, merkle-chunk=16M, max-cu=10.0.
@@ -328,7 +331,7 @@ func TestCLIRunSubcommandsWithFakeOrchestrator(t *testing.T) {
 		}
 	}
 	if _, pErr := ParseArgs([]string{
-		"run", "1M", "--mode", "cpu", "--gpu", "none", "--cpu-algo", "fft",
+		"run", "1M", "--mode", "cpu", "--gpu", "none", "--cpu-algo", "matrix",
 		"--auth", "oauth2", "--burn-rate", "0.5", "--timeout", "4m", "--ttl", "10m",
 		"-p", "15", "--challenge-primes", "20", "--max-pull-bytes", "16M",
 		"--allow-unmeasured", "--keep-session", "-s", "fc-cpu1", "--yes-spend-cu",

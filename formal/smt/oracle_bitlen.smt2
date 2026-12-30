@@ -21,7 +21,7 @@
 (define-fun sub64_borrow ((a (_ BitVec 64)) (b (_ BitVec 64)) (bin (_ BitVec 1))) (_ BitVec 1)
   ((_ extract 64 64) (bvsub ((_ zero_extend 1) a) (bvadd ((_ zero_extend 1) b) ((_ zero_extend 64) bin)))))
 
-; ExactBitlen core (oracle.go:185-192) on (p2, p1, q1, q0) - M-SMT-4 target: w2 - b1 -> w2
+; ExactBitlen core (CPU/internal/cert/oracle.go) on (p2, p1, q1, q0) - M-SMT-4 target: w2 - b1 -> w2
 (define-fun ExactBitlenWords ((p2 (_ BitVec 64)) (p1 (_ BitVec 64)) (q1 (_ BitVec 64)) (q0 (_ BitVec 64))) (_ BitVec 64)
   (let ((w1 (add64_sum p1 q1 #b0))
         (c1 (add64_carry p1 q1 #b0)))
@@ -30,7 +30,7 @@
       (let ((b1 (sub64_borrow w1 GO_fracHalfLog2FiveHi b0)))
         (bvsub w2 ((_ zero_extend 63) b1))))))
 
-; ExactBitlenLucas core (lucas.go:50-53) on (p2, p1, q1)
+; ExactBitlenLucas core (CPU/internal/cert/oracle.go) on (p2, p1, q1)
 (define-fun ExactBitlenLucasWords ((p2 (_ BitVec 64)) (p1 (_ BitVec 64)) (q1 (_ BitVec 64))) (_ BitVec 64)
   (let ((c1 (add64_carry p1 q1 #b0)))
     (bvadd p2 ((_ zero_extend 63) c1) #x0000000000000001)))

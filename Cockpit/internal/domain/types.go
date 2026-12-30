@@ -230,9 +230,6 @@ type TargetSpecDTO struct {
 	Threshold          int      `json:"threshold,omitempty"`
 	FFTThreshold       int      `json:"fft_threshold,omitempty"`
 	StrassenThreshold  int      `json:"strassen_threshold,omitempty"`
-	Calibrate          bool     `json:"calibrate,omitempty"`
-	AutoCalibrate      bool     `json:"auto_calibrate,omitempty"`
-	CalibrationProfile string   `json:"calibration_profile,omitempty"`
 	GPUEngine          string   `json:"gpu_engine,omitempty"`
 	Compact            string   `json:"compact,omitempty"`
 	LeafLimbs          string   `json:"leaf_limbs,omitempty"`

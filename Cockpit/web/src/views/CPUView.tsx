@@ -7,6 +7,8 @@ import { collectJobLogs, useCockpit } from '../context/CockpitContext';
 import { formatBytes, formatDurationMs, formatUint64Grouped, parseIndexBigInt } from '../lib/bigint';
 import {
   MERKLE_CHUNK_OPTIONS,
+  isCompactNTTMemoryLimit,
+  validateCPUThreshold,
   validateIndexList,
   validateIndexRange,
   validateMemoryLimit,
@@ -29,9 +31,6 @@ export function CPUView(): ReactElement {
   const [threshold, setThreshold] = useState<string>('');
   const [fftThreshold, setFftThreshold] = useState<string>('');
   const [strassenThreshold, setStrassenThreshold] = useState<string>('');
-  const [calibrate, setCalibrate] = useState<boolean>(false);
-  const [autoCalibrate, setAutoCalibrate] = useState<boolean>(false);
-  const [calibrationProfile, setCalibrationProfile] = useState<string>('');
   const [merkleChunk, setMerkleChunk] = useState<string>('16M');
   const [challengePrimes, setChallengePrimes] = useState<number>(16);
   const [precision, setPrecision] = useState<number>(7);
@@ -40,10 +39,23 @@ export function CPUView(): ReactElement {
   const [submitting, setSubmitting] = useState<boolean>(false);
 
   const memError = validateMemoryLimit(memoryLimit);
+  const compactNttActive = !memError && isCompactNTTMemoryLimit(memoryLimit);
+  const thresholdError = validateCPUThreshold(threshold, -1, '-threshold');
+  const fftThresholdError = validateCPUThreshold(fftThreshold, -1, '-fft-threshold');
+  const strassenThresholdError = validateCPUThreshold(strassenThreshold, 0, '-strassen-threshold');
 
   const inputError = useMemo(() => {
     if (memError) {
       return memError;
+    }
+    if (thresholdError) {
+      return thresholdError;
+    }
+    if (fftThresholdError) {
+      return fftThresholdError;
+    }
+    if (strassenThresholdError) {
+      return strassenThresholdError;
     }
     if (mode === 'single') {
       const parsed = parseIndexBigInt(nValue);
@@ -55,7 +67,7 @@ export function CPUView(): ReactElement {
     }
     const parsed = validateIndexRange(rangeValue);
     return parsed.ok ? null : parsed.error;
-  }, [memError, mode, nValue, listValue, rangeValue]);
+  }, [memError, thresholdError, fftThresholdError, strassenThresholdError, mode, nValue, listValue, rangeValue]);
 
   const latestCpuJob = useMemo(
     () => jobs.find((j) => j.job_kind === 'compute' && j.targets.some((t) => t.target_id === 'cpu:fibcalc')),
@@ -75,8 +87,6 @@ export function CPUView(): ReactElement {
       target_id: 'cpu:fibcalc',
       cpu_algo: algo,
       gc_control: gcControl,
-      calibrate,
-      auto_calibrate: autoCalibrate,
     };
     if (memoryLimit.trim()) {
       target.memory_limit = memoryLimit.trim();
@@ -89,9 +99,6 @@ export function CPUView(): ReactElement {
     }
     if (strassenThreshold.trim() && Number.isFinite(Number(strassenThreshold))) {
       target.strassen_threshold = Number(strassenThreshold);
-    }
-    if (calibrationProfile.trim()) {
-      target.calibration_profile = calibrationProfile.trim();
     }
 
     const req: CreateJobRequest = {
@@ -135,7 +142,7 @@ export function CPUView(): ReactElement {
         <div>
           <h1 className="view-title">Expert CPU / FibCalc</h1>
           <p className="view-subtitle">
-            Pilotage fin de <code>fibcalc</code> : algorithmes, limites mémoire/GC, calibration et TitanCert v1.1 (0 CU).
+            Pilotage fin de <code>fibcalc</code> (v6.0.0 natif) : algorithmes, NTT Compact, limites mémoire/GC et TitanCert v1.1 / v1.2 (0 CU).
           </p>
         </div>
         <div className="tab-bar" role="tablist" aria-label="Mode d'entrée CPU">
@@ -206,9 +213,7 @@ export function CPUView(): ReactElement {
             >
               <option value="fast">fast (défaut Cockpit)</option>
               <option value="matrix">matrix</option>
-              <option value="fft">fft</option>
               <option value="all">all (comparaison interne)</option>
-              <option value="gmp">gmp (WSL2 fibcalc-gmp)</option>
             </select>
           </div>
 
@@ -224,7 +229,15 @@ export function CPUView(): ReactElement {
               onChange={(e) => setMemoryLimit(e.target.value)}
               placeholder="8G"
             />
-            {memError && <span className="field-error">{memError}</span>}
+            {memError ? (
+              <span className="field-error">{memError}</span>
+            ) : (
+              <span className="field-hint">
+                {compactNttActive
+                  ? 'NTT Compact actif (< 48G : pic ≤ 32 Gio à 100B).'
+                  : '0 < limite < 48G active automatiquement NTT Compact (≤ 32 Gio à 100B).'}
+              </span>
+            )}
           </div>
 
           <div className="field">
@@ -251,12 +264,13 @@ export function CPUView(): ReactElement {
             <input
               id="cpu-threshold"
               type="number"
-              min={0}
-              className="input mono tabular-nums"
+              min={-1}
+              className={`input mono tabular-nums${thresholdError ? ' input-invalid' : ''}`}
               value={threshold}
               onChange={(e) => setThreshold(e.target.value)}
-              placeholder="Auto"
+              placeholder="Auto (0) · -1 désactivé"
             />
+            {thresholdError && <span className="field-error">{thresholdError}</span>}
           </div>
           <div className="field">
             <label className="field-label" htmlFor="cpu-fft-threshold">
@@ -265,12 +279,13 @@ export function CPUView(): ReactElement {
             <input
               id="cpu-fft-threshold"
               type="number"
-              min={0}
-              className="input mono tabular-nums"
+              min={-1}
+              className={`input mono tabular-nums${fftThresholdError ? ' input-invalid' : ''}`}
               value={fftThreshold}
               onChange={(e) => setFftThreshold(e.target.value)}
-              placeholder="Auto"
+              placeholder="Auto (0) · -1 désactivé"
             />
+            {fftThresholdError && <span className="field-error">{fftThresholdError}</span>}
           </div>
           <div className="field">
             <label className="field-label" htmlFor="cpu-strassen-threshold">
@@ -280,18 +295,19 @@ export function CPUView(): ReactElement {
               id="cpu-strassen-threshold"
               type="number"
               min={0}
-              className="input mono tabular-nums"
+              className={`input mono tabular-nums${strassenThresholdError ? ' input-invalid' : ''}`}
               value={strassenThreshold}
               onChange={(e) => setStrassenThreshold(e.target.value)}
-              placeholder="Auto"
+              placeholder="Auto (0)"
             />
+            {strassenThresholdError && <span className="field-error">{strassenThresholdError}</span>}
           </div>
         </div>
 
         <div className="form-grid-3">
           <div className="field">
             <label className="field-label" htmlFor="cpu-merkle">
-              <span>-merkle-chunk (TitanCert v1.1)</span>
+              <span>-merkle-chunk (TitanCert v1.1 / v1.2)</span>
             </label>
             <select
               id="cpu-merkle"
@@ -323,16 +339,17 @@ export function CPUView(): ReactElement {
             />
           </div>
           <div className="field">
-            <label className="field-label" htmlFor="cpu-cal-profile">
-              <span>-calibration-profile</span>
+            <label className="field-label" htmlFor="cpu-precision">
+              <span>Précision (-p)</span>
             </label>
             <input
-              id="cpu-cal-profile"
-              type="text"
-              className="input mono"
-              value={calibrationProfile}
-              onChange={(e) => setCalibrationProfile(e.target.value)}
-              placeholder="Ex. default"
+              id="cpu-precision"
+              type="number"
+              min={1}
+              max={34}
+              className="input mono tabular-nums"
+              value={precision}
+              onChange={(e) => setPrecision(Number(e.target.value))}
             />
           </div>
         </div>
@@ -372,44 +389,12 @@ export function CPUView(): ReactElement {
             <input
               type="checkbox"
               className="checkbox-input"
-              checked={calibrate}
-              onChange={(e) => setCalibrate(e.target.checked)}
-            />
-            <span>-calibrate</span>
-          </label>
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              className="checkbox-input"
-              checked={autoCalibrate}
-              onChange={(e) => setAutoCalibrate(e.target.checked)}
-            />
-            <span>-auto-calibrate</span>
-          </label>
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              className="checkbox-input"
               checked={exportFibc}
               onChange={(e) => setExportFibc(e.target.checked)}
               disabled={mode !== 'single'}
             />
             <span>Exporter .fibc (opt-in)</span>
           </label>
-          <div className="flex-row gap-2">
-            <label className="text-xs text-muted nowrap" htmlFor="cpu-precision">
-              Précision (-p) :
-            </label>
-            <input
-              id="cpu-precision"
-              type="number"
-              min={1}
-              max={34}
-              className="input input-compact mono tabular-nums"
-              value={precision}
-              onChange={(e) => setPrecision(Number(e.target.value))}
-            />
-          </div>
         </div>
 
         <div className="flex-between flex-wrap gap-3">

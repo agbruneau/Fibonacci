@@ -319,9 +319,12 @@ func TestAllRestEndpointsAndGuards(t *testing.T) {
 		t.Errorf("colab status = %d", r.Code)
 	}
 
-	// Build allowlist.
+	// Build allowlist (8 targets; retired cpu-gmp rejected with 400).
 	if r := doReq(srv, http.MethodPost, "/api/v1/build/cpu-win", "", true, nil); r.Code != http.StatusAccepted {
 		t.Errorf("build cpu-win = %d, want 202", r.Code)
+	}
+	if r := doReq(srv, http.MethodPost, "/api/v1/build/cpu-gmp", "", true, nil); r.Code != http.StatusBadRequest {
+		t.Errorf("build retired cpu-gmp = %d, want 400", r.Code)
 	}
 	if r := doReq(srv, http.MethodPost, "/api/v1/build/not-allowed", "", true, nil); r.Code != http.StatusBadRequest {
 		t.Errorf("build not-allowed = %d, want 400", r.Code)
@@ -575,6 +578,8 @@ func TestAPINilDependenciesAndValidationErrors(t *testing.T) {
 		{http.MethodPost, "/api/v1/plan", `{"n":"10"} {}`, http.StatusBadRequest},
 		{http.MethodPost, "/api/v1/jobs", `{bad`, http.StatusBadRequest},
 		{http.MethodPost, "/api/v1/jobs", `{"n":"93","sequence":"bogus","targets":[{"target_id":"cpu:fibcalc"}]}`, http.StatusBadRequest},
+		{http.MethodPost, "/api/v1/jobs", `{"n":"93","targets":[{"target_id":"cpu:fibcalc","cpu_algo":"fft"}]}`, http.StatusBadRequest},
+		{http.MethodPost, "/api/v1/jobs", `{"n":"93","targets":[{"target_id":"cpu:fibcalc","calibrate":true}]}`, http.StatusBadRequest},
 		{http.MethodPost, "/api/v1/jobs/missing/cancel", "", http.StatusNotFound},
 		{http.MethodPost, "/api/v1/jobs/done_1/cancel", "", http.StatusConflict},
 		{http.MethodPost, "/api/v1/colab/sessions/up", `{bad`, http.StatusBadRequest},

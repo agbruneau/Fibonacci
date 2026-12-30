@@ -115,7 +115,6 @@ const (
 const (
 	BuildCPUWin   = "cpu-win"
 	BuildCPUWSL   = "cpu-wsl"
-	BuildCPUGMP   = "cpu-gmp"
 	BuildGPUWin   = "gpu-win"
 	BuildGPUWSL   = "gpu-wsl"
 	BuildGPUCPU   = "gpu-cpu"
@@ -127,7 +126,6 @@ const (
 var validBuildTargets = []string{
 	BuildCPUWin,
 	BuildCPUWSL,
-	BuildCPUGMP,
 	BuildGPUWin,
 	BuildGPUWSL,
 	BuildGPUCPU,
@@ -154,7 +152,7 @@ func ValidBuildTargets() []string {
 	return out
 }
 
-// IsValidBuildTarget reports whether target is in the 9-target allowlist.
+// IsValidBuildTarget reports whether target is in the 8-target allowlist.
 func IsValidBuildTarget(target string) bool {
 	return slices.Contains(validBuildTargets, target)
 }
@@ -162,7 +160,7 @@ func IsValidBuildTarget(target string) bool {
 // EngineForBuildTarget returns the parent engine ("cpu", "gpu", or "colab") for a build target.
 func EngineForBuildTarget(target string) string {
 	switch target {
-	case BuildCPUWin, BuildCPUWSL, BuildCPUGMP:
+	case BuildCPUWin, BuildCPUWSL:
 		return EngineCPU
 	case BuildGPUWin, BuildGPUWSL, BuildGPUCPU, BuildGPUCUDA:
 		return EngineGPU

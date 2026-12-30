@@ -102,6 +102,15 @@ try {
     # Canonicalize RepoRoot casing via FileInfo to match Go's os.Getwd() on Windows.
     $RepoRoot = (Get-Item -LiteralPath $RepoRoot).FullName
 
+    $beforeStatusRes = Invoke-CapturedProcess -FileName 'git' -Arguments 'status --porcelain -- CPU GPU Colab Cockpit' -WorkingDirectory $RepoRoot
+    if ($beforeStatusRes.ExitCode -ne 0) {
+        throw "git status failed before mutations: $($beforeStatusRes.StdErr)"
+    }
+    $beforeDiffRes = Invoke-CapturedProcess -FileName 'git' -Arguments 'diff -- CPU GPU Colab Cockpit' -WorkingDirectory $RepoRoot
+    if ($beforeDiffRes.ExitCode -ne 0) {
+        throw "git diff failed before mutations: $($beforeDiffRes.StdErr)"
+    }
+
     # ---------------------------------------------------------------------
     # M-SMT-1..5: Z3 returns 'sat' on mutated .smt2 AND gen_smt --check rejects mutated Go via --overlay
     # ---------------------------------------------------------------------
@@ -111,16 +120,16 @@ try {
             SmtFile    = 'formal\smt\ntt_arith.smt2'
             SmtTarget  = '(bvadd diff (bvand (mask_bit (bvand bw (bvnot c))) p)))))'
             SmtReplace = '(bvadd diff (bvand (mask_bit bw) p)))))'
-            GoFile     = 'CPU\internal\bigfft\ntt_primes.go'
+            GoFile     = 'CPU\internal\arith\ntt_primes.go'
             GoTarget   = 'return diff + ((0 - (bw &^ c)) & p)'
             GoReplace  = 'return diff + ((0 - bw) & p)'
         },
         @{
             Id         = 'M-SMT-2'
             SmtFile    = 'formal\smt\ntt_arith.smt2'
-            SmtTarget  = "(define-fun mulModP1GoldilocksFinal ((res (_ BitVec 64))) (_ BitVec 64)`n  (let ((diff (sub64_diff res GO_nttP1 #b0))`n        (bw2  (sub64_borrow res GO_nttP1 #b0)))`n    (bvadd diff (bvand (mask_bit bw2) GO_nttP1))))"
-            SmtReplace = "(define-fun mulModP1GoldilocksFinal ((res (_ BitVec 64))) (_ BitVec 64)`n  res)"
-            GoFile     = 'CPU\internal\bigfft\ntt_primes.go'
+            SmtTarget  = "(define-fun nttMulModP1Final ((res (_ BitVec 64))) (_ BitVec 64)`n  (let ((diff (sub64_diff res GO_nttP1 #b0))`n        (bw2  (sub64_borrow res GO_nttP1 #b0)))`n    (bvadd diff (bvand (mask_bit bw2) GO_nttP1))))"
+            SmtReplace = "(define-fun nttMulModP1Final ((res (_ BitVec 64))) (_ BitVec 64)`n  res)"
+            GoFile     = 'CPU\internal\arith\ntt_primes.go'
             GoTarget   = "`tdiff, bw2 := bits.Sub64(res, nttP1, 0)`n`treturn diff + ((0 - bw2) & nttP1)"
             GoReplace  = "`treturn res"
         },
@@ -129,27 +138,27 @@ try {
             SmtFile    = 'formal\smt\garner_192.smt2'
             SmtTarget  = "(define-fun garnerCarryStageU ((s0 (_ BitVec 64)) (s1 (_ BitVec 64)) (s2 (_ BitVec 64)) (uLo (_ BitVec 64)) (uHi (_ BitVec 64))) (_ BitVec 192)`n  (let ((ns0 (add64_sum s0 uLo #b0))`n        (c3  (add64_carry s0 uLo #b0)))`n    (let ((ns1 (add64_sum s1 uHi c3))`n          (c4  (add64_carry s1 uHi c3)))`n      (let ((ns2 (bvadd s2 ((_ zero_extend 63) c4))))`n        (concat ns2 ns1 ns0)))))"
             SmtReplace = "(define-fun garnerCarryStageU ((s0 (_ BitVec 64)) (s1 (_ BitVec 64)) (s2 (_ BitVec 64)) (uLo (_ BitVec 64)) (uHi (_ BitVec 64))) (_ BitVec 192)`n  (let ((ns0 (add64_sum s0 uLo #b0))`n        (c3  (add64_carry s0 uLo #b0)))`n    (let ((ns1 (add64_sum s1 uHi c3)))`n      (concat s2 ns1 ns0))))"
-            GoFile     = 'CPU\internal\bigfft\ntt_kernels_ref.go'
-            GoTarget   = "`t`tuHi, uLo := bits.Mul64(x3, p12Lo)`n`t`ts0, c = bits.Add64(s0, uLo, 0)`n`t`ts1, c = bits.Add64(s1, uHi, c)`n`t`ts2 += c"
-            GoReplace  = "`t`tuHi, uLo := bits.Mul64(x3, p12Lo)`n`t`ts0, c = bits.Add64(s0, uLo, 0)`n`t`ts1, _ = bits.Add64(s1, uHi, c)"
+            GoFile     = 'CPU\internal\arith\ntt_ref.go'
+            GoTarget   = "`t`tuHi, uLo := bits.Mul64(x3, nttP12Lo)`n`t`ts0, c = bits.Add64(s0, uLo, 0)`n`t`ts1, c = bits.Add64(s1, uHi, c)`n`t`ts2 += c"
+            GoReplace  = "`t`tuHi, uLo := bits.Mul64(x3, nttP12Lo)`n`t`ts0, c = bits.Add64(s0, uLo, 0)`n`t`ts1, _ = bits.Add64(s1, uHi, c)"
         },
         @{
             Id         = 'M-SMT-4'
             SmtFile    = 'formal\smt\oracle_bitlen.smt2'
             SmtTarget  = '(bvsub w2 ((_ zero_extend 63) b1))))))'
             SmtReplace = 'w2)))))'
-            GoFile     = 'CPU\internal\oracle\oracle.go'
+            GoFile     = 'CPU\internal\cert\oracle.go'
             GoTarget   = 'return w2 - b1'
             GoReplace  = 'return w2'
         },
         @{
             Id         = 'M-SMT-5'
             SmtFile    = 'formal\smt\memory_sat.smt2'
-            SmtTarget  = '(ite (fp.geq scaled fpMaxInt64)'
-            SmtReplace = '(ite (fp.gt scaled fpMaxInt64)'
-            GoFile     = 'CPU\internal\fibonacci\memory\gc_control.go'
-            GoTarget   = 'if scaled >= float64(math.MaxInt64) {'
-            GoReplace  = 'if scaled > float64(math.MaxInt64) {'
+            SmtTarget  = '(ite (bvugt sysBytes maxThirdInt64)'
+            SmtReplace = '(ite (bvugt sysBytes (bvadd maxThirdInt64 #x0000000000000001)))'
+            GoFile     = 'CPU\internal\fib\gc_control.go'
+            GoTarget   = 'if sysBytes > maxThirdInt64 {'
+            GoReplace  = 'if sysBytes > maxThirdInt64+1 {'
         }
     )
 
@@ -214,22 +223,22 @@ try {
         @{
             Id         = 'M-PROP-3'
             Module     = 'CPU'
-            GoFile     = 'CPU\internal\fibonacci\memory\gc_control.go'
-            GoTarget   = "if !gc.active $OrOp !gc.begun.CompareAndSwap(false, true) {"
-            GoReplace  = 'if !gc.active {'
-            Pkg        = './internal/fibonacci/memory'
-            RunPattern = '^TestGCControllerRapid$'
-            ExtraFlags = '-rapid.nofailfile'
+            GoFile     = 'CPU\internal\fib\gc_control.go'
+            GoTarget   = "`tif gcActiveDepth == 0 {`n`t`tgcSavedPercent = debug.SetGCPercent(-1)"
+            GoReplace  = "`tif true {`n`t`tgcSavedPercent = debug.SetGCPercent(-1)"
+            Pkg        = './internal/fib'
+            RunPattern = '^TestGCController_ConcurrentWithGC_PanicSafe$'
+            ExtraFlags = ''
         },
         @{
             Id         = 'M-PROP-4'
             Module     = 'CPU'
-            GoFile     = 'CPU\internal\fibonacci\memory\gc_control.go'
+            GoFile     = 'CPU\internal\fib\gc_control.go'
             GoTarget   = "`tif gcSavedMemLimit != math.MaxInt64 {`n`t`treturn`n`t}"
             GoReplace  = "`t// M-PROP-4: user GOMEMLIMIT guard removed"
-            Pkg        = './internal/fibonacci/memory'
-            RunPattern = '^TestGCControllerRapid$'
-            ExtraFlags = '-rapid.nofailfile'
+            Pkg        = './internal/fib'
+            RunPattern = '^TestGCController_WithGC_ModesAndRestoration$'
+            ExtraFlags = ''
         },
         @{
             Id         = 'M-PROP-5'
@@ -332,9 +341,16 @@ try {
         throw ("Expected {0}/{1} mutations detected, got {2}" -f $TotalCount.ToString($Inv), $TotalCount.ToString($Inv), $DetectedCount.ToString($Inv))
     }
 
-    $dirtyRes = Invoke-CapturedProcess -FileName 'git' -Arguments 'status --porcelain -- CPU GPU Colab Cockpit' -WorkingDirectory $RepoRoot
-    if ($dirtyRes.ExitCode -ne 0 -or -not [string]::IsNullOrWhiteSpace($dirtyRes.StdOut)) {
-        throw "Working tree modified after mutations: $($dirtyRes.StdOut)"
+    $afterStatusRes = Invoke-CapturedProcess -FileName 'git' -Arguments 'status --porcelain -- CPU GPU Colab Cockpit' -WorkingDirectory $RepoRoot
+    if ($afterStatusRes.ExitCode -ne 0) {
+        throw "git status failed after mutations: $($afterStatusRes.StdErr)"
+    }
+    $afterDiffRes = Invoke-CapturedProcess -FileName 'git' -Arguments 'diff -- CPU GPU Colab Cockpit' -WorkingDirectory $RepoRoot
+    if ($afterDiffRes.ExitCode -ne 0) {
+        throw "git diff failed after mutations: $($afterDiffRes.StdErr)"
+    }
+    if ($afterStatusRes.StdOut -cne $beforeStatusRes.StdOut -or $afterDiffRes.StdOut -cne $beforeDiffRes.StdOut) {
+        throw "Working tree modified during mutations: $($afterStatusRes.StdOut)"
     }
 
     Write-Host ""

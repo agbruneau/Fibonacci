@@ -67,7 +67,7 @@ fibcolab campaign --provider ssh --profile B \
 - **Meilleur GPU sur demande (`--gpu best` / `--gpu auto`)** : balaie les accélérateurs en ordre décroissant `H100 -> G4 -> A100 (high-mem puis standard) -> L4 -> T4` en filtrant pré-vol selon `--max-cu` et la faisabilité RAM/disque, sans jamais envoyer `--high-mem` aux GPU à forme unique (`H100`, `G4`, `L4` — évite HTTP `400` sur `google-colab-cli 0.8.1`), en propageant `COLAB_CLI_ASSIGN_RETRIES` / `COLAB_CLI_RETRY_BACKOFF` / `COLAB_CLI_REQUEST_TIMEOUT` via `WSLENV` sous Windows 11, et en réconciliant/libérant tout runtime orphelin `[?]` après un HTTP `503` / timeout proxy 30 s.
 - **Marge de démarrage VM (`DefaultProvisionOverhead = 45s`)** : ajoutée à `--timeout` dans le contrôle pré-vol `EstimatedMaxCU = rate * (timeout + 45s).Hours()`.
 - **Chaîne de repli strictement décroissante (`descendingFallbackOrder`)** : `["H100", "G4", "A100", "L4", "T4", "none"]` (le repli sur quota ne monte jamais vers un GPU plus coûteux).
-- **Périmètre `CPU/` sur Colab (`ISS-03a`)** : le mode `--with-gmp` est explicitement **hors périmètre** sur VM Google Colab (les algorithmes Go purs `CGO_ENABLED=0` `fast`, `matrix`, `fft`, `all` restent disponibles).
+- **Périmètre `CPU/` sur Colab (`ISS-03a`)** : seuls les algorithmes Go natifs `CGO_ENABLED=0` de FibCalc v6.0.0 (`fast`, `matrix`, `all`) sont pris en charge (`--cpu-algo fft`, `--cpu-algo gmp` et `--with-gmp` sont rejetés en `ExitUsage = 2`).
 
 ## Portes qualité locales (`0 CU`)
 

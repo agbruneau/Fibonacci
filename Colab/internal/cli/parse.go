@@ -324,7 +324,7 @@ func parseFlags(cmd *Command, rest []string) (pos []string, wantHelp bool, err e
 			return nil, false, fmt.Errorf("%w: --tpu is forbidden (TPUs are unsupported for exact 3x64-bit modular NTT)", ErrUsage)
 		}
 		if name == "--with-gmp" {
-			return nil, false, fmt.Errorf("%w: --with-gmp is deferred outside C0-C3 (use --cpu-algo fast|matrix|fft|all)", ErrUsage)
+			return nil, false, fmt.Errorf("%w: --with-gmp is unsupported (use --cpu-algo fast|matrix|all)", ErrUsage)
 		}
 		consumedNext, fErr := applyFlag(cmd, name, eqVal, hasEq, rest, i)
 		if fErr != nil {
@@ -605,10 +605,10 @@ func setSequence(cmd *Command, val string) error {
 func setCPUAlgo(cmd *Command, val string) error {
 	low := strings.ToLower(strings.TrimSpace(val))
 	if low == "gmp" {
-		return fmt.Errorf("%w: --cpu-algo gmp is deferred outside C0-C3 (use fast, matrix, fft, or all)", ErrUsage)
+		return fmt.Errorf("%w: --cpu-algo gmp is unsupported (use fast, matrix, or all)", ErrUsage)
 	}
-	if low != "fast" && low != "matrix" && low != "fft" && low != "all" {
-		return fmt.Errorf("%w: invalid --cpu-algo %q (allowed: fast, matrix, fft, all)", ErrUsage, val)
+	if low != "fast" && low != "matrix" && low != "all" {
+		return fmt.Errorf("%w: invalid --cpu-algo %q (allowed: fast, matrix, all)", ErrUsage, val)
 	}
 	cmd.CPUAlgo = low
 	return nil

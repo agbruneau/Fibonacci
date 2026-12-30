@@ -212,7 +212,7 @@ func EstimateDecimalDigits(bitlen uint64) uint64 {
 }
 
 // EstimateCPURAMBytes estimates conservative working RAM for fibcalc on F(n),
-// mirroring CPU/internal/fibonacci/memory.EstimateMemoryUsage (2-regime
+// mirroring CPU/internal/fib/budget.go (EstimateMemory 2-regime
 // sequential NTT model anchored at cpuNTTBudgetKneeBytes = 1536 MiB; above the
 // knee it bounds Compact mode <= 40 GiB at F(100B)).
 func EstimateCPURAMBytes(n uint64) uint64 {

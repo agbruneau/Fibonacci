@@ -44,50 +44,53 @@ type targetSpec struct {
 
 var trackedFiles = []targetSpec{
 	{
-		File: "CPU/internal/bigfft/ntt_primes.go",
+		File: "CPU/internal/arith/ntt_primes.go",
 		Consts: []string{
 			"nttP1", "nttEps1",
-			"nttP2", "nttEps2", "nttP2NInv", "r1P2", "r2P2",
-			"nttP3", "nttEps3", "nttP3NInv", "r1P3", "r2P3",
-			"p1InvP2", "p1ModP3", "p12InvP3", "p12Lo", "p12Hi", "p1ModP3Mont", "p12InvP3Mont",
+			"nttP2", "nttEps2",
+			"nttP3", "nttEps3", "nttP3NInv", "nttP3R2",
+			"nttP1InvP2", "nttP12Lo", "nttP12Hi", "nttP1ModP3Mont", "nttP12InvP3Mont",
 		},
 		Funcs: []string{
 			"nttAddMod", "nttSubMod", "nttReduceWord",
-			"mulModP1Goldilocks", "mulModP2Solinas",
-			"mulMontP2", "mulMontP3", "toMontP3", "fromMontP3",
+			"nttMulModP1", "nttMulModP2",
+			"nttMulMontP3", "toMontP3",
 		},
 	},
 	{
-		File:  "CPU/internal/bigfft/ntt_kernels_ref.go",
+		File:  "CPU/internal/arith/ntt_ref.go",
 		Funcs: []string{"garnerStage1X2Ref", "garnerCarryPass1ChunkWithCarryRef"},
 	},
 	{
-		File:  "CPU/internal/bigfft/ntt_words_64.go",
-		Funcs: []string{"nttResidueBuf.propagateCarryRange"},
+		File:  "CPU/internal/arith/ntt_3p64.go",
+		Funcs: []string{"propagateCarryRange"},
 	},
 	{
-		File:   "CPU/internal/oracle/oracle.go",
-		Consts: []string{"MaxSupportedIndex", "MaxBitlen", "log2PhiHi", "log2PhiLo", "fracHalfLog2FiveHi", "fracHalfLog2FiveLo"},
-		Funcs:  []string{"ExactBitlen"},
+		File:   "CPU/internal/cert/oracle.go",
+		Consts: []string{"MaxSupportedIndex", "log2PhiHi", "log2PhiLo", "fracHalfLog2FiveHi", "fracHalfLog2FiveLo"},
+		Funcs:  []string{"ExactBitlen", "ExactBitlenLucas"},
 	},
 	{
-		File:  "CPU/internal/oracle/lucas.go",
-		Funcs: []string{"ExactBitlenLucas"},
+		File:   "CPU/internal/fibc/format.go",
+		Consts: []string{"MaxBitlen"},
 	},
 	{
-		File:   "CPU/internal/fibonacci/memory/gc_control.go",
-		Consts: []string{"DefaultMemoryLimitMultiplier"},
-		Funcs:  []string{"computeSafeMemoryLimit", "saturatingScaleSysBytes", "saturatingDouble"},
+		File:   "CPU/internal/fib/types.go",
+		Consts: []string{"NTTBudgetKneeBytes", "MaxFibUint64"},
 	},
 	{
-		File: "CPU/internal/fibonacci/memory/budget.go",
+		File:  "CPU/internal/fib/gc_control.go",
+		Funcs: []string{"computeSafeMemoryLimit", "saturatingScaleSysBytes", "saturatingDouble"},
+	},
+	{
+		File: "CPU/internal/fib/budget.go",
 		Consts: []string{
-			"NTTBudgetKneeBytes", "stateMultiplier", "fftBufferMultiplier",
+			"stateMultiplier", "fftBufferMultiplier",
 			"cacheMultiplier", "cacheMaxBytes", "overheadLinearMultiplier",
 			"overheadPoolWarmMultiplier", "overheadPoolWarmMaxBytes",
-			"nttStateMultiplier", "nttFFTMultiplier", "baselineBytes", "baselineMinN",
+			"nttStateMultiplier", "nttFFTMultiplier", "baselineBytes",
 		},
-		Funcs: []string{"EstimateMemoryUsage", "satMul", "satAdd"},
+		Funcs: []string{"EstimateMemory", "satMul", "satAdd"},
 	},
 }
 
@@ -279,18 +282,7 @@ func analyzeSources(root string, overlay map[string]string) (astLockFile, map[st
 		Functions:     make(map[string]string),
 	}
 	env := map[string]constVal{
-		"math.MaxInt64":        {Int: big.NewInt(math.MaxInt64)},
-		"fibmath.MaxUint64Index": {Int: big.NewInt(93)},
-	}
-	if fmData, err := os.ReadFile(filepath.Join(root, "CPU", "internal", "fibonacci", "fibmath", "fibmath.go")); err == nil {
-		fset := token.NewFileSet()
-		if fmFile, pErr := parser.ParseFile(fset, "fibmath.go", fmData, 0); pErr == nil {
-			localEnv := map[string]constVal{}
-			collectFileConsts(fmFile, localEnv)
-			if v, ok := localEnv["MaxUint64Index"]; ok {
-				env["fibmath.MaxUint64Index"] = v
-			}
-		}
+		"math.MaxInt64": {Int: big.NewInt(math.MaxInt64)},
 	}
 
 	for _, spec := range trackedFiles {
@@ -573,21 +565,15 @@ func renderNTTArithConsts(env map[string]constVal) (string, error) {
 		{"nttEps1", "GO_nttEps1"},
 		{"nttP2", "GO_nttP2"},
 		{"nttEps2", "GO_nttEps2"},
-		{"nttP2NInv", "GO_nttP2NInv"},
-		{"r1P2", "GO_r1P2"},
-		{"r2P2", "GO_r2P2"},
 		{"nttP3", "GO_nttP3"},
 		{"nttEps3", "GO_nttEps3"},
 		{"nttP3NInv", "GO_nttP3NInv"},
-		{"r1P3", "GO_r1P3"},
-		{"r2P3", "GO_r2P3"},
-		{"p1InvP2", "GO_p1InvP2"},
-		{"p1ModP3", "GO_p1ModP3"},
-		{"p12InvP3", "GO_p12InvP3"},
-		{"p12Lo", "GO_p12Lo"},
-		{"p12Hi", "GO_p12Hi"},
-		{"p1ModP3Mont", "GO_p1ModP3Mont"},
-		{"p12InvP3Mont", "GO_p12InvP3Mont"},
+		{"nttP3R2", "GO_nttP3R2"},
+		{"nttP1InvP2", "GO_nttP1InvP2"},
+		{"nttP12Lo", "GO_nttP12Lo"},
+		{"nttP12Hi", "GO_nttP12Hi"},
+		{"nttP1ModP3Mont", "GO_nttP1ModP3Mont"},
+		{"nttP12InvP3Mont", "GO_nttP12InvP3Mont"},
 	})
 }
 
@@ -597,15 +583,14 @@ func renderGarnerConsts(env map[string]constVal) (string, error) {
 		{"nttEps1", "GO_nttEps1"},
 		{"nttP2", "GO_nttP2"},
 		{"nttEps2", "GO_nttEps2"},
-		{"nttP2NInv", "GO_nttP2NInv"},
 		{"nttP3", "GO_nttP3"},
 		{"nttEps3", "GO_nttEps3"},
 		{"nttP3NInv", "GO_nttP3NInv"},
-		{"p1InvP2", "GO_p1InvP2"},
-		{"p12Lo", "GO_p12Lo"},
-		{"p12Hi", "GO_p12Hi"},
-		{"p1ModP3Mont", "GO_p1ModP3Mont"},
-		{"p12InvP3Mont", "GO_p12InvP3Mont"},
+		{"nttP1InvP2", "GO_nttP1InvP2"},
+		{"nttP12Lo", "GO_nttP12Lo"},
+		{"nttP12Hi", "GO_nttP12Hi"},
+		{"nttP1ModP3Mont", "GO_nttP1ModP3Mont"},
+		{"nttP12InvP3Mont", "GO_nttP12InvP3Mont"},
 	})
 }
 
@@ -621,7 +606,7 @@ func renderOracleBitlenConsts(env map[string]constVal) (string, error) {
 }
 
 func renderMemorySatConsts(env map[string]constVal) (string, error) {
-	base, err := renderConsts(env, [][2]string{
+	return renderConsts(env, [][2]string{
 		{"NTTBudgetKneeBytes", "GO_NTTBudgetKneeBytes"},
 		{"stateMultiplier", "GO_stateMultiplier"},
 		{"fftBufferMultiplier", "GO_fftBufferMultiplier"},
@@ -633,21 +618,8 @@ func renderMemorySatConsts(env map[string]constVal) (string, error) {
 		{"nttStateMultiplier", "GO_nttStateMultiplier"},
 		{"nttFFTMultiplier", "GO_nttFFTMultiplier"},
 		{"baselineBytes", "GO_baselineBytes"},
-		{"baselineMinN", "GO_baselineMinN"},
+		{"MaxFibUint64", "GO_MaxFibUint64"},
 	})
-	if err != nil {
-		return "", err
-	}
-	mult, ok := env["DefaultMemoryLimitMultiplier"]
-	if !ok || !mult.IsFloat {
-		return "", errors.New("missing float constant DefaultMemoryLimitMultiplier")
-	}
-	bits64 := math.Float64bits(mult.Float)
-	sign := (bits64 >> 63) & 1
-	exp := (bits64 >> 52) & 0x7ff
-	sig := bits64 & ((uint64(1) << 52) - 1)
-	fpLine := fmt.Sprintf("(define-fun GO_DefaultMemoryLimitMultiplier () (_ FloatingPoint 11 53) (fp #b%d #b%011b #x%013x))", sign, exp, sig)
-	return base + "\n" + fpLine, nil
 }
 
 func markerPair(tag string) (string, string) {

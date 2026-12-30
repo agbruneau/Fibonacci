@@ -21,7 +21,7 @@ import (
 	"github.com/agbruneau/Fib/Cockpit/internal/domain"
 )
 
-// ErrUnknownBuildTarget indicates a requested build target outside the 9-target allowlist.
+// ErrUnknownBuildTarget indicates a requested build target outside the 8-target allowlist.
 var ErrUnknownBuildTarget = errors.New("discovery: unknown build target")
 
 const wslGoProbeScript = `import glob, os, shutil, subprocess, sys
@@ -279,7 +279,6 @@ func (s *Service) discoverCPU() domain.EngineDiscoveryDTO {
 		Binaries: []domain.BinaryInfoDTO{
 			statBinary("fibcalc-win", "windows", winPath),
 			statBinary("fibcalc-wsl", "wsl", filepath.Join(cpuDir, "build", "fibcalc")),
-			statBinary("fibcalc-gmp", "wsl", filepath.Join(cpuDir, "build", "fibcalc-gmp")),
 		},
 	}
 }
@@ -340,19 +339,17 @@ func (s *Service) Build(ctx context.Context, target string, onLog func(stream, l
 	}
 	switch target {
 	case domain.BuildCPUWin:
-		return s.buildWindowsGo(ctx, "CPU", "fibcalc.exe", "./cmd/fibcalc", onLog)
+		return s.buildWindowsGo(ctx, "CPU", "fibcalc.exe", "./cmd/fibcalc", []string{"-pgo=auto"}, onLog)
 	case domain.BuildGPUWin:
-		return s.buildWindowsGo(ctx, "GPU", "fibtitan.exe", "./cmd/fibtitan", onLog)
+		return s.buildWindowsGo(ctx, "GPU", "fibtitan.exe", "./cmd/fibtitan", nil, onLog)
 	case domain.BuildColabWin:
-		return s.buildWindowsGo(ctx, "Colab", "fibcolab.exe", "./cmd/fibcolab", onLog)
+		return s.buildWindowsGo(ctx, "Colab", "fibcolab.exe", "./cmd/fibcolab", nil, onLog)
 	case domain.BuildCPUWSL:
-		return s.buildWSLGo(ctx, "CPU", "fibcalc", "./cmd/fibcalc", nil, false, onLog)
-	case domain.BuildCPUGMP:
-		return s.buildWSLGo(ctx, "CPU", "fibcalc-gmp", "./cmd/fibcalc", []string{"-tags", "gmp"}, true, onLog)
+		return s.buildWSLGo(ctx, "CPU", "fibcalc", "./cmd/fibcalc", []string{"-pgo=auto"}, onLog)
 	case domain.BuildGPUWSL:
-		return s.buildWSLGo(ctx, "GPU", "fibtitan", "./cmd/fibtitan", nil, false, onLog)
+		return s.buildWSLGo(ctx, "GPU", "fibtitan", "./cmd/fibtitan", nil, onLog)
 	case domain.BuildColabWSL:
-		return s.buildWSLGo(ctx, "Colab", "fibcolab", "./cmd/fibcolab", nil, false, onLog)
+		return s.buildWSLGo(ctx, "Colab", "fibcolab", "./cmd/fibcolab", nil, onLog)
 	case domain.BuildGPUCPU:
 		return s.buildWSLMake(ctx, filepath.Join("GPU", "engines", "cpu"), onLog)
 	case domain.BuildGPUCUDA:
@@ -362,7 +359,7 @@ func (s *Service) Build(ctx context.Context, target string, onLog func(stream, l
 	}
 }
 
-func (s *Service) buildWindowsGo(ctx context.Context, moduleDir, binName, pkg string, onLog func(stream, line string)) error {
+func (s *Service) buildWindowsGo(ctx context.Context, moduleDir, binName, pkg string, extraFlags []string, onLog func(stream, line string)) error {
 	goBin, err := s.lookPathFn("go")
 	if err != nil {
 		return fmt.Errorf("discovery: go binary not found: %w", err)
@@ -373,12 +370,15 @@ func (s *Service) buildWindowsGo(ctx context.Context, moduleDir, binName, pkg st
 		return fmt.Errorf("discovery: mkdir %s: %w", outDir, mkErr)
 	}
 	outPath := filepath.Join(outDir, binName)
-	args := []string{"build", "-C", modPath, "-trimpath", "-o", outPath, pkg}
+	args := make([]string, 0, 8+len(extraFlags))
+	args = append(args, "build", "-C", modPath)
+	args = append(args, extraFlags...)
+	args = append(args, "-trimpath", "-o", outPath, pkg)
 	env := []string{"GOTOOLCHAIN=local", "GOOS=windows", "GOARCH=amd64"}
 	return s.runCmdFn(ctx, goBin, args, env, onLog)
 }
 
-func (s *Service) buildWSLGo(ctx context.Context, moduleDir, binName, pkg string, extraFlags []string, enableCGO bool, onLog func(stream, line string)) error {
+func (s *Service) buildWSLGo(ctx context.Context, moduleDir, binName, pkg string, extraFlags []string, onLog func(stream, line string)) error {
 	wslGo := s.resolveWSLGo(ctx)
 	if wslGo == "" {
 		return errors.New("discovery: WSL2/Linux Go >= 1.26.1 toolchain not found")
@@ -391,13 +391,10 @@ func (s *Service) buildWSLGo(ctx context.Context, moduleDir, binName, pkg string
 	if s.goos == "linux" {
 		outPath := filepath.Join(modPath, "build", binName)
 		args := make([]string, 0, 8+len(extraFlags))
-		args = append(args, "build", "-C", modPath, "-trimpath")
+		args = append(args, "build", "-C", modPath)
 		args = append(args, extraFlags...)
-		args = append(args, "-o", outPath, pkg)
+		args = append(args, "-trimpath", "-o", outPath, pkg)
 		env := []string{"GOTOOLCHAIN=local", "GOOS=linux", "GOARCH=amd64"}
-		if enableCGO {
-			env = append(env, "CGO_ENABLED=1")
-		}
 		return s.runCmdFn(ctx, wslGo, args, env, onLog)
 	}
 
@@ -412,13 +409,9 @@ func (s *Service) buildWSLGo(ctx context.Context, moduleDir, binName, pkg string
 	wslOutPath := wslModPath + "/build/" + binName
 
 	args := make([]string, 0, 14+len(extraFlags))
-	args = append(args, "-e", "/usr/bin/env", "GOTOOLCHAIN=local", "GOOS=linux", "GOARCH=amd64")
-	if enableCGO {
-		args = append(args, "CGO_ENABLED=1")
-	}
-	args = append(args, wslGo, "build", "-C", wslModPath, "-trimpath")
+	args = append(args, "-e", "/usr/bin/env", "GOTOOLCHAIN=local", "GOOS=linux", "GOARCH=amd64", wslGo, "build", "-C", wslModPath)
 	args = append(args, extraFlags...)
-	args = append(args, "-o", wslOutPath, pkg)
+	args = append(args, "-trimpath", "-o", wslOutPath, pkg)
 	return s.runCmdFn(ctx, wslBin, args, nil, onLog)
 }
 

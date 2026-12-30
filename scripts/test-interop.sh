@@ -94,16 +94,39 @@ sha256_file() {
     fi
 }
 
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "FAIL: python3 not found on PATH (required for compact/indented JSON parsing)" >&2
+    exit 1
+fi
+
 json_top_string() {
     local json="$1"
     local key="$2"
-    printf '%s\n' "${json}" | sed -nE 's/^  "'"${key}"'":[[:space:]]*"([^"]*)".*$/\1/p' | head -n 1
+    printf '%s' "${json}" | python3 -c '
+import json, sys
+key = sys.argv[1]
+data = json.load(sys.stdin)
+val = data.get(key) if isinstance(data, dict) else None
+if isinstance(val, str):
+    sys.stdout.write(val)
+' "${key}"
 }
 
 json_top_scalar() {
     local json="$1"
     local key="$2"
-    printf '%s\n' "${json}" | sed -nE 's/^  "'"${key}"'":[[:space:]]*([^,[:space:]]+).*$/\1/p' | head -n 1
+    printf '%s' "${json}" | python3 -c '
+import json, sys
+key = sys.argv[1]
+data = json.load(sys.stdin)
+val = data.get(key) if isinstance(data, dict) else None
+if isinstance(val, bool):
+    sys.stdout.write("true" if val else "false")
+elif isinstance(val, (int, float)):
+    sys.stdout.write(str(val))
+elif val is None and isinstance(data, dict) and key in data:
+    sys.stdout.write("null")
+' "${key}"
 }
 
 FIBCALC_BIN="${TMP_DIR}/fibcalc"

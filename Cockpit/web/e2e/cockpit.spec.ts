@@ -286,10 +286,12 @@ test.describe.serial('FibCockpit E2E — Real Embedded Binary (0 CU)', () => {
     );
     expect(esCount).toBe(0);
 
-    // Verify Dashboard 3 engine cards, hardware doctor card, and Colab 0 CU card.
+    // Verify Dashboard 3 engine cards, 8 local build buttons (no GMP), hardware doctor card, and Colab 0 CU card.
     await expect(sharedPage.getByRole('heading', { name: /CPU \/ FibCalc/i })).toBeVisible();
     await expect(sharedPage.getByRole('heading', { name: /GPU \/ FibTitan/i })).toBeVisible();
     await expect(sharedPage.getByRole('heading', { name: /Colab \/ FibColab/i })).toBeVisible();
+    await expect(sharedPage.locator('.build-grid button')).toHaveCount(8);
+    await expect(sharedPage.getByRole('button', { name: /GMP/i })).toHaveCount(0);
     await expect(sharedPage.getByRole('heading', { name: /Diagnostic matériel local/i })).toBeVisible();
     await expect(sharedPage.getByRole('heading', { name: /Statut Google Colab/i })).toBeVisible();
     await expect(sharedPage.getByText('42.50 CU').first()).toBeVisible({ timeout: 10_000 });
@@ -475,11 +477,38 @@ test.describe.serial('FibCockpit E2E — Real Embedded Binary (0 CU)', () => {
     // --- #cpu ---
     await sharedPage.locator('#cockpit-sidenav a[href="#cpu"]').click();
     await expect(sharedPage.getByRole('heading', { level: 1, name: /Expert CPU/i })).toBeVisible();
+    const cpuAlgoValues = await sharedPage
+      .locator('#cpu-algo option')
+      .evaluateAll((opts) => opts.map((o) => (o as HTMLOptionElement).value));
+    expect(cpuAlgoValues).toEqual(['fast', 'matrix', 'all']);
+    await expect(sharedPage.locator('#cpu-cal-profile')).toHaveCount(0);
+    await expect(sharedPage.getByText(/NTT Compact actif \(< 48G/i)).toBeVisible();
+
+    // Backend v6 guards: legacy fft/gmp algos, calibration fields, and cpu-gmp build must return 400.
+    const cpuToken = await readMetaToken(sharedPage);
+    for (const badBody of [
+      { n: '100', targets: [{ target_id: 'cpu:fibcalc', cpu_algo: 'fft' }] },
+      { n: '100', targets: [{ target_id: 'cpu:fibcalc', cpu_algo: 'gmp' }] },
+      { n: '100', targets: [{ target_id: 'cpu:fibcalc', calibrate: true }] },
+    ]) {
+      const badResp = await sharedPage.request.post(`${harness.baseUrl}/api/v1/jobs`, {
+        headers: { 'X-Cockpit-Token': cpuToken, 'Content-Type': 'application/json' },
+        data: badBody,
+      });
+      expect(badResp.status()).toBe(400);
+    }
+    const badBuildResp = await sharedPage.request.post(`${harness.baseUrl}/api/v1/build/cpu-gmp`, {
+      headers: { 'X-Cockpit-Token': cpuToken, 'Content-Type': 'application/json' },
+      data: {},
+    });
+    expect(badBuildResp.status()).toBe(400);
+
     await sharedPage.locator('#cpu-n-input').fill('1000');
     await sharedPage.getByRole('button', { name: /Exécuter fibcalc \(0 CU\)/i }).click();
     const cpuResultCard = sharedPage.getByRole('region', { name: 'Dernier résultat CPU' });
     await expect(cpuResultCard).toBeVisible({ timeout: 20_000 });
     await expect(cpuResultCard).toContainText('4.346656e+208', { timeout: 20_000 });
+    await saveNamedScreenshot(sharedPage, '07-cpu-dark.png');
 
     // --- #gpu ---
     await sharedPage.locator('#cockpit-sidenav a[href="#gpu"]').click();

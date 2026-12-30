@@ -33,7 +33,6 @@ type ExecutionCallbacks struct {
 type BinaryOverrides struct {
 	FibCalcWin  string
 	FibCalcWSL  string
-	FibCalcGMP  string
 	FibTitanWin string
 	FibTitanWSL string
 	FibColabWin string
@@ -134,7 +133,7 @@ func (r *Runner) Doctor(ctx context.Context) domain.DoctorDTO {
 				dto.Warnings = append(dto.Warnings, "WSL2 doctor: "+wslSnap.RawError)
 			}
 		} else {
-			dto.Warnings = append(dto.Warnings, "WSL2 unavailable: GPU cpu/cuda and CPU gmp targets require WSL2")
+			dto.Warnings = append(dto.Warnings, "WSL2 unavailable: GPU cpu/cuda targets require WSL2")
 		}
 	} else {
 		wslSnap := r.doctorGPUWSL(ctx)
@@ -264,14 +263,6 @@ func (r *Runner) fibCalcNativeBin() string {
 		return r.overrides.FibCalcWSL
 	}
 	return filepath.Join(r.repoRoot, "CPU", "build", "fibcalc")
-}
-
-func (r *Runner) fibCalcGMPBin() (string, error) {
-	if r.overrides.FibCalcGMP != "" {
-		return r.toLinuxPathIfWindows(r.overrides.FibCalcGMP)
-	}
-	p := filepath.Join(r.repoRoot, "CPU", "build", "fibcalc-gmp")
-	return r.toLinuxPathIfWindows(p)
 }
 
 func (r *Runner) fibTitanNativeBin() string {

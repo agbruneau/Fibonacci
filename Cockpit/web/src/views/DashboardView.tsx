@@ -17,11 +17,10 @@ const ENGINE_CARDS: readonly EngineCardSpec[] = [
   {
     key: 'cpu',
     title: 'CPU / FibCalc',
-    subtitle: 'Natif Windows + WSL2 + GMP opt-in',
+    subtitle: 'Natif Windows + WSL2 (PGO)',
     buildTargets: [
       { id: 'cpu-win', label: 'Build Win (.exe)' },
       { id: 'cpu-wsl', label: 'Build WSL2' },
-      { id: 'cpu-gmp', label: 'Build GMP (WSL2)' },
     ],
   },
   {

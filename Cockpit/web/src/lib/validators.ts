@@ -43,13 +43,60 @@ export function isStreamingProgressTarget(targetId: string): boolean {
   );
 }
 
+export const COMPACT_NTT_MEMORY_THRESHOLD_BYTES = 48n * 1024n * 1024n * 1024n;
+
+export function parseMemoryLimitBytes(raw: string): bigint | null {
+  const trimmed = raw.trim();
+  const match = /^([1-9][0-9]*)([kKmMgGtT]?)$/.exec(trimmed);
+  if (!match || !match[1]) {
+    return null;
+  }
+  const value = BigInt(match[1]);
+  const unit = (match[2] ?? '').toUpperCase();
+  if (unit === 'K') {
+    return value * 1024n;
+  }
+  if (unit === 'M') {
+    return value * 1024n * 1024n;
+  }
+  if (unit === 'G') {
+    return value * 1024n * 1024n * 1024n;
+  }
+  if (unit === 'T') {
+    return value * 1024n * 1024n * 1024n * 1024n;
+  }
+  return value;
+}
+
+export function isCompactNTTMemoryLimit(raw: string): boolean {
+  const bytes = parseMemoryLimitBytes(raw);
+  return bytes !== null && bytes > 0n && bytes < COMPACT_NTT_MEMORY_THRESHOLD_BYTES;
+}
+
 export function validateMemoryLimit(raw: string): string | null {
   const trimmed = raw.trim();
   if (trimmed === '') {
     return null;
   }
-  if (!/^[1-9][0-9]*[KMGT]$/.test(trimmed)) {
-    return 'Format requis par fibcalc : <entier>[K|M|G|T] (ex. 8G, 512M — sans GiB, MB ni décimales).';
+  if (parseMemoryLimitBytes(trimmed) === null) {
+    return 'Format requis par fibcalc : <entier>[K|M|G|T] ou octets nus (ex. 8G, 512M — sans GiB, MB ni décimales).';
+  }
+  return null;
+}
+
+export function validateCPUThreshold(raw: string, min: -1 | 0, flagName: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed === '') {
+    return null;
+  }
+  if (!/^-?[0-9]+$/.test(trimmed)) {
+    return `${flagName} doit être un entier (≥ ${min}).`;
+  }
+  const val = Number(trimmed);
+  if (!Number.isSafeInteger(val) || val < min) {
+    return min === 0
+      ? `${flagName} doit être ≥ 0 (0 = auto, négatif rejeté par fibcalc).`
+      : `${flagName} doit être ≥ -1 (0 = auto, -1 = désactivé).`;
   }
   return null;
 }

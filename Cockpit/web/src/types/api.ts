@@ -9,7 +9,6 @@ export type Uint64String = string;
 export type BuildTarget =
   | 'cpu-win'
   | 'cpu-wsl'
-  | 'cpu-gmp'
   | 'gpu-win'
   | 'gpu-wsl'
   | 'gpu-cpu'
@@ -27,7 +26,7 @@ export type TargetID =
   | 'colab:cpu'
   | 'colab:cross-verify';
 
-export type CPUAlgo = 'fast' | 'matrix' | 'fft' | 'all' | 'gmp';
+export type CPUAlgo = 'fast' | 'matrix' | 'all';
 export type SequenceMode = 'fib' | 'lucas' | 'pair';
 export type CPUGCControl = 'auto' | 'aggressive' | 'disabled';
 export type GPUEngine = 'auto' | 'inproc' | 'cpu' | 'cuda';
@@ -232,9 +231,6 @@ export interface JobTargetRequest {
   threshold?: number;
   fft_threshold?: number;
   strassen_threshold?: number;
-  calibrate?: boolean;
-  auto_calibrate?: boolean;
-  calibration_profile?: string;
   gpu_engine?: GPUEngine;
   compact?: GPUCompactMode;
   leaf_limbs?: string;

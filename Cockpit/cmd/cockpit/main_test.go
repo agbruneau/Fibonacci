@@ -344,6 +344,22 @@ func TestRealLocalEnginesIntegration(t *testing.T) {
 		}
 	}
 
+	// 3b. Real CPU v6.0.0 -algo all + -sequence pair cross-checked against gpu:inproc on N=94.
+	pairCreated := apiJSONRequest[domain.JobDTO](t, ts.URL, srv.Token(), http.MethodPost, "/api/v1/jobs",
+		`{"n":"94","sequence":"pair","merkle_chunk":"16M","targets":[{"target_id":"cpu:fibcalc","cpu_algo":"all","memory_limit":"4G"},{"target_id":"gpu:inproc"}]}`,
+		http.StatusAccepted)
+	pairDone := pollJobDone(t, ts.URL, srv.Token(), pairCreated.JobID)
+	if pairDone.Status != domain.JobStatusCompleted || len(pairDone.Targets) != 2 {
+		t.Fatalf("pair(94) job failed: %+v", pairDone)
+	}
+	pCPU, pGPU := pairDone.Targets[0], pairDone.Targets[1]
+	if pCPU.FIBCSHA256 == "" || pCPU.FIBCSHA256 != pGPU.FIBCSHA256 || pCPU.LUCCSHA256 == "" || pCPU.LUCCSHA256 != pGPU.LUCCSHA256 {
+		t.Fatalf("pair(94) hash mismatch: cpu=(%q,%q) gpu=(%q,%q)", pCPU.FIBCSHA256, pCPU.LUCCSHA256, pGPU.FIBCSHA256, pGPU.LUCCSHA256)
+	}
+	if pCPU.LucasIdentityOK == nil || !*pCPU.LucasIdentityOK {
+		t.Fatalf("pair(94) CPU lucas_identity_ok expected true: %+v", pCPU)
+	}
+
 	// 4. Real cross-engine compare-certs (fibcalc cert vs fibtitan cert -> MATCH).
 	cmp := apiJSONRequest[domain.CompareCertsResponseDTO](t, ts.URL, srv.Token(), http.MethodPost, "/api/v1/compare-certs",
 		`{"left_scope":"certs","left_id":"`+cpuCertID94+`","right_scope":"certs","right_id":"`+gpuCertID94+`"}`,
@@ -364,17 +380,21 @@ func TestRealLocalEnginesIntegration(t *testing.T) {
 		t.Fatalf("ticket download unexpected: code=%d len=%d", dlResp.StatusCode, len(dlBytes))
 	}
 
-	// 6. Real history contains all 4 completed compute jobs.
+	// 6. Real history contains all 5 completed compute jobs.
 	hist := apiJSONRequest[domain.HistoryDTO](t, ts.URL, srv.Token(), http.MethodGet, "/api/v1/history", "", http.StatusOK)
-	if hist.Total != 4 {
-		t.Fatalf("expected 4 compute jobs in history, got %d", hist.Total)
+	if hist.Total != 5 {
+		t.Fatalf("expected 5 compute jobs in history, got %d", hist.Total)
 	}
 
-	// 7. 0-CU Colab safety guard: paid target without confirm_spend_cu or burn_rate rejected with 400.
+	// 7. 0-CU Colab safety & retired CPU flag guards (400).
 	apiJSONRequest[domain.APIErrorDTO](t, ts.URL, srv.Token(), http.MethodPost, "/api/v1/jobs",
 		`{"n":"100","targets":[{"target_id":"colab:gpu","gpu_tier":"L4"}]}`, http.StatusBadRequest)
 	apiJSONRequest[domain.APIErrorDTO](t, ts.URL, srv.Token(), http.MethodPost, "/api/v1/jobs",
 		`{"n":"100","targets":[{"target_id":"colab:gpu","gpu_tier":"T4","confirm_spend_cu":true}]}`, http.StatusBadRequest)
+	apiJSONRequest[domain.APIErrorDTO](t, ts.URL, srv.Token(), http.MethodPost, "/api/v1/jobs",
+		`{"n":"100","targets":[{"target_id":"cpu:fibcalc","cpu_algo":"fft"}]}`, http.StatusBadRequest)
+	apiJSONRequest[domain.APIErrorDTO](t, ts.URL, srv.Token(), http.MethodPost, "/api/v1/jobs",
+		`{"n":"100","targets":[{"target_id":"cpu:fibcalc","calibrate":true}]}`, http.StatusBadRequest)
 }
 
 func ensureRealLocalBinaries(t *testing.T, repoRoot string) (fibCalcBin, fibTitanBin string) {

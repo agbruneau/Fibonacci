@@ -89,20 +89,21 @@ type coverageHygieneConfig struct {
 }
 
 type moduleProfile struct {
-	name            string
-	dir             string
-	expectedModule  string
-	neighborCheck   string // "NoNeighborInternalImports" or "NoNeighborModuleImports"
-	commentCheck    string // "NoUnjustifiedNolint" or "NoNolintOrTodoComments"
-	walk            walkConfig
-	zeroThirdParty  bool
-	unsafe          unsafeConfig
-	comments        commentConfig
-	neighborBanned  []string
-	shell           *shellConfig
-	coverageHygiene *coverageHygieneConfig
-	base10Mode      string // "", "cpu", or "gpu"
-	checks          []string
+	name                  string
+	dir                   string
+	expectedModule        string
+	neighborCheck         string // "NoNeighborInternalImports" or "NoNeighborModuleImports"
+	commentCheck          string // "NoUnjustifiedNolint" or "NoNolintOrTodoComments"
+	walk                  walkConfig
+	zeroThirdParty        bool
+	unsafe                unsafeConfig
+	comments              commentConfig
+	neighborBanned        []string
+	shell                 *shellConfig
+	coverageHygiene       *coverageHygieneConfig
+	markdownLinkAllowlist map[string][]string
+	base10Mode            string // "", "cpu", or "gpu"
+	checks                []string
 }
 
 var allModuleNames = []string{"cpu", "gpu", "colab", "cockpit"}
@@ -121,12 +122,13 @@ var moduleProfiles = map[string]moduleProfile{
 			ignoredSuffixes: []string{".exe", ".test", ".tmp", ".prof", ".out"},
 			binarySuffixes:  []string{".pgo", ".fibc", ".lucc", ".fibs", ".fibm", ".zst", ".pdf", ".png", ".ico", ".tar.gz", ".zip"},
 		},
-		unsafe: unsafeConfig{
-			skipTestFiles: true,
-		},
+		unsafe: unsafeConfig{},
 		comments: commentConfig{
-			allowJustified: true,
+			allowJustified: false,
 			skipSelfPath:   "internal/invariants_test.go",
+		},
+		markdownLinkAllowlist: map[string][]string{
+			"docs/adr/0015-perf-audit-2026-12-decisions.md": {"../../internal/audit_ids_test.go"},
 		},
 		neighborBanned: []string{
 			"github.com/agbruneau/Fib/GPU",
@@ -918,7 +920,7 @@ func runSingleCheck(repoRoot, modRoot string, prof moduleProfile, checkName stri
 			if rErr != nil {
 				return fmt.Errorf("read %s: %w", rel, rErr)
 			}
-			if vErr := checkMarkdownLinks(realFS{}, modRoot, rel, data); vErr != nil {
+			if vErr := checkMarkdownLinks(realFS{}, modRoot, rel, data, prof.markdownLinkAllowlist); vErr != nil {
 				errs = append(errs, vErr)
 			}
 		}
@@ -1053,7 +1055,7 @@ func runMonorepoExtraChecks(repoRoot string) error {
 					errs = append(errs, fmt.Errorf("read .agents/skills/%s: %w", rel, rErr))
 					continue
 				}
-				if vErr := checkMarkdownLinks(realFS{}, rootSkillsDir, rel, data); vErr != nil {
+				if vErr := checkMarkdownLinks(realFS{}, rootSkillsDir, rel, data, nil); vErr != nil {
 					errs = append(errs, vErr)
 				}
 			}
@@ -2056,7 +2058,7 @@ func checkOptInSSHSmokeGuard(data []byte) error {
 
 var mdLineAnchorRe = regexp.MustCompile(`^L(\d+)(?:-L(\d+))?$`)
 
-func checkMarkdownLinks(fsys fsView, root, rel string, data []byte) error {
+func checkMarkdownLinks(fsys fsView, root, rel string, data []byte, allowlist map[string][]string) error {
 	baseDir := filepath.Dir(filepath.Join(root, filepath.FromSlash(rel)))
 	var errs []error
 	for _, target := range extractMarkdownLinkTargets(string(data)) {
@@ -2066,6 +2068,9 @@ func checkMarkdownLinks(fsys fsView, root, rel string, data []byte) error {
 			strings.HasPrefix(target, "https://") ||
 			strings.HasPrefix(target, "mailto:") ||
 			strings.HasPrefix(target, "file://") {
+			continue
+		}
+		if allowlist != nil && slices.Contains(allowlist[rel], target) {
 			continue
 		}
 		filePart, fragPart, _ := strings.Cut(target, "#")
@@ -2532,17 +2537,17 @@ func runModuleSelfTest(prof moduleProfile) error {
 	mfs := memFS{
 		normMemKey("/mem/target.md"): {data: []byte("line1\nline2\n")},
 	}
-	if err := checkMarkdownLinks(mfs, "/mem", "doc.md", []byte("[ok](target.md#L1-L2)\n")); err != nil {
+	if err := checkMarkdownLinks(mfs, "/mem", "doc.md", []byte("[ok](target.md#L1-L2)\n"), nil); err != nil {
 		fail(fmt.Sprintf("expected valid markdown link to pass, got %v", err))
 	}
-	if checkMarkdownLinks(mfs, "/mem", "doc.md", []byte("[broken](missing.md)\n")) == nil {
+	if checkMarkdownLinks(mfs, "/mem", "doc.md", []byte("[broken](missing.md)\n"), nil) == nil {
 		fail("expected broken relative markdown link rejection")
 	}
-	multiErr := checkMarkdownLinks(mfs, "/mem", "doc.md", []byte("First [a](broken1.md) and [b](broken2.md).\n"))
+	multiErr := checkMarkdownLinks(mfs, "/mem", "doc.md", []byte("First [a](broken1.md) and [b](broken2.md).\n"), nil)
 	if multiErr == nil || !strings.Contains(multiErr.Error(), "broken1.md") || !strings.Contains(multiErr.Error(), "broken2.md") {
 		fail(fmt.Sprintf("expected aggregated errors mentioning both broken1.md and broken2.md, got: %v", multiErr))
 	}
-	if checkMarkdownLinks(mfs, "/mem", "doc.md", []byte("[oob](target.md#L1-L99999)\n")) == nil {
+	if checkMarkdownLinks(mfs, "/mem", "doc.md", []byte("[oob](target.md#L1-L99999)\n"), nil) == nil {
 		fail("expected out-of-range markdown line anchor rejection")
 	}
 
@@ -2599,26 +2604,26 @@ func runModuleSelfTest(prof moduleProfile) error {
 			fail("expected colab reference rejection")
 		}
 		sampleMakefile := []byte("LDFLAGS=-ldflags=\"-s -w \\\n" +
-			"\t-X github.com/agbruneau/Fib/CPU/internal/app.Version=$(VERSION) \\\n" +
-			"\t-X github.com/agbruneau/Fib/CPU/internal/app.Commit=$(COMMIT) \\\n" +
-			"\t-X github.com/agbruneau/Fib/CPU/internal/app.BuildDate=$(BUILD_DATE)\"\n")
+			"\t-X main.Version=$(VERSION) \\\n" +
+			"\t-X main.Commit=$(COMMIT) \\\n" +
+			"\t-X main.BuildDate=$(BUILD_DATE)\"\n")
 		validDockerfile := []byte("FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS builder\n" +
-			"RUN go build -ldflags=\"-s -w -X github.com/agbruneau/Fib/CPU/internal/app.Version=${VERSION} " +
-			"-X github.com/agbruneau/Fib/CPU/internal/app.Commit=${COMMIT} " +
-			"-X github.com/agbruneau/Fib/CPU/internal/app.BuildDate=${BUILD_DATE}\" ./cmd/fibcalc\n")
+			"RUN go build -pgo=auto -trimpath -ldflags=\"-s -w -X main.Version=${VERSION} " +
+			"-X main.Commit=${COMMIT} " +
+			"-X main.BuildDate=${BUILD_DATE}\" ./cmd/fibcalc\n")
 		if err := checkDockerfileMakefileLdflagsParity(sampleMakefile, validDockerfile); err != nil {
 			fail(fmt.Sprintf("expected valid Dockerfile/Makefile pair to pass STR-02 guard: %v", err))
 		}
 		missingSymDockerfile := []byte("FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS builder\n" +
-			"RUN go build -ldflags=\"-s -w -X github.com/agbruneau/Fib/CPU/internal/app.Version=${VERSION} " +
-			"-X github.com/agbruneau/Fib/CPU/internal/app.Commit=${COMMIT}\" ./cmd/fibcalc\n")
+			"RUN go build -ldflags=\"-s -w -X main.Version=${VERSION} " +
+			"-X main.Commit=${COMMIT}\" ./cmd/fibcalc\n")
 		if checkDockerfileMakefileLdflagsParity(sampleMakefile, missingSymDockerfile) == nil {
 			fail("expected missing -X symbol in Dockerfile to be rejected (STR-02)")
 		}
 		divergentSymDockerfile := []byte("FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS builder\n" +
-			"RUN go build -ldflags=\"-s -w -X github.com/agbruneau/Fib/CPU/internal/app.Version=${VERSION} " +
-			"-X github.com/agbruneau/Fib/CPU/internal/app.Commit=${COMMIT} " +
-			"-X github.com/agbruneau/Fib/CPU/internal/app.BuiltAt=${BUILD_DATE}\" ./cmd/fibcalc\n")
+			"RUN go build -ldflags=\"-s -w -X main.Version=${VERSION} " +
+			"-X main.Commit=${COMMIT} " +
+			"-X main.BuiltAt=${BUILD_DATE}\" ./cmd/fibcalc\n")
 		if checkDockerfileMakefileLdflagsParity(sampleMakefile, divergentSymDockerfile) == nil {
 			fail("expected divergent -X symbol in Dockerfile to be rejected (STR-02)")
 		}

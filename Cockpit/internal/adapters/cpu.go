@@ -36,9 +36,9 @@ func BuildFibCalcArgs(req domain.CreateJobRequestDTO, spec domain.TargetSpecDTO,
 	isListOrRange := strings.TrimSpace(req.List) != "" || strings.TrimSpace(req.Range) != ""
 	switch {
 	case strings.TrimSpace(req.List) != "":
-		args = append(args, "-list", strings.TrimSpace(req.List))
+		args = append(args, "-list", canonicalFibCalcListArg(req.List))
 	case strings.TrimSpace(req.Range) != "":
-		args = append(args, "-range", strings.TrimSpace(req.Range))
+		args = append(args, "-range", canonicalFibCalcRangeArg(req.Range))
 	default:
 		// Strict pure base-10 decimal integer (no K/M/B/G/T suffixes or underscores).
 		args = append(args, "-n", strconv.FormatUint(n, 10))
@@ -58,6 +58,24 @@ func BuildFibCalcArgs(req domain.CreateJobRequestDTO, spec domain.TargetSpecDTO,
 		args = append(args, "-cert-out", certOutPath, "-merkle-chunk", merkleChunk)
 	}
 	return args
+}
+
+func canonicalFibCalcListArg(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	nums, err := domain.ParseList(trimmed)
+	if err != nil {
+		return trimmed
+	}
+	return formatUint64CSV(nums)
+}
+
+func canonicalFibCalcRangeArg(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	start, end, err := domain.ParseRange(trimmed)
+	if err != nil {
+		return trimmed
+	}
+	return strconv.FormatUint(start, 10) + ".." + strconv.FormatUint(end, 10)
 }
 
 func appendFibCalcTuningArgs(args []string, req domain.CreateJobRequestDTO, spec domain.TargetSpecDTO) []string {
@@ -82,23 +100,22 @@ func appendFibCalcTuningArgs(args []string, req domain.CreateJobRequestDTO, spec
 	if spec.StrassenThreshold != 0 {
 		args = append(args, "-strassen-threshold", strconv.Itoa(spec.StrassenThreshold))
 	}
-	if spec.Calibrate {
-		args = append(args, "-calibrate")
-	}
-	if spec.AutoCalibrate {
-		args = append(args, "-auto-calibrate")
-	}
-	if spec.CalibrationProfile != "" {
-		args = append(args, "-calibration-profile", spec.CalibrationProfile)
-	}
 	return args
 }
 
-func (r *Runner) planCPU(n uint64, algo string) domain.CPUPlanDTO {
-	if algo == "" {
-		algo = "fast"
-	}
+func (r *Runner) planCPU(n uint64, rawAlgo string) domain.CPUPlanDTO {
 	estRAM := domain.EstimateCPURAMBytes(n)
+	algo, err := domain.ValidateCPUAlgo(rawAlgo)
+	if err != nil {
+		return domain.CPUPlanDTO{
+			OK:                false,
+			Algo:              rawAlgo,
+			EstimatedRAMBytes: estRAM,
+			Feasible:          false,
+			Reason:            err.Error(),
+			Warnings:          []string{},
+		}
+	}
 	plan := domain.CPUPlanDTO{
 		OK:                true,
 		Algo:              algo,
@@ -106,12 +123,8 @@ func (r *Runner) planCPU(n uint64, algo string) domain.CPUPlanDTO {
 		Feasible:          true,
 		Warnings:          []string{},
 	}
-	if algo == "gmp" && r.goos == "windows" && !r.hasWSL() {
-		plan.Feasible = false
-		plan.Reason = "CPU gmp algorithm requires WSL2 build target cpu-gmp"
-	}
 	if n > 1_000_000_000 {
-		plan.Warnings = append(plan.Warnings, "Large N on CPU may require substantial RAM; consider -memory-limit or GPU/Colab")
+		plan.Warnings = append(plan.Warnings, "Large N on CPU may require substantial RAM; pass -memory-limit < 48G to activate NTT Compact mode (<= 32 GiB at 100B) or use GPU/Colab")
 	}
 	return plan
 }
@@ -119,7 +132,6 @@ func (r *Runner) planCPU(n uint64, algo string) domain.CPUPlanDTO {
 type cpuExecutionSpec struct {
 	bin     string
 	args    []string
-	mode    ProcessMode
 	certID  string
 	fibcID  string
 	errCode string
@@ -130,7 +142,7 @@ func (r *Runner) resolveCPUExecutionSpec(
 	jobID string,
 	req domain.CreateJobRequestDTO,
 	spec domain.TargetSpecDTO,
-	algo, seq string,
+	seq string,
 	isListOrRange bool,
 ) cpuExecutionSpec {
 	var n uint64
@@ -142,56 +154,17 @@ func (r *Runner) resolveCPUExecutionSpec(
 		n = parsed
 	}
 
-	useWSL := algo == "gmp" && r.goos == "windows"
-	bin, err := r.resolveCPUBinary(algo, useWSL)
-	if err != nil {
-		return cpuExecutionSpec{errCode: domain.ErrCodeBinaryMissing, errMsg: err.Error()}
-	}
-
-	certID, certArg, fibcID, fibcArg, pathErr := r.prepareCPUArtifactPaths(jobID, seq, isListOrRange, req.ExportFIBC, useWSL)
+	certID, certArg, fibcID, fibcArg, pathErr := r.prepareCPUArtifactPaths(jobID, seq, isListOrRange, req.ExportFIBC)
 	if pathErr != nil {
 		return cpuExecutionSpec{errCode: domain.ErrCodeUsage, errMsg: pathErr.Error()}
 	}
 
-	if err := r.resolveCPUCalibrationProfile(&spec, useWSL); err != nil {
-		return cpuExecutionSpec{errCode: domain.ErrCodeUsage, errMsg: err.Error()}
-	}
-
-	mode := ProcessModeLocal
-	if useWSL {
-		mode = ProcessModeWSLSupervised
-	}
 	return cpuExecutionSpec{
-		bin:    bin,
+		bin:    r.fibCalcNativeBin(),
 		args:   BuildFibCalcArgs(req, spec, n, certArg, fibcArg),
-		mode:   mode,
 		certID: certID,
 		fibcID: fibcID,
 	}
-}
-
-func (r *Runner) resolveCPUCalibrationProfile(spec *domain.TargetSpecDTO, useWSL bool) error {
-	if spec.CalibrationProfile == "" {
-		return nil
-	}
-	if err := domain.ValidateStateFileID("calibration_profile", spec.CalibrationProfile); err != nil {
-		return err
-	}
-	if r.artifacts == nil {
-		return nil
-	}
-	p, err := r.artifacts.ProfilePath(spec.CalibrationProfile)
-	if err != nil {
-		return err
-	}
-	if useWSL {
-		p, err = r.toLinuxPathIfWindows(p)
-		if err != nil {
-			return err
-		}
-	}
-	spec.CalibrationProfile = p
-	return nil
 }
 
 func (r *Runner) executeCPU(
@@ -202,10 +175,22 @@ func (r *Runner) executeCPU(
 	cb ExecutionCallbacks,
 ) domain.TargetResultDTO {
 	start := time.Now()
-	algo := spec.CPUAlgo
-	if algo == "" {
-		algo = "fast"
+	algo, algoErr := domain.ValidateCPUAlgo(spec.CPUAlgo)
+	if algoErr != nil {
+		return domain.TargetResultDTO{
+			TargetID:     spec.TargetID,
+			Engine:       "fibcalc",
+			Regime:       "CPU",
+			Sequence:     normalizedSequence(req.Sequence),
+			Status:       domain.JobStatusFailed,
+			ErrorCode:    domain.ErrCodeUsage,
+			ErrorMessage: algoErr.Error(),
+			DiskReleased: true,
+			ElapsedMS:    elapsedMS(start),
+			Logs:         []string{},
+		}
 	}
+	spec.CPUAlgo = algo
 	seq := normalizedSequence(req.Sequence)
 	res := domain.TargetResultDTO{
 		TargetID:     spec.TargetID,
@@ -219,7 +204,7 @@ func (r *Runner) executeCPU(
 	}
 
 	isListOrRange := strings.TrimSpace(req.List) != "" || strings.TrimSpace(req.Range) != ""
-	execSpec := r.resolveCPUExecutionSpec(jobID, req, spec, algo, seq, isListOrRange)
+	execSpec := r.resolveCPUExecutionSpec(jobID, req, spec, seq, isListOrRange)
 	if execSpec.errCode != "" {
 		res.ErrorCode = execSpec.errCode
 		res.ErrorMessage = execSpec.errMsg
@@ -230,7 +215,7 @@ func (r *Runner) executeCPU(
 	procRes := r.execFn(ctx, ProcessSpec{
 		Bin:           execSpec.bin,
 		Args:          execSpec.args,
-		Mode:          execSpec.mode,
+		Mode:          ProcessModeLocal,
 		CaptureStdout: true,
 		WSLBinary:     r.wslBin(),
 		OnStdoutLine:  makeStreamLogger(cb.OnLog, "stdout"),
@@ -272,28 +257,39 @@ func (r *Runner) finalizeCPUResult(
 			}
 		}
 	}
-	if sci := extractLastNonEmptyLine(string(procRes.Stdout)); sci != "" {
-		res.Sci = sci
-		res.SciPrecision = req.Precision
-		if res.SciPrecision == 0 {
-			res.SciPrecision = domain.DefaultPrecision
-		}
-	}
+	applyFallbackSciStdout(&res, req.Precision, string(procRes.Stdout))
 	res.ProofStatus = domain.ProofNone
 	return res
 }
 
-func (r *Runner) resolveCPUBinary(algo string, useWSL bool) (string, error) {
-	if algo == "gmp" {
-		if useWSL && !r.hasWSL() {
-			return "", fmt.Errorf("WSL2 unavailable for fibcalc-gmp")
-		}
-		return r.fibCalcGMPBin()
+func applyFallbackSciStdout(res *domain.TargetResultDTO, reqPrecision int, stdout string) {
+	prev, last := extractLastTwoNonEmptyLines(stdout)
+	if last == "" {
+		return
 	}
-	return r.fibCalcNativeBin(), nil
+	prec := reqPrecision
+	if prec == 0 {
+		prec = domain.DefaultPrecision
+	}
+	switch res.Sequence {
+	case domain.SequenceLucas:
+		res.LucasSci = last
+		res.SciPrecision = prec
+	case domain.SequencePair:
+		if prev != "" {
+			res.Sci = prev
+			res.LucasSci = last
+		} else {
+			res.Sci = last
+		}
+		res.SciPrecision = prec
+	default:
+		res.Sci = last
+		res.SciPrecision = prec
+	}
 }
 
-func (r *Runner) prepareCPUArtifactPaths(jobID, seq string, isListOrRange, exportFIBC, useWSL bool) (certID, certArg, fibcID, fibcArg string, err error) {
+func (r *Runner) prepareCPUArtifactPaths(jobID, seq string, isListOrRange, exportFIBC bool) (certID, certArg, fibcID, fibcArg string, err error) {
 	if r.artifacts == nil {
 		return "", "", "", "", nil
 	}
@@ -302,12 +298,6 @@ func (r *Runner) prepareCPUArtifactPaths(jobID, seq string, isListOrRange, expor
 		p, pErr := r.artifacts.CertPath(certID)
 		if pErr != nil {
 			return "", "", "", "", pErr
-		}
-		if useWSL {
-			p, pErr = r.toLinuxPathIfWindows(p)
-			if pErr != nil {
-				return "", "", "", "", pErr
-			}
 		}
 		certArg = p
 	}
@@ -320,12 +310,6 @@ func (r *Runner) prepareCPUArtifactPaths(jobID, seq string, isListOrRange, expor
 		p, pErr := r.artifacts.ExportPath(fibcID)
 		if pErr != nil {
 			return "", "", "", "", pErr
-		}
-		if useWSL {
-			p, pErr = r.toLinuxPathIfWindows(p)
-			if pErr != nil {
-				return "", "", "", "", pErr
-			}
 		}
 		fibcArg = p
 	}
@@ -386,15 +370,15 @@ func makeStreamLogger(onLog func(stream, line string), stream string) func(line 
 	}
 }
 
-func extractLastNonEmptyLine(s string) string {
-	last := ""
+func extractLastTwoNonEmptyLines(s string) (prev, last string) {
 	for line := range strings.SplitSeq(s, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed != "" {
+			prev = last
 			last = trimmed
 		}
 	}
-	return last
+	return prev, last
 }
 
 func firstNonEmpty(vals ...string) string {

@@ -315,7 +315,7 @@ func Next15SmoothLen(minLen uint64) (uint64, error) {
 	return best, nil
 }
 
-// EstimateCPUMemoryBytes mirrors CPU/internal/fibonacci/memory.EstimateMemoryUsage
+// EstimateCPUMemoryBytes mirrors CPU/internal/fib.EstimateMemory
 // (2-regime sequential NTT model anchored at 1536 MiB; above the knee it
 // bounds Compact mode <= 40 GiB at F(100B)) so Colab pre-flight checks detect
 // T4 RAM shortfalls (e.g. F(10B) ~15.8 GiB vs 12.7 GiB).

@@ -13,8 +13,11 @@ func TestBuildAndTargetHelpers(t *testing.T) {
 	t.Parallel()
 
 	targets := domain.ValidBuildTargets()
-	if len(targets) != 9 {
-		t.Fatalf("ValidBuildTargets len = %d, want 9", len(targets))
+	if len(targets) != 8 {
+		t.Fatalf("ValidBuildTargets len = %d, want 8", len(targets))
+	}
+	if domain.IsValidBuildTarget("cpu-gmp") {
+		t.Error("IsValidBuildTarget(cpu-gmp) should be false")
 	}
 	for _, bt := range targets {
 		if !domain.IsValidBuildTarget(bt) {
@@ -453,6 +456,8 @@ func TestValidateCreateJobAndColabSessionUp(t *testing.T) {
 		{N: "10", TimeoutSec: -1, Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc}}},
 		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: "bogus"}}},
 		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc, CPUAlgo: "invalid"}}},
+		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc, CPUAlgo: "fft"}}},
+		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc, CPUAlgo: "gmp"}}},
 		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc, MemoryLimit: "8GiB"}}},
 		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc, GCControl: "nope"}}},
 		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc, Threshold: -2}}},
@@ -471,11 +476,25 @@ func TestValidateCreateJobAndColabSessionUp(t *testing.T) {
 		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, GPUTier: "T4", ConfirmSpendCU: true, BurnRate: &negRate}}},
 		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, GPUTier: "L4", ConfirmSpendCU: true, MaxCU: &nanVal}}},
 		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, GPUTier: "L4", ConfirmSpendCU: true, Session: "BAD_SESS"}}},
+		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabCPU, GPUTier: "L4", ConfirmSpendCU: true, CPUAlgo: "fft"}}},
 		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabCPU, GPUTier: "L4", ConfirmSpendCU: true, CPUAlgo: "gmp"}}},
 	}
 	for i, bad := range badJobs {
 		if err := domain.ValidateCreateJobRequest(bad); err == nil {
 			t.Errorf("badJobs[%d] expected validation error, got nil", i)
+		}
+	}
+
+	// ValidateCPUAlgo accepts fast, matrix, all (default fast) and rejects fft/gmp.
+	for _, tc := range [][2]string{{"", "fast"}, {"fast", "fast"}, {" MATRIX ", "matrix"}, {"all", "all"}} {
+		got, err := domain.ValidateCPUAlgo(tc[0])
+		if err != nil || got != tc[1] {
+			t.Errorf("ValidateCPUAlgo(%q) = (%q, %v), want (%q, nil)", tc[0], got, err, tc[1])
+		}
+	}
+	for _, badAlgo := range []string{"fft", "gmp", "invalid"} {
+		if _, err := domain.ValidateCPUAlgo(badAlgo); err == nil {
+			t.Errorf("ValidateCPUAlgo(%q) expected error, got nil", badAlgo)
 		}
 	}
 
@@ -791,8 +810,8 @@ func TestJ6SequenceValidationAndTitanCertV12RoundTrip(t *testing.T) {
 func TestValidateStateFileIDAndConfinedPaths(t *testing.T) {
 	t.Parallel()
 
-	for _, okID := range []string{"ryzen9", "leases.json", "team_1-profile.json"} {
-		if err := domain.ValidateStateFileID("calibration_profile", okID); err != nil {
+	for _, okID := range []string{"leases.json", "team_1-leases.json"} {
+		if err := domain.ValidateStateFileID("lease_file", okID); err != nil {
 			t.Errorf("ValidateStateFileID(%q) unexpected error: %v", okID, err)
 		}
 	}
@@ -802,14 +821,8 @@ func TestValidateStateFileIDAndConfinedPaths(t *testing.T) {
 		}
 	}
 
-	// ValidateCreateJobRequest rejects unsafe CalibrationProfile and LeaseFile.
+	// ValidateCreateJobRequest and ValidateColabSessionUpRequest reject unsafe LeaseFile.
 	for _, bad := range []string{"../evil", "/tmp/leases.json", `C:\a\b`, "-flag"} {
-		if err := domain.ValidateCreateJobRequest(&domain.CreateJobRequestDTO{
-			N:       "10",
-			Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc, CalibrationProfile: bad}},
-		}); err == nil {
-			t.Errorf("expected CalibrationProfile=%q to be rejected", bad)
-		}
 		if err := domain.ValidateCreateJobRequest(&domain.CreateJobRequestDTO{
 			N:       "10",
 			Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, GPUTier: "L4", ConfirmSpendCU: true, LeaseFile: bad}},
@@ -823,15 +836,15 @@ func TestValidateStateFileIDAndConfinedPaths(t *testing.T) {
 		}
 	}
 
-	// Valid IDs accepted across all 3 entrypoints.
+	// Valid LeaseFile accepted across entrypoints.
 	if err := domain.ValidateCreateJobRequest(&domain.CreateJobRequestDTO{
 		N: "10",
 		Targets: []domain.TargetSpecDTO{
-			{TargetID: domain.TargetCPUFibCalc, CalibrationProfile: "ryzen9"},
+			{TargetID: domain.TargetCPUFibCalc, CPUAlgo: "matrix"},
 			{TargetID: domain.TargetColabGPU, GPUTier: "L4", ConfirmSpendCU: true, LeaseFile: "leases.json"},
 		},
 	}); err != nil {
-		t.Errorf("valid CalibrationProfile/LeaseFile rejected: %v", err)
+		t.Errorf("valid LeaseFile rejected: %v", err)
 	}
 	if err := domain.ValidateColabSessionUpRequest(&domain.ColabSessionUpRequestDTO{
 		GPUTier: "L4", TTLSec: 60, ConfirmSpendCU: true, LeaseFile: "leases.json",

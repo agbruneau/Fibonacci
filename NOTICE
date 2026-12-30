@@ -12,7 +12,7 @@ Subproject dependency summary
 
 - `CPU/` (github.com/agbruneau/Fib/CPU): Apache-2.0 with BSD-3-Clause
   third-party attributions detailed below and in `CPU/NOTICE` and
-  `CPU/internal/bigfft/LICENSE`.
+  `CPU/internal/arith/LICENSE`.
 - `GPU/` (github.com/agbruneau/Fib/GPU): Apache-2.0 with zero third-party Go
   dependencies (no `go.sum`) and zero external C/C++ libraries.
 - `Colab/` (github.com/agbruneau/Fib/Colab): Apache-2.0 with zero third-party
@@ -26,31 +26,33 @@ Subproject dependency summary
   affiliates).
 
 -------------------------------------------------------------------------------
-Third-party code in CPU/internal/bigfft/ (BSD-3-Clause)
+Third-party code in CPU/internal/arith/ (BSD-3-Clause)
 -------------------------------------------------------------------------------
 
-The package `CPU/internal/bigfft` contains code derived from bigfft by
+The package `CPU/internal/arith` contains code derived from bigfft by
 Rémy Oudompheng (see `CPU/NOTICE` for the full file-by-file breakdown):
 
   Source:   https://github.com/remyoudompheng/bigfft
   Revision: 24d4a6f8daece64d3c9a7660d4ee0974c4e31021 (2023-01-29),
             Go module version v0.0.0-20230129092748-24d4a6f8daec
   License:  BSD-3-Clause, reproduced verbatim below and in
-            CPU/internal/bigfft/LICENSE
+            CPU/internal/arith/LICENSE
 
-Derived files under `CPU/internal/bigfft/`:
+Derived files under `CPU/internal/arith/`:
 
-  CPU/internal/bigfft/fermat.go         <- fermat.go
-  CPU/internal/bigfft/fft.go            <- fft.go
-  CPU/internal/bigfft/fft_core.go       <- fft.go (fourier, fftmul)
-  CPU/internal/bigfft/fft_poly.go       <- fft.go (poly, polValues and methods)
-  CPU/internal/bigfft/fft_recursion.go  <- fft.go (the recursion inside fourier)
+  CPU/internal/arith/doc.go            <- package provenance and documentation
+  CPU/internal/arith/fermat.go         <- fermat.go
+  CPU/internal/arith/fft.go            <- fft.go
+  CPU/internal/arith/fft_core.go       <- fft.go (fourier, fftmul)
+  CPU/internal/arith/fft_poly.go       <- fft.go (poly, polValues and methods)
+  CPU/internal/arith/fft_recursion.go  <- fft.go (the recursion inside fourier)
 
-`CPU/internal/bigfft/arith_amd64.{go,s}`, `CPU/internal/bigfft/arith_arm64.{go,s}`,
-and `CPU/internal/bigfft/arith_purego.go` implement native baseline x86-64/arm64
-assembly and pure-Go math/bits vector arithmetic kernels following the semantics
-of Go's `math/big` `arith.go` (Copyright The Go Authors, BSD-3-Clause,
-https://go.dev/LICENSE).
+`CPU/internal/arith/arith_amd64.s`, `CPU/internal/arith/kernels_amd64.go`,
+`CPU/internal/arith/arith_arm64.s`, `CPU/internal/arith/kernels_arm64.go`,
+`CPU/internal/arith/kernels_purego.go`, and `CPU/internal/arith/arith_ref.go`
+implement native baseline x86-64/ARM64 assembly and pure-Go math/bits vector
+arithmetic kernels following the semantics of Go's `math/big` `arith.go`
+(Copyright The Go Authors, BSD-3-Clause, https://go.dev/LICENSE).
 
 The upstream BSD-3-Clause license text follows, unmodified:
 

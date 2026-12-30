@@ -162,31 +162,40 @@ func TestArgBuildersEnforcePRDContracts(t *testing.T) {
 	// CPU single N: explicit -algo, -timeout, pure decimal -n, -merkle-chunk 16M, NO -d.
 	cpuReq := domain.CreateJobRequestDTO{N: "100K", Precision: 12, ChallengePrimes: 20}
 	cpuSpec := domain.TargetSpecDTO{
-		TargetID:           domain.TargetCPUFibCalc,
-		MemoryLimit:        "4G",
-		GCControl:          "aggressive",
-		Threshold:          1024,
-		FFTThreshold:       2048,
-		StrassenThreshold:  512,
-		Calibrate:          true,
-		AutoCalibrate:      true,
-		CalibrationProfile: "prof.json",
+		TargetID:          domain.TargetCPUFibCalc,
+		MemoryLimit:       "4G",
+		GCControl:         "aggressive",
+		Threshold:         1024,
+		FFTThreshold:      2048,
+		StrassenThreshold: 512,
 	}
 	cpuArgs := adapters.BuildFibCalcArgs(cpuReq, cpuSpec, 100000, "/tmp/c.cert.json", "")
 	if slices.Contains(cpuArgs, "-d") {
 		t.Errorf("fibcalc args must never include -d: %v", cpuArgs)
 	}
-	for _, pair := range [][2]string{{"-algo", "fast"}, {"-n", "100000"}, {"-format", "sci"}, {"-merkle-chunk", "16M"}, {"-cert-out", "/tmp/c.cert.json"}} {
+	for _, retired := range []string{"-calibrate", "-auto-calibrate", "-calibration-profile"} {
+		if slices.Contains(cpuArgs, retired) {
+			t.Errorf("fibcalc args must never include retired flag %s: %v", retired, cpuArgs)
+		}
+	}
+	for _, pair := range [][2]string{{"-algo", "fast"}, {"-n", "100000"}, {"-format", "sci"}, {"-merkle-chunk", "16M"}, {"-cert-out", "/tmp/c.cert.json"}, {"-strassen-threshold", "512"}} {
 		idx := slices.Index(cpuArgs, pair[0])
 		if idx < 0 || idx+1 >= len(cpuArgs) || cpuArgs[idx+1] != pair[1] {
 			t.Errorf("expected %s %s in %v", pair[0], pair[1], cpuArgs)
 		}
 	}
 
-	// CPU list mode: MUST NOT pass -cert-out.
-	listArgs := adapters.BuildFibCalcArgs(domain.CreateJobRequestDTO{List: "0,1,10"}, domain.TargetSpecDTO{TargetID: domain.TargetCPUFibCalc}, 0, "/tmp/c.cert.json", "")
+	// CPU list & range modes: MUST NOT pass -cert-out and MUST canonicalize suffixes to strict base-10 decimal.
+	listArgs := adapters.BuildFibCalcArgs(domain.CreateJobRequestDTO{List: "0, 1, 1K"}, domain.TargetSpecDTO{TargetID: domain.TargetCPUFibCalc}, 0, "/tmp/c.cert.json", "")
 	if slices.Contains(listArgs, "-cert-out") {
 		t.Errorf("fibcalc -list must not pass -cert-out: %v", listArgs)
+	}
+	if !containsPair(listArgs, "-list", "0,1,1000") {
+		t.Errorf("fibcalc -list must canonicalize to strict decimal: %v", listArgs)
+	}
+	rangeArgs := adapters.BuildFibCalcArgs(domain.CreateJobRequestDTO{Range: "10..1K"}, domain.TargetSpecDTO{TargetID: domain.TargetCPUFibCalc}, 0, "/tmp/c.cert.json", "")
+	if slices.Contains(rangeArgs, "-cert-out") || !containsPair(rangeArgs, "-range", "10..1000") {
+		t.Errorf("fibcalc -range must omit -cert-out and canonicalize to strict decimal: %v", rangeArgs)
 	}
 
 	// GPU default D-08 vs opt-in export (-o NEVER combined with --format sci, NEVER -q).
@@ -544,20 +553,28 @@ func TestRunnerErrorBranchesAndEdgeCases(t *testing.T) {
 		t.Fatalf("expected failing Windows+WSL doctor warnings, got %+v", doc)
 	}
 
-	// Plan edge cases: invalid N, CPU large N + gmp, GPU inproc/cuda, Colab invalid profile & failure.
+	// Plan edge cases: invalid N, CPU large N + NTT Compact warning, invalid cpu_algo, GPU inproc/cuda, Colab invalid profile & failure.
 	if _, err := r.Plan(t.Context(), domain.PlanRequestDTO{N: "bad"}); err == nil {
 		t.Error("expected Plan error on bad N")
 	}
 	pLarge, err := r.Plan(t.Context(), domain.PlanRequestDTO{
 		N:          "2B",
 		Targets:    []string{domain.TargetCPUFibCalc, domain.TargetGPUInproc, domain.TargetGPUCPU, domain.TargetColabCPU},
-		CPUAlgo:    "gmp",
+		CPUAlgo:    "matrix",
 		GPUProfile: "INVALID",
 		ColabMode:  "cpu",
 		Compact:    "sb2",
 	})
-	if err != nil || pLarge.CPU == nil || len(pLarge.CPU.Warnings) == 0 || pLarge.Colab == nil || pLarge.Colab.OK {
+	if err != nil || pLarge.CPU == nil || !pLarge.CPU.OK || len(pLarge.CPU.Warnings) == 0 || !strings.Contains(pLarge.CPU.Warnings[0], "48G") || pLarge.Colab == nil || pLarge.Colab.OK {
 		t.Fatalf("unexpected large plan: %+v err=%v", pLarge, err)
+	}
+	pBadAlgo, err := r.Plan(t.Context(), domain.PlanRequestDTO{
+		N:       "100",
+		Targets: []string{domain.TargetCPUFibCalc},
+		CPUAlgo: "fft",
+	})
+	if err != nil || pBadAlgo.CPU == nil || pBadAlgo.CPU.OK || pBadAlgo.CPU.Feasible {
+		t.Fatalf("expected structured infeasible CPUPlanDTO on retired algo fft, got %+v err=%v", pBadAlgo, err)
 	}
 
 	// Unsupported target ID.
@@ -566,12 +583,17 @@ func TestRunnerErrorBranchesAndEdgeCases(t *testing.T) {
 		t.Errorf("expected ERR_USAGE for unsupported target, got %+v", badTarget)
 	}
 
-	// CPU error branches: invalid N, non-zero exit, canceled exit, exportFIBC, gmp.
+	// CPU error branches: invalid N, retired algo (fft/gmp), non-zero exit, canceled exit, exportFIBC.
 	if res := r.ExecuteTarget(t.Context(), "j_c1", domain.CreateJobRequestDTO{N: "bad"}, domain.TargetSpecDTO{TargetID: domain.TargetCPUFibCalc}, adapters.ExecutionCallbacks{}); res.ErrorCode != domain.ErrCodeUsage {
 		t.Errorf("expected CPU bad N ERR_USAGE, got %+v", res)
 	}
-	if res := r.ExecuteTarget(t.Context(), "j_c2", domain.CreateJobRequestDTO{N: "10", ExportFIBC: true}, domain.TargetSpecDTO{TargetID: domain.TargetCPUFibCalc, CPUAlgo: "gmp"}, adapters.ExecutionCallbacks{}); res.Status != domain.JobStatusFailed {
-		t.Errorf("expected CPU gmp failure, got %+v", res)
+	for _, retiredAlgo := range []string{"fft", "gmp"} {
+		if res := r.ExecuteTarget(t.Context(), "j_c_badalgo", domain.CreateJobRequestDTO{N: "10"}, domain.TargetSpecDTO{TargetID: domain.TargetCPUFibCalc, CPUAlgo: retiredAlgo}, adapters.ExecutionCallbacks{}); res.ErrorCode != domain.ErrCodeUsage {
+			t.Errorf("expected CPU retired algo %q ERR_USAGE, got %+v", retiredAlgo, res)
+		}
+	}
+	if res := r.ExecuteTarget(t.Context(), "j_c2", domain.CreateJobRequestDTO{N: "10", ExportFIBC: true}, domain.TargetSpecDTO{TargetID: domain.TargetCPUFibCalc, CPUAlgo: "matrix"}, adapters.ExecutionCallbacks{}); res.Status != domain.JobStatusFailed {
+		t.Errorf("expected CPU matrix failure, got %+v", res)
 	}
 	cancelCtx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -993,6 +1015,22 @@ func TestJ6SequencePropagationLuccAndTitanCertV12(t *testing.T) {
 		t.Errorf("unexpected CPU lucas result: %+v", cpuRes)
 	}
 
+	// Fallback stdout parsing on CPU list mode for lucas and pair (no cert file emitted in list mode).
+	rListSeq := adapters.New(t.TempDir(), art).WithTestConfig("linux", func(_ context.Context, spec adapters.ProcessSpec) adapters.ProcessResult {
+		if containsPair(spec.Args, "-sequence", "pair") {
+			return adapters.ProcessResult{Stdout: []byte("1.220016e+19\n2.728039e+19\n")}
+		}
+		return adapters.ProcessResult{Stdout: []byte("2.728039e+19\n")}
+	}, adapters.BinaryOverrides{FibCalcWSL: "/bin/fibcalc"})
+	cpuListLucas := rListSeq.ExecuteTarget(t.Context(), "job_j6_l", domain.CreateJobRequestDTO{List: "92,93", Sequence: domain.SequenceLucas}, domain.TargetSpecDTO{TargetID: domain.TargetCPUFibCalc}, adapters.ExecutionCallbacks{})
+	if cpuListLucas.Status != domain.JobStatusCompleted || cpuListLucas.LucasSci != "2.728039e+19" {
+		t.Errorf("unexpected CPU list lucas fallback: %+v", cpuListLucas)
+	}
+	cpuListPair := rListSeq.ExecuteTarget(t.Context(), "job_j6_p", domain.CreateJobRequestDTO{List: "93", Sequence: domain.SequencePair}, domain.TargetSpecDTO{TargetID: domain.TargetCPUFibCalc}, adapters.ExecutionCallbacks{})
+	if cpuListPair.Status != domain.JobStatusCompleted || cpuListPair.Sci != "1.220016e+19" || cpuListPair.LucasSci != "2.728039e+19" {
+		t.Errorf("unexpected CPU list pair fallback: %+v", cpuListPair)
+	}
+
 	gpuRes := rExec.ExecuteTarget(t.Context(), "job_j6", domain.CreateJobRequestDTO{N: "93", Sequence: domain.SequenceLucas, ExportFIBC: true}, domain.TargetSpecDTO{TargetID: domain.TargetGPUInproc}, adapters.ExecutionCallbacks{})
 	if gpuRes.Status != domain.JobStatusCompleted || gpuRes.Sequence != domain.SequenceLucas || !strings.HasSuffix(gpuRes.FIBCArtifactID, ".lucc") || gpuRes.LUCCSHA256 != "dd" || gpuRes.LucasIdentityOK == nil || !*gpuRes.LucasIdentityOK {
 		t.Errorf("unexpected GPU lucas result: %+v", gpuRes)
@@ -1348,32 +1386,15 @@ func TestRunnerResolvesConfinedStateFilePaths(t *testing.T) {
 	t.Parallel()
 
 	art := openArtifactsForTest(t)
-	var seenCPUArgs, seenColabArgs, seenSessionUpArgs []string
+	var seenColabArgs, seenSessionUpArgs []string
 	r := adapters.New(t.TempDir(), art).WithTestConfig("linux", func(_ context.Context, spec adapters.ProcessSpec) adapters.ProcessResult {
-		switch {
-		case slices.Contains(spec.Args, "-calibration-profile"):
-			seenCPUArgs = slices.Clone(spec.Args)
-			return adapters.ProcessResult{Stdout: []byte("55\n")}
-		case slices.Contains(spec.Args, "up"):
+		if slices.Contains(spec.Args, "up") {
 			seenSessionUpArgs = slices.Clone(spec.Args)
 			return adapters.ProcessResult{Stdout: []byte(`{"action":"up","session":"fc-ckp-1","ok":true}`)}
-		default:
-			seenColabArgs = slices.Clone(spec.Args)
-			return adapters.ProcessResult{Stdout: []byte(`{"ok":true,"bitlen":"6","limbs":"1","sci":"5.5e+1"}`)}
 		}
+		seenColabArgs = slices.Clone(spec.Args)
+		return adapters.ProcessResult{Stdout: []byte(`{"ok":true,"bitlen":"6","limbs":"1","sci":"5.5e+1"}`)}
 	}, adapters.BinaryOverrides{})
-
-	cpuRes := r.ExecuteTarget(t.Context(), "j_prof", domain.CreateJobRequestDTO{N: "10"}, domain.TargetSpecDTO{
-		TargetID:           domain.TargetCPUFibCalc,
-		CalibrationProfile: "ryzen9",
-	}, adapters.ExecutionCallbacks{})
-	if cpuRes.Status != domain.JobStatusCompleted {
-		t.Fatalf("CPU with CalibrationProfile failed: %+v", cpuRes)
-	}
-	wantProf := filepath.Join(art.DataDir(), "profiles", "ryzen9")
-	if !containsPair(seenCPUArgs, "-calibration-profile", wantProf) {
-		t.Errorf("expected -calibration-profile %q, got %v", wantProf, seenCPUArgs)
-	}
 
 	colabRes := r.ExecuteTarget(t.Context(), "j_lease", domain.CreateJobRequestDTO{N: "10"}, domain.TargetSpecDTO{
 		TargetID:       domain.TargetColabGPU,
@@ -1400,13 +1421,6 @@ func TestRunnerResolvesConfinedStateFilePaths(t *testing.T) {
 	}
 
 	// Reject traversal directly in ExecuteTarget even if caller bypassed API validator.
-	badCPU := r.ExecuteTarget(t.Context(), "j_bad_prof", domain.CreateJobRequestDTO{N: "10"}, domain.TargetSpecDTO{
-		TargetID:           domain.TargetCPUFibCalc,
-		CalibrationProfile: "../evil",
-	}, adapters.ExecutionCallbacks{})
-	if badCPU.ErrorCode != domain.ErrCodeUsage {
-		t.Errorf("expected ERR_USAGE for traversal CalibrationProfile, got %+v", badCPU)
-	}
 	badColab := r.ExecuteTarget(t.Context(), "j_bad_lease", domain.CreateJobRequestDTO{N: "10"}, domain.TargetSpecDTO{
 		TargetID:       domain.TargetColabGPU,
 		GPUTier:        "L4",
@@ -1481,26 +1495,43 @@ func TestWSLSupervisorGraceSecondsAndOuterMargin(t *testing.T) {
 	// Real end-to-end outerGrace > innerGrace check: target traps SIGTERM and sleeps 5s.
 	// With GracePeriod=1s, innerGrace=1s and outerGrace=4s; Python escalates to SIGKILL
 	// at ~1s (returning 128+9=137) before Go's 4s outer hard-kill fires.
-	cancelCtx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
-	defer cancel()
-	spec := adapters.ProcessSpec{
-		Bin:           "/bin/sh",
-		Args:          []string{"-c", "trap '' TERM; sleep 5"},
-		Mode:          adapters.ProcessModeWSLSupervised,
-		GracePeriod:   1 * time.Second,
-		CaptureStdout: true,
-		WSLBinary:     pyBin,
-	}
-	if runtime.GOOS != "windows" {
-		// On Linux, RunProcess uses wsl.exe if Mode==ProcessModeWSLSupervised; skip outer RunProcess if wsl.exe absent.
-		if _, err := exec.LookPath("wsl.exe"); err != nil {
-			return
+	if runtime.GOOS == "windows" {
+		cancelCtx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+		defer cancel()
+		spec := adapters.ProcessSpec{
+			Bin:           "/bin/sh",
+			Args:          []string{"-c", "trap '' TERM; sleep 5"},
+			Mode:          adapters.ProcessModeWSLSupervised,
+			GracePeriod:   1 * time.Second,
+			CaptureStdout: true,
+			WSLBinary:     pyBin,
 		}
+		res := adapters.RunProcess(cancelCtx, spec)
+		if res.ExitCode != 137 {
+			t.Errorf("expected wsl_supervisor SIGKILL exit 137 after 1s inner grace (< 4s outerGrace), got exit=%d err=%v stderr=%q",
+				res.ExitCode, res.Err, res.Stderr)
+		}
+		return
 	}
-	res := adapters.RunProcess(cancelCtx, spec)
-	if res.ExitCode != 137 {
-		t.Errorf("expected wsl_supervisor SIGKILL exit 137 after 1s inner grace (< 4s outerGrace), got exit=%d err=%v stderr=%q",
-			res.ExitCode, res.Err, res.Stderr)
+
+	// On Linux/WSL2 hosts, ProcessModeWSLSupervised is unused at runtime; verify
+	// wsl_supervisor.py's stdin-EOF SIGTERM->SIGKILL escalation directly via python3.
+	supArgs := append(slices.Clone(pyPrefix), "-c", script, "--grace-seconds", "1.0", "--", "/bin/sh", "-c", "trap '' TERM; sleep 5")
+	supCmd := exec.CommandContext(t.Context(), pyBin, supArgs...)
+	stdinPipe, pErr := supCmd.StdinPipe()
+	if pErr != nil {
+		t.Fatalf("stdin pipe: %v", pErr)
+	}
+	if sErr := supCmd.Start(); sErr != nil {
+		_ = stdinPipe.Close()
+		t.Fatalf("start wsl_supervisor.py: %v", sErr)
+	}
+	time.Sleep(250 * time.Millisecond)
+	_ = stdinPipe.Close()
+	wErr := supCmd.Wait()
+	var supExitErr *exec.ExitError
+	if !errors.As(wErr, &supExitErr) || supExitErr.ExitCode() != 137 {
+		t.Errorf("expected wsl_supervisor.py SIGKILL exit 137 on stdin EOF after 1s grace, got err=%v", wErr)
 	}
 }
 

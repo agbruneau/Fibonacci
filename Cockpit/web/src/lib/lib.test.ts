@@ -17,7 +17,10 @@ import {
   COLAB_PROFILES,
   RATE_VERSION,
   isColabTarget,
+  isCompactNTTMemoryLimit,
   isStreamingProgressTarget,
+  parseMemoryLimitBytes,
+  validateCPUThreshold,
   validateColabBudget,
   validateIndexList,
   validateIndexRange,
@@ -138,9 +141,35 @@ describe('lib/validators', () => {
 
     expect(validateMemoryLimit('')).toBeNull();
     expect(validateMemoryLimit('8G')).toBeNull();
+    expect(validateMemoryLimit('8g')).toBeNull();
     expect(validateMemoryLimit('512M')).toBeNull();
+    expect(validateMemoryLimit('1024K')).toBeNull();
+    expect(validateMemoryLimit('1T')).toBeNull();
+    expect(validateMemoryLimit('1073741824')).toBeNull();
     expect(validateMemoryLimit('8GiB')).not.toBeNull();
     expect(validateMemoryLimit('1.5G')).not.toBeNull();
+    expect(validateMemoryLimit('0G')).not.toBeNull();
+
+    expect(parseMemoryLimitBytes('1K')).toBe(1024n);
+    expect(parseMemoryLimitBytes('2M')).toBe(2n * 1024n * 1024n);
+    expect(parseMemoryLimitBytes('1T')).toBe(1024n ** 4n);
+    expect(parseMemoryLimitBytes('4096')).toBe(4096n);
+    expect(parseMemoryLimitBytes('bad')).toBeNull();
+
+    expect(isCompactNTTMemoryLimit('8G')).toBe(true);
+    expect(isCompactNTTMemoryLimit('47G')).toBe(true);
+    expect(isCompactNTTMemoryLimit('48G')).toBe(false);
+    expect(isCompactNTTMemoryLimit('64G')).toBe(false);
+    expect(isCompactNTTMemoryLimit('')).toBe(false);
+
+    expect(validateCPUThreshold('', -1, '-threshold')).toBeNull();
+    expect(validateCPUThreshold('-1', -1, '-threshold')).toBeNull();
+    expect(validateCPUThreshold('0', -1, '-threshold')).toBeNull();
+    expect(validateCPUThreshold('-2', -1, '-threshold')).not.toBeNull();
+    expect(validateCPUThreshold('1.5', -1, '-threshold')).not.toBeNull();
+    expect(validateCPUThreshold('0', 0, '-strassen-threshold')).toBeNull();
+    expect(validateCPUThreshold('2048', 0, '-strassen-threshold')).toBeNull();
+    expect(validateCPUThreshold('-1', 0, '-strassen-threshold')).not.toBeNull();
 
     expect(validateMerkleChunk('0')).toBeNull();
     expect(validateMerkleChunk('16M')).toBeNull();

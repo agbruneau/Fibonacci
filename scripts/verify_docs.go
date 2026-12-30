@@ -64,20 +64,21 @@ type repoSnapshot struct {
 	FIBCGPULucc         []byte
 	FIBCGPUMerkle       []byte
 	FIBCGPUSci61        []byte
-	OracleCPUOracle     []byte
-	OracleCPULucas      []byte
-	OracleCPUEd25519    []byte
+	CertCPUSchema       []byte
+	CertCPUOracle       []byte
+	CertCPUBinet        []byte
+	CertCPUEd25519      []byte
 	OracleGPUOracle     []byte
 	OracleGPULucas      []byte
 	OracleGPUEd25519    []byte
 	ColabReportGo       []byte
 	CockpitTypesGo      []byte
-	CPUAppErrorsGo      []byte
+	CPUCLIErrorsGo      []byte
 	GPUCLIRunGo         []byte
 	ColabExitNormGo     []byte
 	CockpitErrorsGo     []byte
 	CockpitAPITypesTS   []byte
-	CPUMemBudgetGo      []byte
+	CPUFibTypesGo       []byte
 	ColabRemoteProbeGo  []byte
 	FIBCCockpitGo       []byte
 	FIBCCockpitTS       []byte
@@ -91,7 +92,7 @@ type repoSnapshot struct {
 	ReadmeMD            []byte
 	SadMD               []byte
 	CPUDocs             map[string][]byte
-	CPUBigFFTFermatGo   []byte
+	CPUArithNatGo       []byte
 	CPUInternalGo       map[string][]byte
 	LinkDocs            map[string][]byte
 	RootPS1             map[string][]byte
@@ -220,13 +221,16 @@ func loadRepoSnapshot(root string) (*repoSnapshot, error) {
 	if snap.FIBCGPUSci61, err = readRel("GPU/internal/fibc/sci61.go"); err != nil {
 		return nil, err
 	}
-	if snap.OracleCPUOracle, err = readRel("CPU/internal/oracle/oracle.go"); err != nil {
+	if snap.CertCPUSchema, err = readRel("CPU/internal/cert/schema.go"); err != nil {
 		return nil, err
 	}
-	if snap.OracleCPULucas, err = readRel("CPU/internal/oracle/lucas.go"); err != nil {
+	if snap.CertCPUOracle, err = readRel("CPU/internal/cert/oracle.go"); err != nil {
 		return nil, err
 	}
-	if snap.OracleCPUEd25519, err = readRel("CPU/internal/oracle/ed25519.go"); err != nil {
+	if snap.CertCPUBinet, err = readRel("CPU/internal/cert/binet.go"); err != nil {
+		return nil, err
+	}
+	if snap.CertCPUEd25519, err = readRel("CPU/internal/cert/ed25519.go"); err != nil {
 		return nil, err
 	}
 	if snap.OracleGPUOracle, err = readRel("GPU/internal/oracle/oracle.go"); err != nil {
@@ -244,7 +248,7 @@ func loadRepoSnapshot(root string) (*repoSnapshot, error) {
 	if snap.CockpitTypesGo, err = readRel("Cockpit/internal/domain/types.go"); err != nil {
 		return nil, err
 	}
-	if snap.CPUAppErrorsGo, err = readRel("CPU/internal/apperrors/errors.go"); err != nil {
+	if snap.CPUCLIErrorsGo, err = readRel("CPU/internal/cli/errors.go"); err != nil {
 		return nil, err
 	}
 	if snap.GPUCLIRunGo, err = readRel("GPU/internal/cli/run.go"); err != nil {
@@ -259,7 +263,7 @@ func loadRepoSnapshot(root string) (*repoSnapshot, error) {
 	if snap.CockpitAPITypesTS, err = readRel("Cockpit/web/src/types/api.ts"); err != nil {
 		return nil, err
 	}
-	if snap.CPUMemBudgetGo, err = readRel("CPU/internal/fibonacci/memory/budget.go"); err != nil {
+	if snap.CPUFibTypesGo, err = readRel("CPU/internal/fib/types.go"); err != nil {
 		return nil, err
 	}
 	if snap.ColabRemoteProbeGo, err = readRel("Colab/internal/remoteprobe/probe.go"); err != nil {
@@ -298,7 +302,7 @@ func loadRepoSnapshot(root string) (*repoSnapshot, error) {
 	if snap.SadMD, err = readRel(sadRelPath); err != nil {
 		return nil, err
 	}
-	if snap.CPUBigFFTFermatGo, err = readRel("CPU/internal/bigfft/fermat.go"); err != nil {
+	if snap.CPUArithNatGo, err = readRel("CPU/internal/arith/nat.go"); err != nil {
 		return nil, err
 	}
 
@@ -794,6 +798,9 @@ var (
 	staleCPU23PkgRe    = regexp.MustCompile(`(?i)\b23[*` + "`" + `]*\s*(?:packages?|paquets?)\b`)
 	staleCPU48EdgeRe   = regexp.MustCompile(`(?i)\b48[*` + "`" + `]*\s*(?:edges?|arêtes?|direct\s+internal\s+imports?)\b`)
 	staleCPU2348Re     = regexp.MustCompile(`\b23\s*/\s*48\b`)
+	staleCPU244950Re   = regexp.MustCompile(`\b24\s*/\s*(?:49|50)\b`)
+	staleCPU24PkgRe    = regexp.MustCompile(`(?i)\b24[*` + "`" + `]*\s*(?:packages?|paquets?)(?:\s+Go)?[^.]{0,50}\b(?:49|50)[*` + "`" + `]*\s*(?:edges?|arêtes?|direct\s+internal\s+imports?)`)
+	staleCPU4950EdgeRe = regexp.MustCompile(`(?i)\b(?:49|50)[*` + "`" + `]*\s*(?:edges?|arêtes?|direct\s+internal\s+imports?)[^.]{0,50}\b24[*` + "`" + `]*\s*(?:packages?|paquets?)`)
 	staleGPU10114Re    = regexp.MustCompile(`\b10\s*/\s*11\s*/\s*4\b`)
 	staleGPU1011Re     = regexp.MustCompile(`(?i)\b10[*` + "`" + `]*\s*(?:paquets?|packages?)(?:\s+Go)?[^.]{0,25}\b11[*` + "`" + `]*\s*(?:arêtes?|edges?)`)
 )
@@ -832,7 +839,7 @@ func checkRule3DAGCounters(snap *repoSnapshot) (string, error) {
 	if !docContainsDAGTriplet(readmeCollapsed, cockpitDAG.Packages, cockpitDAG.Edges, cockpitDAG.Leaves) {
 		errs = append(errs, fmt.Errorf("  - README.md missing Cockpit DAG count %d/%d/%d", cockpitDAG.Packages, cockpitDAG.Edges, cockpitDAG.Leaves))
 	}
-	if cpuDAG.Packages != 23 || cpuDAG.Edges != 48 {
+	if (cpuDAG.Packages != 23 || cpuDAG.Edges != 48) && (cpuDAG.Packages != 24 || (cpuDAG.Edges != 49 && cpuDAG.Edges != 50)) {
 		if m := findStaleCPUDAG(readmeCollapsed); m != "" {
 			errs = append(errs, fmt.Errorf("  - README.md contains stale CPU DAG reference %q (want %d/%d)", m, cpuDAG.Packages, cpuDAG.Edges))
 		}
@@ -868,7 +875,7 @@ func checkRule3DAGCounters(snap *repoSnapshot) (string, error) {
 				errs = append(errs, fmt.Errorf("  - %s claims %q (want %d direct internal imports from CPU/internal/arch_test.go)", rel, m[0], cpuDAG.Edges))
 			}
 		}
-		if cpuDAG.Packages != 23 || cpuDAG.Edges != 48 {
+		if (cpuDAG.Packages != 23 || cpuDAG.Edges != 48) && (cpuDAG.Packages != 24 || (cpuDAG.Edges != 49 && cpuDAG.Edges != 50)) {
 			if m := findStaleCPUDAG(collapsed); m != "" {
 				errs = append(errs, fmt.Errorf("  - %s contains stale CPU DAG reference %q (want %d packages / %d edges)", rel, m, cpuDAG.Packages, cpuDAG.Edges))
 			}
@@ -1004,6 +1011,15 @@ func findStaleCPUDAG(collapsed string) string {
 	if m := staleCPU48EdgeRe.FindString(collapsed); m != "" {
 		return m
 	}
+	if m := staleCPU244950Re.FindString(collapsed); m != "" {
+		return m
+	}
+	if m := staleCPU24PkgRe.FindString(collapsed); m != "" {
+		return m
+	}
+	if m := staleCPU4950EdgeRe.FindString(collapsed); m != "" {
+		return m
+	}
 	return ""
 }
 
@@ -1022,27 +1038,23 @@ func findStaleGPUDAG(collapsed string) string {
 // -----------------------------------------------------------------------------
 
 var (
-	staleFermatWordsRe  = regexp.MustCompile(`(?i)\b1[,\s\x{00a0}\x{202f}]?152[*` + "`" + `]*\s*(?:words?|mots?)\b`)
-	staleFermatAssignRe = regexp.MustCompile(`(?i)defaultFermatRecursiveFFT(?:Sqr)?Threshold[^.\n]{0,25}\b1[,\s\x{00a0}\x{202f}]?152\b`)
+	staleFermatWordsRe  = regexp.MustCompile(`(?i)\b1[,\s\x{00a0}\x{202f}]?152[*` + "`" + `]*\s*(?:words?|mots?|limbs?)\b`)
+	staleFermatAssignRe = regexp.MustCompile(`(?i)(?:DefaultFermatRecLimbs|defaultFermatRecursiveFFT(?:Sqr)?Threshold)[^.\n]{0,25}\b1[,\s\x{00a0}\x{202f}]?152\b`)
 	staleFermatCtxRe    = regexp.MustCompile(`(?i)(?:fermat|negacyclic|recursive)[^.\n]{0,80}\b1[,\s\x{00a0}\x{202f}]?152\b`)
 )
 
 func checkRule4FermatThreshold(snap *repoSnapshot) (string, error) {
-	mulThresh, err := extractGoConstInt("CPU/internal/bigfft/fermat.go", snap.CPUBigFFTFermatGo, "defaultFermatRecursiveFFTThreshold")
-	if err != nil {
-		return "", err
-	}
-	sqrThresh, err := extractGoConstInt("CPU/internal/bigfft/fermat.go", snap.CPUBigFFTFermatGo, "defaultFermatRecursiveFFTSqrThreshold")
+	thresh, err := extractGoConstInt("CPU/internal/arith/nat.go", snap.CPUArithNatGo, "DefaultFermatRecLimbs")
 	if err != nil {
 		return "", err
 	}
 
 	var errs []error
-	if mulThresh <= 0 || sqrThresh <= 0 || mulThresh != sqrThresh {
-		errs = append(errs, fmt.Errorf("  - CPU/internal/bigfft/fermat.go thresholds inconsistent: mul=%d sqr=%d", mulThresh, sqrThresh))
+	if thresh <= 0 {
+		errs = append(errs, fmt.Errorf("  - CPU/internal/arith/nat.go DefaultFermatRecLimbs = %d (want > 0)", thresh))
 	}
 
-	threshStr := strconv.FormatInt(mulThresh, 10)
+	threshStr := strconv.FormatInt(thresh, 10)
 	for _, mustDoc := range []string{"CPU/docs/ARCH.md", "CPU/docs/algorithms/FFT.md"} {
 		data, ok := snap.CPUDocs[mustDoc]
 		if !ok {
@@ -1054,13 +1066,13 @@ func checkRule4FermatThreshold(snap *repoSnapshot) (string, error) {
 		}
 	}
 
-	if mulThresh != 1152 {
+	if thresh != 1152 {
 		// Scan CPU/docs/**/*.md (excluding CPU/docs/adr/).
 		for _, rel := range sortedKeys(snap.CPUDocs) {
 			text := string(snap.CPUDocs[rel])
 			for lineNo, line := range strings.Split(text, "\n") {
 				if m := matchStaleFermat(line); m != "" {
-					errs = append(errs, fmt.Errorf("  - %s:%d stale Fermat recursive threshold %q (want %d words)", rel, lineNo+1, m, mulThresh))
+					errs = append(errs, fmt.Errorf("  - %s:%d stale Fermat recursive threshold %q (want %d limbs)", rel, lineNo+1, m, thresh))
 				}
 			}
 		}
@@ -1077,7 +1089,7 @@ func checkRule4FermatThreshold(snap *repoSnapshot) (string, error) {
 				for _, c := range cg.List {
 					if m := matchStaleFermat(c.Text); m != "" {
 						pos := fset.Position(c.Pos())
-						errs = append(errs, fmt.Errorf("  - %s:%d stale Fermat recursive threshold in comment %q (want %d words)", rel, pos.Line, m, mulThresh))
+						errs = append(errs, fmt.Errorf("  - %s:%d stale Fermat recursive threshold in comment %q (want %d limbs)", rel, pos.Line, m, thresh))
 					}
 				}
 			}
@@ -1087,7 +1099,7 @@ func checkRule4FermatThreshold(snap *repoSnapshot) (string, error) {
 	if len(errs) > 0 {
 		return "", errors.Join(errs...)
 	}
-	return fmt.Sprintf("%d words (mul=%d, sqr=%d), 0 stale 1,152 in CPU/docs & CPU/internal", mulThresh, mulThresh, sqrThresh), nil
+	return fmt.Sprintf("%d limbs (DefaultFermatRecLimbs), 0 stale 1,152 in CPU/docs & CPU/internal", thresh), nil
 }
 
 func matchStaleFermat(s string) string {
@@ -1563,15 +1575,18 @@ func checkRule7aProtocolConstants(snap *repoSnapshot) (int, int, error) {
 		}
 	}
 
-	cpuOracleFiles := []namedGoSource{
-		{"CPU/internal/oracle/oracle.go", snap.OracleCPUOracle},
-		{"CPU/internal/oracle/lucas.go", snap.OracleCPULucas},
+	cpuCertFiles := []namedGoSource{
+		{"CPU/internal/cert/schema.go", snap.CertCPUSchema},
+		{"CPU/internal/cert/oracle.go", snap.CertCPUOracle},
+		{"CPU/internal/cert/binet.go", snap.CertCPUBinet},
+		{"CPU/internal/cert/ed25519.go", snap.CertCPUEd25519},
 	}
 	gpuOracleFiles := []namedGoSource{
 		{"GPU/internal/oracle/oracle.go", snap.OracleGPUOracle},
 		{"GPU/internal/oracle/lucas.go", snap.OracleGPULucas},
+		{"GPU/internal/oracle/ed25519.go", snap.OracleGPUEd25519},
 	}
-	cpuOracleConsts, cpuOracleArrays, err := parsePackageConstsAndArrays(cpuOracleFiles)
+	cpuCertConsts, cpuCertArrays, err := parsePackageConstsAndArrays(cpuCertFiles)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -1580,30 +1595,67 @@ func checkRule7aProtocolConstants(snap *repoSnapshot) (int, int, error) {
 		return 0, 0, err
 	}
 
-	oracleKeys := []string{
-		"CertVersionV1", "CertVersionV11", "CertVersionV12",
-		"CertDomainV1", "CertDomainV11", "CertDomainV12", "SigDomainV1",
-		"MaxCertJSONBytes", "MaxCertPairJSONBytes", "ProtocolVersion",
-		"MaxSupportedIndex", "MaxBitlen",
-		"MinChallengePrimes", "MaxChallengePrimes", "DefaultChallengePrimes",
-		"MinChallengePrime", "MaxChallengePrimeExclusive",
-		"StepWitnessPrimeM1", "StepWitnessPrimeM2",
-		"log2PhiHi", "log2PhiLo", "fracHalfLog2FiveHi", "fracHalfLog2FiveLo",
-		"ln2Hex", "log2PhiHex", "halfLog2FiveHex",
+	type crossConstPair struct {
+		cpuFromFIBC bool
+		cpuKey      string
+		gpuKey      string
 	}
-	for _, k := range oracleKeys {
-		cv, okC := cpuOracleConsts[k]
-		gv, okG := gpuOracleConsts[k]
+	oraclePairs := []crossConstPair{
+		{false, "VersionV1", "CertVersionV1"},
+		{false, "VersionV11", "CertVersionV11"},
+		{false, "VersionV12", "CertVersionV12"},
+		{false, "DomainV1", "CertDomainV1"},
+		{false, "DomainV11", "CertDomainV11"},
+		{false, "DomainV12", "CertDomainV12"},
+		{false, "SigDomainV1", "SigDomainV1"},
+		{false, "MaxJSONBytes", "MaxCertJSONBytes"},
+		{false, "MaxPairJSONBytes", "MaxCertPairJSONBytes"},
+		{false, "ProtocolVersion", "ProtocolVersion"},
+		{false, "SequenceFib", "SequenceFib"},
+		{false, "SequenceLucas", "SequenceLucas"},
+		{false, "SequencePair", "SequencePair"},
+		{false, "MaxSupportedIndex", "MaxSupportedIndex"},
+		{true, "MaxBitlen", "MaxBitlen"},
+		{false, "MinChallengePrimes", "MinChallengePrimes"},
+		{false, "MaxChallengePrimes", "MaxChallengePrimes"},
+		{false, "DefaultChallengePrimes", "DefaultChallengePrimes"},
+		{false, "MinChallengePrime", "MinChallengePrime"},
+		{false, "MaxChallengePrimeExclusive", "MaxChallengePrimeExclusive"},
+		{false, "StepWitnessPrimeM1", "StepWitnessPrimeM1"},
+		{false, "StepWitnessPrimeM2", "StepWitnessPrimeM2"},
+		{false, "log2PhiHi", "log2PhiHi"},
+		{false, "log2PhiLo", "log2PhiLo"},
+		{false, "fracHalfLog2FiveHi", "fracHalfLog2FiveHi"},
+		{false, "fracHalfLog2FiveLo", "fracHalfLog2FiveLo"},
+		{false, "ln2Hex", "ln2Hex"},
+		{false, "log2PhiHex", "log2PhiHex"},
+		{false, "halfLog2FiveHex", "halfLog2FiveHex"},
+	}
+	for _, cp := range oraclePairs {
+		var (
+			cv  protoConstVal
+			okC bool
+		)
+		if cp.cpuFromFIBC {
+			cv, okC = cpuFIBCConsts[cp.cpuKey]
+		} else {
+			cv, okC = cpuCertConsts[cp.cpuKey]
+		}
+		gv, okG := gpuOracleConsts[cp.gpuKey]
 		if !okC {
-			errs = append(errs, fmt.Errorf("  - CPU/internal/oracle missing const %s", k))
+			pkgLabel := "CPU/internal/cert"
+			if cp.cpuFromFIBC {
+				pkgLabel = "CPU/internal/fibc"
+			}
+			errs = append(errs, fmt.Errorf("  - %s missing const %s", pkgLabel, cp.cpuKey))
 			continue
 		}
 		if !okG {
-			errs = append(errs, fmt.Errorf("  - GPU/internal/oracle missing const %s", k))
+			errs = append(errs, fmt.Errorf("  - GPU/internal/oracle missing const %s", cp.gpuKey))
 			continue
 		}
 		if cv != gv {
-			errs = append(errs, fmt.Errorf("  - oracle const %s mismatch: CPU=%v vs GPU=%v", k, cv, gv))
+			errs = append(errs, fmt.Errorf("  - cert/oracle const %s/%s mismatch: CPU=%v vs GPU=%v", cp.cpuKey, cp.gpuKey, cv, gv))
 		}
 	}
 
@@ -1614,10 +1666,10 @@ func checkRule7aProtocolConstants(snap *repoSnapshot) (int, int, error) {
 		{"ForbiddenPrimes", 42},
 		{"sinclair7Bases", 7},
 	} {
-		ca, okC := cpuOracleArrays[arrSpec.name]
+		ca, okC := cpuCertArrays[arrSpec.name]
 		ga, okG := gpuOracleArrays[arrSpec.name]
 		if !okC {
-			errs = append(errs, fmt.Errorf("  - CPU/internal/oracle missing array %s", arrSpec.name))
+			errs = append(errs, fmt.Errorf("  - CPU/internal/cert missing array %s", arrSpec.name))
 			continue
 		}
 		if !okG {
@@ -1625,7 +1677,7 @@ func checkRule7aProtocolConstants(snap *repoSnapshot) (int, int, error) {
 			continue
 		}
 		if len(ca) != arrSpec.wantLen {
-			errs = append(errs, fmt.Errorf("  - CPU/internal/oracle %s len = %d (want %d)", arrSpec.name, len(ca), arrSpec.wantLen))
+			errs = append(errs, fmt.Errorf("  - CPU/internal/cert %s len = %d (want %d)", arrSpec.name, len(ca), arrSpec.wantLen))
 		}
 		if len(ga) != arrSpec.wantLen {
 			errs = append(errs, fmt.Errorf("  - GPU/internal/oracle %s len = %d (want %d)", arrSpec.name, len(ga), arrSpec.wantLen))
@@ -1633,7 +1685,7 @@ func checkRule7aProtocolConstants(snap *repoSnapshot) (int, int, error) {
 		if !slices.Equal(ca, ga) {
 			for i := range min(len(ca), len(ga)) {
 				if ca[i] != ga[i] {
-					errs = append(errs, fmt.Errorf("  - oracle array %s[%d] mismatch: CPU=%d vs GPU=%d", arrSpec.name, i, ca[i], ga[i]))
+					errs = append(errs, fmt.Errorf("  - cert/oracle array %s[%d] mismatch: CPU=%d vs GPU=%d", arrSpec.name, i, ca[i], ga[i]))
 					break
 				}
 			}
@@ -1643,11 +1695,11 @@ func checkRule7aProtocolConstants(snap *repoSnapshot) (int, int, error) {
 	if len(errs) > 0 {
 		return 0, 0, errors.Join(errs...)
 	}
-	return len(fibcKeys), len(oracleKeys), nil
+	return len(fibcKeys), len(oraclePairs), nil
 }
 
 func checkRule7bTitanCertTags(snap *repoSnapshot) (int, error) {
-	cpuTags, err := extractStructJSONTags("CPU/internal/oracle/oracle.go", snap.OracleCPUOracle, "TitanCertificate")
+	cpuTags, err := extractStructJSONTags("CPU/internal/cert/schema.go", snap.CertCPUSchema, "TitanCertificate")
 	if err != nil {
 		return 0, err
 	}
@@ -1723,7 +1775,7 @@ func checkRule7bTitanCertTags(snap *repoSnapshot) (int, error) {
 }
 
 func checkRule7cErrorCodesAndKnee(snap *repoSnapshot) (int, error) {
-	cpuCodes, err := extractErrCodeConsts("CPU/internal/apperrors/errors.go", snap.CPUAppErrorsGo)
+	cpuCodes, err := extractErrCodeConsts("CPU/internal/cli/errors.go", snap.CPUCLIErrorsGo)
 	if err != nil {
 		return 0, err
 	}
@@ -1745,30 +1797,62 @@ func checkRule7cErrorCodesAndKnee(snap *repoSnapshot) (int, error) {
 	}
 
 	var errs []error
-	if len(cpuCodes) != 13 {
-		errs = append(errs, fmt.Errorf("  - CPU/internal/apperrors/errors.go ErrCode* count = %d (want 13)", len(cpuCodes)))
+	if len(gpuCodes) != 13 {
+		errs = append(errs, fmt.Errorf("  - GPU/internal/cli/run.go ErrCode* count = %d (want 13)", len(gpuCodes)))
 	}
-	compareEngineCodes := func(label string, got map[string]string) {
-		if len(got) != len(cpuCodes) {
-			errs = append(errs, fmt.Errorf("  - %s ErrCode* count = %d (want %d)", label, len(got), len(cpuCodes)))
-		}
-		for k, wantVal := range cpuCodes {
-			if gv, ok := got[k]; !ok {
-				errs = append(errs, fmt.Errorf("  - %s missing const %s (%q)", label, k, wantVal))
-			} else if gv != wantVal {
-				errs = append(errs, fmt.Errorf("  - %s.%s = %q (want %q)", label, k, gv, wantVal))
-			}
-		}
-		for k, gv := range got {
-			if _, ok := cpuCodes[k]; !ok {
-				errs = append(errs, fmt.Errorf("  - %s unexpected ErrCode const %s=%q", label, k, gv))
-			}
+	// Colab must match all 13 canonical engine error codes from GPU.
+	if len(colabCodes) != len(gpuCodes) {
+		errs = append(errs, fmt.Errorf("  - Colab/internal/orchestrator/exitnorm.go ErrCode* count = %d (want %d)", len(colabCodes), len(gpuCodes)))
+	}
+	for k, wantVal := range gpuCodes {
+		if gv, ok := colabCodes[k]; !ok {
+			errs = append(errs, fmt.Errorf("  - Colab/internal/orchestrator/exitnorm.go missing const %s (%q)", k, wantVal))
+		} else if gv != wantVal {
+			errs = append(errs, fmt.Errorf("  - Colab/internal/orchestrator/exitnorm.go.%s = %q (want %q)", k, gv, wantVal))
 		}
 	}
-	compareEngineCodes("GPU/internal/cli/run.go", gpuCodes)
-	compareEngineCodes("Colab/internal/orchestrator/exitnorm.go", colabCodes)
+	for k, gv := range colabCodes {
+		if _, ok := gpuCodes[k]; !ok {
+			errs = append(errs, fmt.Errorf("  - Colab/internal/orchestrator/exitnorm.go unexpected ErrCode const %s=%q", k, gv))
+		}
+	}
 
-	for k, wantVal := range cpuCodes {
+	// CPU defines the exact 8-code local CPU subset of the 13 canonical engine codes.
+	wantCPUCodes := []string{
+		"ErrCodeOK",
+		"ErrCodeUsage",
+		"ErrCodeVerifyFailed",
+		"ErrCodePreflightRAM",
+		"ErrCodePreflightDisk",
+		"ErrCodeRuntimeIO",
+		"ErrCodeTimeout",
+		"ErrCodeCanceled",
+	}
+	if len(cpuCodes) != len(wantCPUCodes) {
+		errs = append(errs, fmt.Errorf("  - CPU/internal/cli/errors.go ErrCode* count = %d (want %d)", len(cpuCodes), len(wantCPUCodes)))
+	}
+	wantCPUSet := make(map[string]bool, len(wantCPUCodes))
+	for _, k := range wantCPUCodes {
+		wantCPUSet[k] = true
+		wantVal, okG := gpuCodes[k]
+		if !okG {
+			errs = append(errs, fmt.Errorf("  - GPU/internal/cli/run.go missing CPU core const %s", k))
+			continue
+		}
+		if cv, okC := cpuCodes[k]; !okC {
+			errs = append(errs, fmt.Errorf("  - CPU/internal/cli/errors.go missing const %s (%q)", k, wantVal))
+		} else if cv != wantVal {
+			errs = append(errs, fmt.Errorf("  - CPU/internal/cli/errors.go.%s = %q (want %q)", k, cv, wantVal))
+		}
+	}
+	for k, cv := range cpuCodes {
+		if !wantCPUSet[k] {
+			errs = append(errs, fmt.Errorf("  - CPU/internal/cli/errors.go unexpected ErrCode const %s=%q", k, cv))
+		}
+	}
+
+	// Cockpit Go must expose all 13 engine codes + 3 Cockpit-only codes (16 total).
+	for k, wantVal := range gpuCodes {
 		if gv, ok := cockpitCodes[k]; !ok {
 			errs = append(errs, fmt.Errorf("  - Cockpit/internal/domain/errors.go missing const %s (%q)", k, wantVal))
 		} else if gv != wantVal {
@@ -1787,8 +1871,8 @@ func checkRule7cErrorCodesAndKnee(snap *repoSnapshot) (int, error) {
 			errs = append(errs, fmt.Errorf("  - Cockpit/internal/domain/errors.go.%s = %q (want %q)", k, gv, wantVal))
 		}
 	}
-	if len(cockpitCodes) != len(cpuCodes)+len(cockpitOnly) {
-		errs = append(errs, fmt.Errorf("  - Cockpit/internal/domain/errors.go ErrCode* count = %d (want %d)", len(cockpitCodes), len(cpuCodes)+len(cockpitOnly)))
+	if len(cockpitCodes) != len(gpuCodes)+len(cockpitOnly) {
+		errs = append(errs, fmt.Errorf("  - Cockpit/internal/domain/errors.go ErrCode* count = %d (want %d)", len(cockpitCodes), len(gpuCodes)+len(cockpitOnly)))
 	}
 
 	cockpitValSet := make(map[string]bool, len(cockpitCodes))
@@ -1813,7 +1897,7 @@ func checkRule7cErrorCodesAndKnee(snap *repoSnapshot) (int, error) {
 		src  []byte
 		sym  string
 	}{
-		{"CPU/internal/fibonacci/memory/budget.go", snap.CPUMemBudgetGo, "NTTBudgetKneeBytes"},
+		{"CPU/internal/fib/types.go", snap.CPUFibTypesGo, "NTTBudgetKneeBytes"},
 		{"Colab/internal/remoteprobe/probe.go", snap.ColabRemoteProbeGo, "cpuNTTBudgetKneeBytes"},
 		{"Cockpit/internal/domain/index.go", snap.FIBCCockpitGo, "cpuNTTBudgetKneeBytes"},
 	} {
@@ -1838,23 +1922,98 @@ func checkRule7cErrorCodesAndKnee(snap *repoSnapshot) (int, error) {
 	return len(cockpitCodes), nil
 }
 
+type astRewriteSpec struct {
+	identMap     map[string]string
+	strPrefixOld string
+	strPrefixNew string
+}
+
 func checkRule7dNormalizedASTSHA(snap *repoSnapshot) (int, error) {
 	type funcPair struct {
-		name    string
-		cpuFile string
-		cpuSrc  []byte
-		gpuFile string
-		gpuSrc  []byte
+		cpuName    string
+		gpuName    string
+		cpuFile    string
+		cpuSrc     []byte
+		gpuFile    string
+		gpuSrc     []byte
+		gpuRewrite *astRewriteSpec
 	}
 	pairs := []funcPair{
-		{"ExactBitlen", "CPU/internal/oracle/oracle.go", snap.OracleCPUOracle, "GPU/internal/oracle/oracle.go", snap.OracleGPUOracle},
-		{"ExactBitlenLucas", "CPU/internal/oracle/lucas.go", snap.OracleCPULucas, "GPU/internal/oracle/lucas.go", snap.OracleGPULucas},
-		{"IsPrime64", "CPU/internal/oracle/oracle.go", snap.OracleCPUOracle, "GPU/internal/oracle/oracle.go", snap.OracleGPUOracle},
-		{"ComputeCertSHA256", "CPU/internal/oracle/oracle.go", snap.OracleCPUOracle, "GPU/internal/oracle/oracle.go", snap.OracleGPUOracle},
-		{"writeV12CertTranscript", "CPU/internal/oracle/oracle.go", snap.OracleCPUOracle, "GPU/internal/oracle/oracle.go", snap.OracleGPUOracle},
-		{"VerifyMerkleInclusion", "CPU/internal/fibc/merkle.go", snap.FIBCCPUMerkle, "GPU/internal/fibc/merkle.go", snap.FIBCGPUMerkle},
-		{"verifyMerkleInclusionUnchecked", "CPU/internal/fibc/merkle.go", snap.FIBCCPUMerkle, "GPU/internal/fibc/merkle.go", snap.FIBCGPUMerkle},
-		{"buildEd25519SigningMessage", "CPU/internal/oracle/ed25519.go", snap.OracleCPUEd25519, "GPU/internal/oracle/ed25519.go", snap.OracleGPUEd25519},
+		{
+			cpuName: "ExactBitlen", gpuName: "ExactBitlen",
+			cpuFile: "CPU/internal/cert/oracle.go", cpuSrc: snap.CertCPUOracle,
+			gpuFile: "GPU/internal/oracle/oracle.go", gpuSrc: snap.OracleGPUOracle,
+		},
+		{
+			cpuName: "ExactBitlenLucas", gpuName: "ExactBitlenLucas",
+			cpuFile: "CPU/internal/cert/oracle.go", cpuSrc: snap.CertCPUOracle,
+			gpuFile: "GPU/internal/oracle/lucas.go", gpuSrc: snap.OracleGPULucas,
+		},
+		{
+			cpuName: "IsPrime64", gpuName: "IsPrime64",
+			cpuFile: "CPU/internal/cert/oracle.go", cpuSrc: snap.CertCPUOracle,
+			gpuFile: "GPU/internal/oracle/oracle.go", gpuSrc: snap.OracleGPUOracle,
+		},
+		{
+			cpuName: "ComputeSHA256", gpuName: "ComputeCertSHA256",
+			cpuFile: "CPU/internal/cert/schema.go", cpuSrc: snap.CertCPUSchema,
+			gpuFile: "GPU/internal/oracle/oracle.go", gpuSrc: snap.OracleGPUOracle,
+			gpuRewrite: &astRewriteSpec{
+				identMap: map[string]string{
+					"ComputeCertSHA256":         "ComputeSHA256",
+					"validateCertVersionFields": "validateVersionFields",
+					"CertDomainV1":              "DomainV1",
+					"CertDomainV11":             "DomainV11",
+					"CertDomainV12":             "DomainV12",
+					"CertVersionV11":            "VersionV11",
+					"CertVersionV12":            "VersionV12",
+					"writeV12CertTranscript":    "writeV12Transcript",
+				},
+				strPrefixOld: "oracle: ",
+				strPrefixNew: "cert: ",
+			},
+		},
+		{
+			cpuName: "writeV12Transcript", gpuName: "writeV12CertTranscript",
+			cpuFile: "CPU/internal/cert/schema.go", cpuSrc: snap.CertCPUSchema,
+			gpuFile: "GPU/internal/oracle/oracle.go", gpuSrc: snap.OracleGPUOracle,
+			gpuRewrite: &astRewriteSpec{
+				identMap: map[string]string{
+					"writeV12CertTranscript": "writeV12Transcript",
+				},
+			},
+		},
+		{
+			cpuName: "VerifyMerkleProof", gpuName: "VerifyMerkleInclusion",
+			cpuFile: "CPU/internal/fibc/merkle.go", cpuSrc: snap.FIBCCPUMerkle,
+			gpuFile: "GPU/internal/fibc/merkle.go", gpuSrc: snap.FIBCGPUMerkle,
+			gpuRewrite: &astRewriteSpec{
+				identMap: map[string]string{
+					"VerifyMerkleInclusion":          "VerifyMerkleProof",
+					"verifyMerkleInclusionUnchecked": "verifyMerkleProofUnchecked",
+				},
+			},
+		},
+		{
+			cpuName: "verifyMerkleProofUnchecked", gpuName: "verifyMerkleInclusionUnchecked",
+			cpuFile: "CPU/internal/fibc/merkle.go", cpuSrc: snap.FIBCCPUMerkle,
+			gpuFile: "GPU/internal/fibc/merkle.go", gpuSrc: snap.FIBCGPUMerkle,
+			gpuRewrite: &astRewriteSpec{
+				identMap: map[string]string{
+					"verifyMerkleInclusionUnchecked": "verifyMerkleProofUnchecked",
+				},
+			},
+		},
+		{
+			cpuName: "verifyMerklePath", gpuName: "verifyMerklePath",
+			cpuFile: "CPU/internal/fibc/merkle.go", cpuSrc: snap.FIBCCPUMerkle,
+			gpuFile: "GPU/internal/fibc/merkle.go", gpuSrc: snap.FIBCGPUMerkle,
+		},
+		{
+			cpuName: "buildEd25519SigningMessage", gpuName: "buildEd25519SigningMessage",
+			cpuFile: "CPU/internal/cert/ed25519.go", cpuSrc: snap.CertCPUEd25519,
+			gpuFile: "GPU/internal/oracle/ed25519.go", gpuSrc: snap.OracleGPUEd25519,
+		},
 	}
 
 	fileFuncsCache := make(map[string]map[string]string)
@@ -1862,7 +2021,7 @@ func checkRule7dNormalizedASTSHA(snap *repoSnapshot) (int, error) {
 		if m, ok := fileFuncsCache[filename]; ok {
 			return m, nil
 		}
-		m, err := extractNormalizedFuncSHAs(filename, src)
+		m, err := extractNormalizedFuncSHAs(filename, src, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -1878,24 +2037,38 @@ func checkRule7dNormalizedASTSHA(snap *repoSnapshot) (int, error) {
 			errs = append(errs, cErr)
 			continue
 		}
-		gm, gErr := getFileFuncs(p.gpuFile, p.gpuSrc)
+		var (
+			gm   map[string]string
+			gErr error
+		)
+		if p.gpuRewrite == nil {
+			gm, gErr = getFileFuncs(p.gpuFile, p.gpuSrc)
+		} else {
+			gm, gErr = extractNormalizedFuncSHAs(p.gpuFile, p.gpuSrc, p.gpuRewrite)
+		}
 		if gErr != nil {
 			errs = append(errs, gErr)
 			continue
 		}
-		cHash, okC := cm[p.name]
-		gHash, okG := gm[p.name]
+		cHash, okC := cm[p.cpuName]
+		lookupG := p.gpuName
+		if p.gpuRewrite != nil {
+			if renamed, ok := p.gpuRewrite.identMap[p.gpuName]; ok {
+				lookupG = renamed
+			}
+		}
+		gHash, okG := gm[lookupG]
 		if !okC {
-			errs = append(errs, fmt.Errorf("  - %s missing func %s", p.cpuFile, p.name))
+			errs = append(errs, fmt.Errorf("  - %s missing func %s", p.cpuFile, p.cpuName))
 			continue
 		}
 		if !okG {
-			errs = append(errs, fmt.Errorf("  - %s missing func %s", p.gpuFile, p.name))
+			errs = append(errs, fmt.Errorf("  - %s missing func %s", p.gpuFile, p.gpuName))
 			continue
 		}
 		checked++
 		if cHash != gHash {
-			errs = append(errs, fmt.Errorf("  - AST SHA-256 mismatch for %s: CPU=%s vs GPU=%s", p.name, cHash[:16], gHash[:16]))
+			errs = append(errs, fmt.Errorf("  - AST SHA-256 mismatch for %s/%s: CPU=%s vs GPU=%s", p.cpuName, p.gpuName, cHash[:16], gHash[:16]))
 		}
 	}
 
@@ -1908,7 +2081,7 @@ func checkRule7dNormalizedASTSHA(snap *repoSnapshot) (int, error) {
 		errs = append(errs, gErr)
 	}
 	if cErr == nil && gErr == nil {
-		const wantCommonSciFuncs = 26
+		const wantCommonSciFuncs = 25
 		if len(cpuSci) != wantCommonSciFuncs {
 			errs = append(errs, fmt.Errorf("  - CPU/internal/fibc/sci61.go func count = %d (want %d)", len(cpuSci), wantCommonSciFuncs))
 		}
@@ -1924,7 +2097,7 @@ func checkRule7dNormalizedASTSHA(snap *repoSnapshot) (int, error) {
 			}
 		}
 		for _, fnName := range sortedKeysStrMap(gpuSci) {
-			if fnName == "FormatScientificFromLimbs" {
+			if fnName == "FormatScientificFromLimbs" || fnName == "buildPow10U128" {
 				continue
 			}
 			if _, okC := cpuSci[fnName]; !okC {
@@ -2188,7 +2361,7 @@ func extractTSErrorCodes(filename string, src []byte) (map[string]bool, error) {
 	return out, nil
 }
 
-func extractNormalizedFuncSHAs(filename string, src []byte) (map[string]string, error) {
+func extractNormalizedFuncSHAs(filename string, src []byte, rewrite *astRewriteSpec) (map[string]string, error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, filename, src, 0)
 	if err != nil {
@@ -2201,6 +2374,23 @@ func extractNormalizedFuncSHAs(filename string, src []byte) (map[string]string, 
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Recv != nil {
 			continue
+		}
+		if rewrite != nil {
+			ast.Inspect(fn, func(n ast.Node) bool {
+				switch node := n.(type) {
+				case *ast.Ident:
+					if repl, hit := rewrite.identMap[node.Name]; hit {
+						node.Name = repl
+					}
+				case *ast.BasicLit:
+					if node.Kind == token.STRING && rewrite.strPrefixOld != "" {
+						if unq, uErr := strconv.Unquote(node.Value); uErr == nil && strings.HasPrefix(unq, rewrite.strPrefixOld) {
+							node.Value = strconv.Quote(rewrite.strPrefixNew + strings.TrimPrefix(unq, rewrite.strPrefixOld))
+						}
+					}
+				}
+				return true
+			})
 		}
 		var buf bytes.Buffer
 		if pErr := cfg.Fprint(&buf, emptyFset, fn); pErr != nil {
@@ -2262,11 +2452,16 @@ func runSelfTest() error {
 	}
 	fmt.Println("[self-test 2/7] L4: 4.82 rate drift rejected: PASS")
 
-	// 3. Negative case (c): 23 paquets / 48 arêtes in README.md and CPU/docs/ARCH.md.
+	// 3. Negative case (c): stale 23/48 and 24/50 in README.md and CPU/docs/ARCH.md, plus stale GPU 10/11/4.
 	s3a := makeCleanSyntheticSnapshot()
-	s3a.ReadmeMD = bytes.ReplaceAll(s3a.ReadmeMD, []byte("24 paquets / 49 arêtes"), []byte("23 paquets / 48 arêtes"))
+	s3a.ReadmeMD = bytes.ReplaceAll(s3a.ReadmeMD, []byte("9 paquets / 7 arêtes"), []byte("23 paquets / 48 arêtes"))
 	if _, err := checkRule3DAGCounters(s3a); err == nil {
 		return errors.New("self-test 3/7 FAILED: expected README.md 23 paquets / 48 arêtes to be rejected")
+	}
+	s3a2 := makeCleanSyntheticSnapshot()
+	s3a2.ReadmeMD = bytes.ReplaceAll(s3a2.ReadmeMD, []byte("9 paquets / 7 arêtes"), []byte("24 paquets / 50 arêtes"))
+	if _, err := checkRule3DAGCounters(s3a2); err == nil {
+		return errors.New("self-test 3/7 FAILED: expected README.md 24 paquets / 50 arêtes to be rejected")
 	}
 	s3b := makeCleanSyntheticSnapshot()
 	s3b.CPUDocs["CPU/docs/ARCH.md"] = []byte("# ARCH\nThe module has **48 direct\n> internal imports** across **23 packages**.\n")
@@ -2278,16 +2473,16 @@ func runSelfTest() error {
 	if _, err := checkRule3DAGCounters(s3c); err == nil {
 		return errors.New("self-test 3/7 FAILED: expected README.md stale GPU 10 paquets / 11 arêtes / 4 feuilles to be rejected")
 	}
-	fmt.Println("[self-test 3/7] 23/48 CPU & 10/11/4 GPU DAG drift rejected: PASS")
+	fmt.Println("[self-test 3/7] 23/48 & 24/50 CPU and 10/11/4 GPU DAG drift rejected: PASS")
 
-	// 4. Negative case (d): 1 152 mots Fermat in doc AND 1,152 words in .go comment.
+	// 4. Negative case (d): 1 152 mots/limbs Fermat in doc AND 1,152 words in .go comment.
 	s4a := makeCleanSyntheticSnapshot()
-	s4a.CPUDocs["CPU/docs/algorithms/FFT.md"] = []byte("# FFT\nSeuil récursif Fermat : 704 mots (autrefois 1 152 mots).\n")
+	s4a.CPUDocs["CPU/docs/algorithms/FFT.md"] = []byte("# FFT\nSeuil récursif Fermat : 704 limbs (autrefois 1 152 mots).\n")
 	if _, err := checkRule4FermatThreshold(s4a); err == nil {
 		return errors.New("self-test 4/7 FAILED: expected 1 152 mots in CPU/docs to be rejected")
 	}
 	s4b := makeCleanSyntheticSnapshot()
-	s4b.CPUInternalGo["CPU/internal/fibonacci/constants.go"] = []byte("package fibonacci\n// recursive negacyclic FFT above 1,152 words\nconst x = 1\n")
+	s4b.CPUInternalGo["CPU/internal/arith/fermat.go"] = []byte("package arith\n// recursive negacyclic FFT above 1,152 words\nconst x = 1\n")
 	if _, err := checkRule4FermatThreshold(s4b); err == nil {
 		return errors.New("self-test 4/7 FAILED: expected 1,152 words in Go comment to be rejected")
 	}
@@ -2325,7 +2520,7 @@ func runSelfTest() error {
 	}
 	fmt.Println("[self-test 6/7] root .ps1 non-ASCII, && operator & missing InvariantCulture rejected: PASS")
 
-	// 7. Negative case (g): 4 protocol parity witnesses (ForbiddenPrimes, TitanCertificate tag, ERR_* const, ComputeCertSHA256 AST).
+	// 7. Negative case (g): 4 protocol parity witnesses (ForbiddenPrimes, TitanCertificate tag, ERR_* const, ComputeSHA256/ComputeCertSHA256 AST).
 	s7a := makeCleanSyntheticSnapshot()
 	s7a.OracleGPUOracle = bytes.Replace(s7a.OracleGPUOracle, []byte("1000000007,"), []byte("1000000009,"), 1)
 	if _, err := checkRule7ProtocolParity(s7a); err == nil {
@@ -2341,12 +2536,17 @@ func runSelfTest() error {
 	if _, err := checkRule7ProtocolParity(s7c); err == nil {
 		return errors.New("self-test 7/7 FAILED: expected diverged ERR_* constant to be rejected")
 	}
+	s7c2 := makeCleanSyntheticSnapshot()
+	s7c2.CPUCLIErrorsGo = bytes.Replace(s7c2.CPUCLIErrorsGo, []byte(`ErrCodeUsage         = "ERR_USAGE"`), []byte(`ErrCodeUsage         = "ERR_BAD_USAGE"`), 1)
+	if _, err := checkRule7ProtocolParity(s7c2); err == nil {
+		return errors.New("self-test 7/7 FAILED: expected diverged CPU ERR_* constant to be rejected")
+	}
 	s7d := makeCleanSyntheticSnapshot()
 	s7d.OracleGPUOracle = bytes.Replace(s7d.OracleGPUOracle, []byte("writeTranscriptU64(h, &scratch, c.N)"), []byte("writeTranscriptU64(h, &scratch, c.N+1)"), 1)
 	if _, err := checkRule7ProtocolParity(s7d); err == nil {
 		return errors.New("self-test 7/7 FAILED: expected ComputeCertSHA256 GPU AST mutation to be rejected")
 	}
-	fmt.Println("[self-test 7/7] ForbiddenPrimes, TitanCert tag, ERR_* const & ComputeCertSHA256 AST drift rejected: PASS")
+	fmt.Println("[self-test 7/7] ForbiddenPrimes, TitanCert tag, ERR_* const & ComputeSHA256/ComputeCertSHA256 AST drift rejected: PASS")
 
 	return nil
 }
@@ -2355,12 +2555,12 @@ func makeCleanSyntheticSnapshot() *repoSnapshot {
 	readme := []byte(`# Fib
 ## Vue d'ensemble — Architecture
 - Voir [Architecture](#vue-densemble--architecture) et [SAD](Architecture/Solution%20Architecture%20Document%20-%20SAD.md).
-- CPU: 24 paquets / 49 arêtes; GPU: 11 paquets / 13 arêtes / 4 feuilles; Colab: 9 paquets / 10 arêtes / 5 feuilles; Cockpit: 10 paquets / 22 arêtes / 2 feuilles.
+- CPU: 9 paquets / 7 arêtes; GPU: 11 paquets / 13 arêtes / 4 feuilles; Colab: 9 paquets / 10 arêtes / 5 feuilles; Cockpit: 10 paquets / 22 arêtes / 2 feuilles.
 `)
 	sad := []byte(`# SAD
 ## 1. Contrats
 - Voir [README](../README.md#vue-densemble--architecture).
-- DAGs: 24/49, 11/13/4, 9/10/5, 10/22/2.
+- DAGs: 9/7, 11/13/4, 9/10/5, 10/22/2.
 `)
 	files := map[string][]byte{
 		"README.md": readme,
@@ -2389,7 +2589,19 @@ const (
 	LucasBoundaryDomain = "FIBTITAN-LUCAS-BOUNDARY-V1"
 )
 `)
-	fibcMerkle := []byte(`package fibc
+	cpuFIBCMerkle := []byte(`package fibc
+const (
+	MinMerkleChunkBytes uint64 = 1 << 20
+	DefaultMerkleChunkBytes uint64 = 16 << 20
+	MaxMerkleChunkBytes uint64 = 64 << 20
+	MerkleLeafDomain = "FIBTITAN-MERKLE-LEAF-V1"
+	MerkleNodeDomain = "FIBTITAN-MERKLE-NODE-V1"
+)
+func VerifyMerkleProof(b []byte) error { return verifyMerkleProofUnchecked(b) }
+func verifyMerkleProofUnchecked(b []byte) error { return nil }
+func verifyMerklePath(m uint64) error { return nil }
+`)
+	gpuFIBCMerkle := []byte(`package fibc
 const (
 	MinMerkleChunkBytes uint64 = 1 << 20
 	DefaultMerkleChunkBytes uint64 = 16 << 20
@@ -2399,6 +2611,7 @@ const (
 )
 func VerifyMerkleInclusion(b []byte) error { return verifyMerkleInclusionUnchecked(b) }
 func verifyMerkleInclusionUnchecked(b []byte) error { return nil }
+func verifyMerklePath(m uint64) error { return nil }
 `)
 	gpuFIBCFormat := []byte(`package fibc
 const (
@@ -2418,7 +2631,6 @@ const (
 	DefaultSciPrecision = 7
 	maxExactMidpointShift10 uint64 = 512
 )
-func buildPow10U128() {}
 func FormatScientific61() {}
 func normalizeSci61Inputs() {}
 func formatDecadeStraddle() {}
@@ -2445,9 +2657,88 @@ func subU128() {}
 func anyNonZero() {}
 func formatSciString() {}
 `)
-	gpuSci61 := append(slices.Clone(cpuSci61), []byte("func FormatScientificFromLimbs() {}\n")...)
+	gpuSci61 := append(slices.Clone(cpuSci61), []byte("func buildPow10U128() {}\nfunc FormatScientificFromLimbs() {}\n")...)
 
-	oracleCoreSrc := []byte(`package oracle
+	certCPUSchemaSrc := []byte(`package cert
+const (
+	VersionV1 = "titancert-v1"
+	VersionV11 = "titancert-v1.1"
+	VersionV12 = "titancert-v1.2"
+	DomainV1 = "FIBTITAN-CERT-V1"
+	DomainV11 = "FIBTITAN-CERT-V1.1"
+	DomainV12 = "FIBTITAN-CERT-V1.2"
+	MaxJSONBytes = 4096
+	MaxPairJSONBytes = 6144
+	ProtocolVersion = 4
+	SequenceFib = "fib"
+	SequenceLucas = "lucas"
+	SequencePair = "pair"
+)
+type TitanCertificate struct {
+	CertVersion string ` + "`json:\"cert_version\"`" + `
+	CertSHA256 string ` + "`json:\"cert_sha256\"`" + `
+	Ed25519Sig string ` + "`json:\"ed25519_sig,omitempty\"`" + `
+}
+func ComputeSHA256(c *TitanCertificate) (string, error) {
+	if c == nil {
+		return "", errors.New("cert: nil certificate")
+	}
+	if err := validateVersionFields(c); err != nil {
+		return "", err
+	}
+	_ = DomainV1
+	_ = DomainV11
+	_ = DomainV12
+	_ = VersionV11
+	_ = VersionV12
+	writeTranscriptU64(h, &scratch, c.N)
+	writeV12Transcript()
+	return "", nil
+}
+func writeV12Transcript() {}
+`)
+	certCPUOracleSrc := []byte(`package cert
+const (
+	MaxSupportedIndex uint64 = 2_500_000_000_000_000_000
+	MinChallengePrimes = 16
+	MaxChallengePrimes = 32
+	DefaultChallengePrimes = 16
+	MinChallengePrime uint64 = 1 << 62
+	MaxChallengePrimeExclusive uint64 = 1 << 63
+	StepWitnessPrimeM1 uint64 = (1 << 63) - 25
+	StepWitnessPrimeM2 uint64 = (1 << 62) - 57
+	log2PhiHi uint64 = 0xb1b9d68a8e53425d
+	log2PhiLo uint64 = 0xe48fc7426f0c4428
+	fracHalfLog2FiveHi uint64 = 0x2934f0979a3715fc
+	fracHalfLog2FiveLo uint64 = 0x9257edfe9b5fb69a
+)
+var (
+	sinclair7Bases = [7]uint64{2, 325, 9375, 28178, 450775, 9780504, 1795265022}
+	ForbiddenPrimes = [42]uint64{
+		1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+		11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+		21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
+		31, 32, 33, 34, 35, 36, 37, 38, 1000000007,
+		StepWitnessPrimeM1, StepWitnessPrimeM2, 42,
+	}
+)
+func ExactBitlen(n uint64) uint64 { return n }
+func ExactBitlenLucas(n uint64) uint64 { return n + 1 }
+func IsPrime64(n uint64) bool { return n == 2 }
+`)
+	certCPUBinetSrc := []byte(`package cert
+const (
+	ln2Hex = "0x1"
+	log2PhiHex = "0x2"
+	halfLog2FiveHex = "0x3"
+)
+`)
+	certCPUEdSrc := []byte(`package cert
+const SigDomainV1 = "FIBTITAN-SIG-V1"
+func buildEd25519SigningMessage(a, b []byte) []byte { return a }
+`)
+
+	oracleGPUCoreSrc := []byte(`package oracle
 const (
 	CertVersionV1 = "titancert-v1"
 	CertVersionV11 = "titancert-v1.1"
@@ -2459,6 +2750,9 @@ const (
 	MaxCertJSONBytes = 4096
 	MaxCertPairJSONBytes = 6144
 	ProtocolVersion = 4
+	SequenceFib = "fib"
+	SequenceLucas = "lucas"
+	SequencePair = "pair"
 	MaxSupportedIndex uint64 = 2_500_000_000_000_000_000
 	MaxBitlen uint64 = 1 << 61
 	MinChallengePrimes = 16
@@ -2494,15 +2788,27 @@ type TitanCertificate struct {
 func ExactBitlen(n uint64) uint64 { return n }
 func IsPrime64(n uint64) bool { return n == 2 }
 func ComputeCertSHA256(c *TitanCertificate) (string, error) {
+	if c == nil {
+		return "", errors.New("oracle: nil certificate")
+	}
+	if err := validateCertVersionFields(c); err != nil {
+		return "", err
+	}
+	_ = CertDomainV1
+	_ = CertDomainV11
+	_ = CertDomainV12
+	_ = CertVersionV11
+	_ = CertVersionV12
 	writeTranscriptU64(h, &scratch, c.N)
+	writeV12CertTranscript()
 	return "", nil
 }
 func writeV12CertTranscript() {}
 `)
-	oracleLucasSrc := []byte(`package oracle
+	oracleGPULucasSrc := []byte(`package oracle
 func ExactBitlenLucas(n uint64) uint64 { return n + 1 }
 `)
-	oracleEdSrc := []byte(`package oracle
+	oracleGPUEdSrc := []byte(`package oracle
 func buildEd25519SigningMessage(a, b []byte) []byte { return a }
 `)
 	nativeCertSrc := []byte(`package domain
@@ -2511,6 +2817,18 @@ type NativeTitanCertificate struct {
 	CertSHA256 string ` + "`json:\"cert_sha256\"`" + `
 	Ed25519Sig string ` + "`json:\"ed25519_sig,omitempty\"`" + `
 }
+`)
+	cpuErrCodes := []byte(`package cli
+const (
+	ErrCodeOK            = "OK"
+	ErrCodeUsage         = "ERR_USAGE"
+	ErrCodeVerifyFailed  = "ERR_VERIFY_FAILED"
+	ErrCodePreflightRAM  = "ERR_PREFLIGHT_RAM"
+	ErrCodePreflightDisk = "ERR_PREFLIGHT_DISK"
+	ErrCodeRuntimeIO     = "ERR_RUNTIME_IO"
+	ErrCodeTimeout       = "ERR_TIMEOUT"
+	ErrCodeCanceled      = "ERR_CANCELED"
+)
 `)
 	engineErrCodes := []byte(`package errpkg
 const (
@@ -2555,32 +2873,33 @@ const (
 `)
 
 	return &repoSnapshot{
-		FIBCCPUFormat:       cpuFIBCFormat,
-		FIBCCPUBoundary:     cpuFIBCBoundary,
-		FIBCCPULucc:         fibcLucc,
-		FIBCCPUMerkle:       fibcMerkle,
-		FIBCCPUSci61:        cpuSci61,
-		FIBCGPUFormat:       gpuFIBCFormat,
-		FIBCGPULucc:         fibcLucc,
-		FIBCGPUMerkle:       fibcMerkle,
-		FIBCGPUSci61:        gpuSci61,
-		OracleCPUOracle:     oracleCoreSrc,
-		OracleCPULucas:      oracleLucasSrc,
-		OracleCPUEd25519:    oracleEdSrc,
-		OracleGPUOracle:     slices.Clone(oracleCoreSrc),
-		OracleGPULucas:      oracleLucasSrc,
-		OracleGPUEd25519:    oracleEdSrc,
-		ColabReportGo:       nativeCertSrc,
-		CockpitTypesGo:      slices.Clone(nativeCertSrc),
-		CPUAppErrorsGo:      engineErrCodes,
-		GPUCLIRunGo:         engineErrCodes,
-		ColabExitNormGo:     slices.Clone(engineErrCodes),
-		CockpitErrorsGo:     cockpitErrCodes,
-		CockpitAPITypesTS:   cockpitAPITS,
-		CPUMemBudgetGo:      []byte("package memory\nconst NTTBudgetKneeBytes uint64 = 1536 << 20\n"),
-		ColabRemoteProbeGo:  []byte("package remoteprobe\nconst cpuNTTBudgetKneeBytes uint64 = 1536 << 20\n"),
-		FIBCCockpitGo:       []byte("package domain\nconst (\n\tfibcHeaderBytes uint64 = 24\n\tcpuNTTBudgetKneeBytes uint64 = 1536 << 20\n)\n"),
-		FIBCCockpitTS:       []byte("const FIBC_HEADER_BYTES = 24n;\n"),
+		FIBCCPUFormat:      cpuFIBCFormat,
+		FIBCCPUBoundary:    cpuFIBCBoundary,
+		FIBCCPULucc:        fibcLucc,
+		FIBCCPUMerkle:      cpuFIBCMerkle,
+		FIBCCPUSci61:       cpuSci61,
+		FIBCGPUFormat:      gpuFIBCFormat,
+		FIBCGPULucc:        fibcLucc,
+		FIBCGPUMerkle:      gpuFIBCMerkle,
+		FIBCGPUSci61:       gpuSci61,
+		CertCPUSchema:      certCPUSchemaSrc,
+		CertCPUOracle:      certCPUOracleSrc,
+		CertCPUBinet:       certCPUBinetSrc,
+		CertCPUEd25519:     certCPUEdSrc,
+		OracleGPUOracle:    slices.Clone(oracleGPUCoreSrc),
+		OracleGPULucas:     oracleGPULucasSrc,
+		OracleGPUEd25519:   oracleGPUEdSrc,
+		ColabReportGo:      nativeCertSrc,
+		CockpitTypesGo:     slices.Clone(nativeCertSrc),
+		CPUCLIErrorsGo:     cpuErrCodes,
+		GPUCLIRunGo:        engineErrCodes,
+		ColabExitNormGo:    slices.Clone(engineErrCodes),
+		CockpitErrorsGo:    cockpitErrCodes,
+		CockpitAPITypesTS:  cockpitAPITS,
+		CPUFibTypesGo:      []byte("package fib\nconst NTTBudgetKneeBytes = uint64(1536) << 20\n"),
+		ColabRemoteProbeGo: []byte("package remoteprobe\nconst cpuNTTBudgetKneeBytes uint64 = 1536 << 20\n"),
+		FIBCCockpitGo:      []byte("package domain\nconst (\n\tfibcHeaderBytes uint64 = 24\n\tcpuNTTBudgetKneeBytes uint64 = 1536 << 20\n)\n"),
+		FIBCCockpitTS:      []byte("const FIBC_HEADER_BYTES = 24n;\n"),
 		ColabBudgetGo: []byte(`package budget
 import "time"
 const (
@@ -2598,7 +2917,7 @@ export const COLAB_PROFILES = [
 ];
 `),
 		ColabReadmeMD: []byte("# FibColab\nRates (2026-12-23): L4 = 3.09, A100 = 13.10, DefaultProvisionOverhead = 45s.\n"),
-		CPUArchTest:   makeSyntheticArchTest(24, 49, 13),
+		CPUArchTest:   makeSyntheticArchTest(9, 7, 2),
 		GPUArchTest:   makeSyntheticArchTest(11, 13, 4),
 		ColabArchTest: makeSyntheticArchTest(9, 10, 5),
 		CockpitArchTest: makeSyntheticArchTest(
@@ -2607,13 +2926,13 @@ export const COLAB_PROFILES = [
 		ReadmeMD: readme,
 		SadMD:    sad,
 		CPUDocs: map[string][]byte{
-			"CPU/docs/ARCH.md":                          []byte("# ARCH\nThe module has **49 direct internal imports** across **24 packages**; recursive Fermat FFT above 704 words.\n"),
-			"CPU/docs/architecture/dependency-graph.md": []byte("# Graph\n**49 direct internal imports** across **24 packages**.\n"),
-			"CPU/docs/algorithms/FFT.md":                []byte("# FFT\nRecursive negacyclic FFT above 704 words (115200 bits outer gate).\n"),
+			"CPU/docs/ARCH.md":                          []byte("# ARCH\nThe module has **7 direct internal imports** across **9 packages**; recursive Fermat FFT above 704 limbs.\n"),
+			"CPU/docs/architecture/dependency-graph.md": []byte("# Graph\n**7 direct internal imports** across **9 packages**.\n"),
+			"CPU/docs/algorithms/FFT.md":                []byte("# FFT\nRecursive negacyclic FFT above 704 limbs (DefaultFermatRecLimbs).\n"),
 		},
-		CPUBigFFTFermatGo: []byte("package bigfft\nconst (\n\tdefaultFermatRecursiveFFTThreshold = 704\n\tdefaultFermatRecursiveFFTSqrThreshold = 704\n)\n"),
+		CPUArithNatGo: []byte("package arith\nconst DefaultFermatRecLimbs = 704\n"),
 		CPUInternalGo: map[string][]byte{
-			"CPU/internal/fibonacci/constants.go": []byte("package fibonacci\n// recursive negacyclic FFT above 704 words (outer 115200 bits)\nconst c = 1\n"),
+			"CPU/internal/arith/fermat.go": []byte("package arith\n// recursive negacyclic FFT above 704 limbs\nconst c = 1\n"),
 		},
 		LinkDocs: map[string][]byte{
 			"README.md": readme,

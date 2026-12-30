@@ -12,7 +12,7 @@ description: "Vérifie formellement par model checking TLA+ (TLC) la sûreté et
 ## Périmètre et synchronisation
 
 - **Fichiers et symboles couverts :**
-  - `CPU/internal/fibonacci/memory/gc_control.go` :: `GCController`, `Begin`, `End`, `WithGC`, `applyOrRaiseSafeLimitLocked`
+  - `CPU/internal/fib/gc_control.go` :: `GCController`, `begin`, `end`, `WithGC`, `applyOrRaiseSafeLimitLocked`
   - `Cockpit/internal/scheduler/scheduler.go` :: `Scheduler`, `SubmitCompute`, `SubmitBuild`, `dispatchLoop`, `acquireTargetLocks`, `runSingleTarget`, `Shutdown`, `hasActiveColabTargetLocked`
   - `Cockpit/internal/adapters/proc.go` :: `RunProcess`, `BuildWSLSupervisedCommand`, `awaitProcessWithCancel`, `DefaultWSLGracePeriod`, `WSLSupervisorOuterMargin`
   - `Cockpit/internal/adapters/proc_windows.go` :: `InitProcessSupervision`, `newPreallocatedJobObject`, `(*localJob).attach`, `(*localJob).terminate`
@@ -20,11 +20,11 @@ description: "Vérifie formellement par model checking TLA+ (TLC) la sûreté et
   - `Cockpit/internal/adapters/colab.go` :: `ColabGracePeriod`, `executeColab`, `ColabStop`
   - `Cockpit/internal/adapters/embedded/wsl_supervisor.py` :: `parse_args` (`--grace-seconds`), `watch_stdin`, `terminate_group`, `safe_cleanup`
   - `formal/tla/GCController.tla`, `formal/tla/GCController.cfg`, `formal/tla/GCController_SharedBug.cfg`, `formal/tla/CockpitScheduler.tla`, `formal/tla/CockpitScheduler.cfg`, `formal/tla/ProcessSupervision.tla`, `formal/tla/ProcessSupervision.cfg`
-- **Commit de synchronisation (`sync_commit`) :** `84562750465779c1d4bce1641e95b6c838ee0604`
+- **Commit de synchronisation (`sync_commit`) :** `9bd667df5b81603c438b79d7b844c8bde733601a`
 - **Contrôle de dérive :**
 
 ```powershell
-git diff 84562750465779c1d4bce1641e95b6c838ee0604..HEAD -- CPU/internal/fibonacci/memory/gc_control.go Cockpit/internal/scheduler/scheduler.go Cockpit/internal/adapters/proc.go Cockpit/internal/adapters/proc_windows.go Cockpit/internal/adapters/proc_unix.go Cockpit/internal/adapters/colab.go Cockpit/internal/adapters/embedded/wsl_supervisor.py
+git diff 9bd667df5b81603c438b79d7b844c8bde733601a..HEAD -- CPU/internal/fib/gc_control.go Cockpit/internal/scheduler/scheduler.go Cockpit/internal/adapters/proc.go Cockpit/internal/adapters/proc_windows.go Cockpit/internal/adapters/proc_unix.go Cockpit/internal/adapters/colab.go Cockpit/internal/adapters/embedded/wsl_supervisor.py
 ```
 
 ## Exécution
@@ -111,7 +111,7 @@ stateDiagram-v2
     class FuiteGOGC violation
 ```
 
-| Étape | Action dans le code (`gc_control.go`) | État après l'étape | Invariant |
+| Étape | Action dans le code (`CPU/internal/fib/gc_control.go`) | État après l'étape | Invariant |
 | --- | --- | --- | --- |
 | 1 | `g1` appelle `BeginCAS` (`gc.begun.CompareAndSwap(false, true)`) | `begun[c1]=TRUE`, `pc[g1]="begin_crit"`, `depth=0` | OK |
 | 2 | `g2` partageant `c1` appelle `EndCAS` (`gc.begun.CompareAndSwap(true, false)`) | `begun[c1]=FALSE`, `pc[g2]="end_crit"`, `depth=0` | OK |

@@ -37,7 +37,7 @@ export const mockDiscovery: DiscoveryDTO = {
       present: true,
       binaries: [
         {
-          id: 'fibcalc.exe',
+          id: 'fibcalc-win',
           platform: 'windows',
           path: 'C:\\Github\\Fib\\CPU\\build\\fibcalc.exe',
           exists: true,
@@ -45,9 +45,9 @@ export const mockDiscovery: DiscoveryDTO = {
           mod_time: '2026-12-24T10:00:00Z',
         },
         {
-          id: 'fibcalc-gmp',
-          platform: 'wsl2',
-          path: '/mnt/c/Github/Fib/CPU/build/fibcalc-gmp',
+          id: 'fibcalc-wsl',
+          platform: 'wsl',
+          path: 'C:\\Github\\Fib\\CPU\\build\\fibcalc',
           exists: false,
           size_bytes: '0',
           mod_time: '',

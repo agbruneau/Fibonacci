@@ -71,7 +71,7 @@ func WithExitCode(code int, err error) error {
 	return &ExitError{Code: code, Err: err}
 }
 
-// NormalizeFibcalcExit maps fibcalc exit codes (CPU/internal/apperrors) to ARC-07 (§6.4).
+// NormalizeFibcalcExit maps fibcalc exit codes (CPU/internal/cli) to ARC-07 (§6.4).
 func NormalizeFibcalcExit(remoteCode int) int {
 	switch remoteCode {
 	case 0:

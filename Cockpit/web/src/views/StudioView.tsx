@@ -830,6 +830,11 @@ export function StudioView(): ReactElement {
                   RAM estimée : {formatBytes(plan.cpu.estimated_ram_bytes)}
                 </span>
                 {plan.cpu.reason && <span className="text-xs text-warn">{plan.cpu.reason}</span>}
+                {(plan.cpu.warnings ?? []).map((w, i) => (
+                  <span key={i} className="text-xs text-warn">
+                    {w}
+                  </span>
+                ))}
               </article>
             )}
 

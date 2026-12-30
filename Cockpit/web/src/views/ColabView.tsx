@@ -842,7 +842,6 @@ export function ColabView(): ReactElement {
             >
               <option value="fast">fast</option>
               <option value="matrix">matrix</option>
-              <option value="fft">fft</option>
               <option value="all">all</option>
             </select>
           </div>

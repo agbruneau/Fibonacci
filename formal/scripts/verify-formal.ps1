@@ -72,7 +72,7 @@ try {
         throw "gen_smt.go --check failed (exit $LASTEXITCODE)"
     }
 
-    Write-Host '==> (2/4) Z3 SMT proofs (QF_BV + QF_FPBV)'
+    Write-Host '==> (2/4) Z3 SMT proofs (QF_BV)'
     foreach ($smtName in @('ntt_arith.smt2', 'garner_192.smt2', 'oracle_bitlen.smt2', 'memory_sat.smt2')) {
         $smtPath = Join-Path $FormalDir (Join-Path 'smt' $smtName)
         $res = Invoke-CapturedProcess -FileName $Z3Exe -Arguments ('"' + $smtPath + '"') -WorkingDirectory $RepoRoot
@@ -86,21 +86,21 @@ try {
     $SmtElapsed = Format-ElapsedSeconds -Timer $Sw
     Write-Host "  SMT phase completed in ${SmtElapsed}s"
 
-    Write-Host '==> (3/4) Property-based & fuzz state machines (CPU rapid + Cockpit testing.F, 0 CU)'
+    Write-Host '==> (3/4) Property-based, parity & fuzz state machines (CPU rapid/parity + Cockpit testing.F, 0 CU)'
     $Sw = [System.Diagnostics.Stopwatch]::StartNew()
-    & go test -C CPU -race -count=1 ./internal/fibc ./internal/fibonacci/memory ./internal/fibonacci ./internal/bigfft -run 'Rapid|Property'
+    & go test -C CPU -race -count=1 ./internal/fibc ./internal/fib ./internal/arith -run 'Rapid|Property|TestGCController|TestNTTKernelsParity20|TestArithKernelsParity'
     if ($LASTEXITCODE -ne 0) {
-        throw "CPU rapid/property tests failed (exit $LASTEXITCODE)"
+        throw "CPU rapid/property/parity tests failed (exit $LASTEXITCODE)"
     }
     & go test -C Cockpit -race -count=1 ./internal/adapters ./internal/scheduler -run 'FuzzNormalizeExitCode|FuzzSchedulerStateMachine'
     if ($LASTEXITCODE -ne 0) {
         throw "Cockpit fuzz seed tests failed (exit $LASTEXITCODE)"
     }
-    & go test -C Cockpit -fuzz '^FuzzNormalizeExitCode$' -fuzztime 2s ./internal/adapters
+    & go test -C Cockpit -run '^$' -fuzz '^FuzzNormalizeExitCode$' -fuzztime 2s ./internal/adapters
     if ($LASTEXITCODE -ne 0) {
         throw "FuzzNormalizeExitCode failed (exit $LASTEXITCODE)"
     }
-    & go test -C Cockpit -fuzz '^FuzzSchedulerStateMachine$' -fuzztime 2s ./internal/scheduler
+    & go test -C Cockpit -run '^$' -fuzz '^FuzzSchedulerStateMachine$' -fuzztime 2s ./internal/scheduler
     if ($LASTEXITCODE -ne 0) {
         throw "FuzzSchedulerStateMachine failed (exit $LASTEXITCODE)"
     }

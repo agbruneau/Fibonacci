@@ -5,21 +5,15 @@
 (define-fun GO_nttEps1 () (_ BitVec 64) #x00000000ffffffff)
 (define-fun GO_nttP2 () (_ BitVec 64) #xffffff0000000001)
 (define-fun GO_nttEps2 () (_ BitVec 64) #x000000ffffffffff)
-(define-fun GO_nttP2NInv () (_ BitVec 64) #xfffffeffffffffff)
-(define-fun GO_r1P2 () (_ BitVec 64) #x000000ffffffffff)
-(define-fun GO_r2P2 () (_ BitVec 64) #x00fffdffffff0001)
 (define-fun GO_nttP3 () (_ BitVec 64) #xffffff0f00000001)
 (define-fun GO_nttEps3 () (_ BitVec 64) #x000000f0ffffffff)
 (define-fun GO_nttP3NInv () (_ BitVec 64) #xffffff0effffffff)
-(define-fun GO_r1P3 () (_ BitVec 64) #x000000f0ffffffff)
-(define-fun GO_r2P3 () (_ BitVec 64) #x00d593eeffff1d20)
-(define-fun GO_p1InvP2 () (_ BitVec 64) #xfffffefffefeff01)
-(define-fun GO_p1ModP3 () (_ BitVec 64) #x000000f000000000)
-(define-fun GO_p12InvP3 () (_ BitVec 64) #x0fedcb9a99abcde0)
-(define-fun GO_p12Lo () (_ BitVec 64) #xfffffeff00000001)
-(define-fun GO_p12Hi () (_ BitVec 64) #xfffffeff00000101)
-(define-fun GO_p1ModP3Mont () (_ BitVec 64) #x00d4b1ffffff1e10)
-(define-fun GO_p12InvP3Mont () (_ BitVec 64) #x889abc5e67777778)
+(define-fun GO_nttP3R2 () (_ BitVec 64) #x00d593eeffff1d20)
+(define-fun GO_nttP1InvP2 () (_ BitVec 64) #xfffffefffefeff01)
+(define-fun GO_nttP12Lo () (_ BitVec 64) #xfffffeff00000001)
+(define-fun GO_nttP12Hi () (_ BitVec 64) #xfffffeff00000101)
+(define-fun GO_nttP1ModP3Mont () (_ BitVec 64) #x00d4b1ffffff1e10)
+(define-fun GO_nttP12InvP3Mont () (_ BitVec 64) #x889abc5e67777778)
 ; END GEN_SMT CONSTANTS (ntt_arith)
 
 (define-fun zext64 ((x (_ BitVec 64))) (_ BitVec 128)
@@ -55,7 +49,7 @@
 (define-fun mulP2_192 ((q192 (_ BitVec 192))) (_ BitVec 192)
   (bvadd (bvsub (bvshl q192 (_ bv64 192)) (bvshl q192 (_ bv40 192))) q192))
 
-; Go function encodings (ntt_primes.go)
+; Go function encodings (CPU/internal/arith/ntt_primes.go)
 
 ; M-SMT-1 target: replacing (bvand bw (bvnot c)) with bw yields sat
 (define-fun nttAddMod ((a (_ BitVec 64)) (b (_ BitVec 64)) (p (_ BitVec 64))) (_ BitVec 64)
@@ -76,12 +70,12 @@
     (bvadd diff (bvand (mask_bit bw) p))))
 
 ; M-SMT-2 target: omitting diff + ((0 - bw2) & GO_nttP1) yields sat
-(define-fun mulModP1GoldilocksFinal ((res (_ BitVec 64))) (_ BitVec 64)
+(define-fun nttMulModP1Final ((res (_ BitVec 64))) (_ BitVec 64)
   (let ((diff (sub64_diff res GO_nttP1 #b0))
         (bw2  (sub64_borrow res GO_nttP1 #b0)))
     (bvadd diff (bvand (mask_bit bw2) GO_nttP1))))
 
-(define-fun mulModP2SolinasFinal ((res (_ BitVec 64))) (_ BitVec 64)
+(define-fun nttMulModP2Final ((res (_ BitVec 64))) (_ BitVec 64)
   (let ((diff (sub64_diff res GO_nttP2 #b0))
         (bw3  (sub64_borrow res GO_nttP2 #b0)))
     (bvadd diff (bvand (mask_bit bw3) GO_nttP2))))
@@ -91,13 +85,21 @@
         (bw   (sub64_borrow res0 p #b0)))
     (bvadd diff (bvand (mask_bit (bvand bw (bvnot c2))) p))))
 
-(define-fun fromMontP3 ((xm (_ BitVec 64))) (_ BitVec 64)
-  (let ((m (bvmul xm GO_nttP3NInv)))
-    (let ((mp (bvmul (zext64 m) (zext64 GO_nttP3))))
-      (let ((mHi ((_ extract 127 64) mp))
-            (mLo ((_ extract 63 0) mp)))
-        (let ((c (add64_carry xm mLo #b0)))
-          (bvadd mHi ((_ zero_extend 63) c)))))))
+(define-fun nttMulMontP3Exact ((a (_ BitVec 64)) (b (_ BitVec 64))) (_ BitVec 64)
+  (let ((prod (bvmul (zext64 a) (zext64 b))))
+    (let ((hi ((_ extract 127 64) prod))
+          (lo ((_ extract 63 0) prod)))
+      (let ((m (bvmul lo GO_nttP3NInv)))
+        (let ((mp (bvmul (zext64 m) (zext64 GO_nttP3))))
+          (let ((mHi ((_ extract 127 64) mp))
+                (mLo ((_ extract 63 0) mp)))
+            (let ((c1 (add64_carry lo mLo #b0)))
+              (let ((res0 (add64_sum hi mHi c1))
+                    (c2   (add64_carry hi mHi c1)))
+                (mulMontFinal res0 c2 GO_nttP3)))))))))
+
+(define-fun toMontP3Exact ((x (_ BitVec 64))) (_ BitVec 64)
+  (nttMulMontP3Exact (nttReduceWord x GO_nttP3) GO_nttP3R2))
 
 ; Shared symbolic declarations (cleared assertions between checks via reset-assertions)
 (declare-const a (_ BitVec 64))
@@ -120,32 +122,26 @@
 (declare-const c1 (_ BitVec 1))
 (declare-const xm (_ BitVec 64))
 
-; 1. Exhaustive verification of all NTT/Montgomery/Garner constants
+; 1. Exhaustive verification of all 13 NTT/Montgomery/Garner constants
 (assert (not (and
-  (= (bvmul GO_nttP2 GO_nttP2NInv) #xffffffffffffffff)
+  (bvult GO_nttEps1 GO_nttP1)
+  (= (bvadd (zext64 GO_nttP1) (zext64 GO_nttEps1)) (concat #x0000000000000001 #x0000000000000000))
+  (bvult GO_nttEps2 GO_nttP2)
+  (= (bvadd (zext64 GO_nttP2) (zext64 GO_nttEps2)) (concat #x0000000000000001 #x0000000000000000))
+  (bvult GO_nttEps3 GO_nttP3)
+  (= (bvadd (zext64 GO_nttP3) (zext64 GO_nttEps3)) (concat #x0000000000000001 #x0000000000000000))
   (= (bvmul GO_nttP3 GO_nttP3NInv) #xffffffffffffffff)
-  (bvult GO_r1P2 GO_nttP2)
-  (= (bvadd (zext64 GO_nttP2) (zext64 GO_r1P2)) (concat #x0000000000000001 #x0000000000000000))
-  (bvult GO_r2P2 GO_nttP2)
-  (= (bvurem (concat #x0000000000000001 #x0000000000000000 #x0000000000000000) (zext128_from64 GO_nttP2))
-     (zext128_from64 GO_r2P2))
-  (bvult GO_r1P3 GO_nttP3)
-  (= (bvadd (zext64 GO_nttP3) (zext64 GO_r1P3)) (concat #x0000000000000001 #x0000000000000000))
-  (bvult GO_r2P3 GO_nttP3)
+  (bvult GO_nttP3R2 GO_nttP3)
   (= (bvurem (concat #x0000000000000001 #x0000000000000000 #x0000000000000000) (zext128_from64 GO_nttP3))
-     (zext128_from64 GO_r2P3))
-  (bvult GO_p1InvP2 GO_nttP2)
-  (= (bvurem (bvmul (zext64 GO_nttP1) (zext64 GO_p1InvP2)) (zext64 GO_nttP2)) (_ bv1 128))
-  (bvult GO_p1ModP3 GO_nttP3)
-  (= (bvurem (zext64 GO_nttP1) (zext64 GO_nttP3)) (zext64 GO_p1ModP3))
-  (= (bvmul (zext64 GO_nttP1) (zext64 GO_nttP2)) (concat GO_p12Hi GO_p12Lo))
-  (bvult GO_p12InvP3 GO_nttP3)
-  (= (bvurem (bvmul (zext64_from128 (concat GO_p12Hi GO_p12Lo)) (zext128_from64 GO_p12InvP3)) (zext128_from64 GO_nttP3))
-     (_ bv1 192))
-  (bvult GO_p1ModP3Mont GO_nttP3)
-  (= (bvurem (concat GO_p1ModP3 #x0000000000000000) (zext64 GO_nttP3)) (zext64 GO_p1ModP3Mont))
-  (bvult GO_p12InvP3Mont GO_nttP3)
-  (= (bvurem (concat GO_p12InvP3 #x0000000000000000) (zext64 GO_nttP3)) (zext64 GO_p12InvP3Mont))
+     (zext128_from64 GO_nttP3R2))
+  (bvult GO_nttP1InvP2 GO_nttP2)
+  (= (bvurem (bvmul (zext64 GO_nttP1) (zext64 GO_nttP1InvP2)) (zext64 GO_nttP2)) (_ bv1 128))
+  (= (bvmul (zext64 GO_nttP1) (zext64 GO_nttP2)) (concat GO_nttP12Hi GO_nttP12Lo))
+  (bvult GO_nttP1ModP3Mont GO_nttP3)
+  (= (bvurem (concat GO_nttP1 #x0000000000000000) (zext64 GO_nttP3)) (zext64 GO_nttP1ModP3Mont))
+  (bvult GO_nttP12InvP3Mont GO_nttP3)
+  (= (bvurem (bvmul (zext64_from128 (concat GO_nttP12Hi GO_nttP12Lo)) (zext128_from64 GO_nttP12InvP3Mont)) (zext128_from64 GO_nttP3))
+     (zext128_from64 GO_nttEps3))
 )))
 (check-sat)
 (reset-assertions)
@@ -217,7 +213,7 @@
 (check-sat)
 (reset-assertions)
 
-; 5. mulModP1Goldilocks: exhaustive witness-guided proof in 4 compositional steps
+; 5. nttMulModP1 (Goldilocks): exhaustive witness-guided proof in 4 compositional steps
 (assert (let ((q1a  (bvadd (bvshl ((_ zero_extend 96) hiHi32) (_ bv32 128)) ((_ zero_extend 96) hiHi32) ((_ zero_extend 96) hiLo32)))
               (prod (bvsub (bvshl ((_ zero_extend 96) hiLo32) (_ bv32 128)) ((_ zero_extend 96) hiLo32))))
   (not (= (bvadd (concat hiHi32 hiLo32 #x0000000000000000) ((_ zero_extend 96) hiHi32))
@@ -243,8 +239,8 @@
 (check-sat)
 (reset-assertions)
 
-; mulModP1Goldilocks final reduction step + M-SMT-2 target
-(assert (let ((out (mulModP1GoldilocksFinal res))
+; nttMulModP1 final reduction step + M-SMT-2 target
+(assert (let ((out (nttMulModP1Final res))
               (bw2 (sub64_borrow res GO_nttP1 #b0)))
   (not (and
     (bvult out GO_nttP1)
@@ -253,7 +249,7 @@
 (check-sat)
 (reset-assertions)
 
-; 6. mulModP2Solinas: exhaustive witness-guided proof in 4 compositional steps
+; 6. nttMulModP2 (Solinas): exhaustive witness-guided proof in 4 compositional steps
 (assert (let ((qLo (sub64_diff (bvshl hi #x0000000000000028) hi #b0))
               (bw1 (sub64_borrow (bvshl hi #x0000000000000028) hi #b0)))
   (let ((qHi (bvsub (bvlshr hi #x0000000000000018) ((_ zero_extend 63) bw1))))
@@ -293,7 +289,7 @@
 (check-sat)
 (reset-assertions)
 
-(assert (let ((out (mulModP2SolinasFinal res))
+(assert (let ((out (nttMulModP2Final res))
               (bw3 (sub64_borrow res GO_nttP2 #b0)))
   (not (and
     (bvult out GO_nttP2)
@@ -302,30 +298,15 @@
 (check-sat)
 (reset-assertions)
 
-; 7. mulMontP2 & mulMontP3: Montgomery cancellation mod 2^64, mHi < p, and final reduction
-(assert (let ((m2 (bvmul lo GO_nttP2NInv))
-              (m3 (bvmul lo GO_nttP3NInv)))
-  (not (and
-    (= ((_ extract 63 0) (bvadd (zext64 lo) (bvmul (zext64 m2) (zext64 GO_nttP2)))) #x0000000000000000)
-    (= ((_ extract 63 0) (bvadd (zext64 lo) (bvmul (zext64 m3) (zext64 GO_nttP3)))) #x0000000000000000)))))
+; 7. nttMulMontP3: Montgomery cancellation mod 2^64, mHi < P3, and final reduction
+(assert (let ((m3 (bvmul lo GO_nttP3NInv)))
+  (not (= ((_ extract 63 0) (bvadd (zext64 lo) (bvmul (zext64 m3) (zext64 GO_nttP3))))
+          #x0000000000000000))))
 (check-sat)
 (reset-assertions)
 
-(assert (let ((mp2 (bvsub (concat m #x0000000000000000) (bvmul (zext64 m) (zext64 GO_nttEps2))))
-              (mp3 (bvsub (concat m #x0000000000000000) (bvmul (zext64 m) (zext64 GO_nttEps3)))))
-  (not (and
-    (bvult ((_ extract 127 64) mp2) GO_nttP2)
-    (bvult ((_ extract 127 64) mp3) GO_nttP3)))))
-(check-sat)
-(reset-assertions)
-
-(assert (bvult hi GO_nttP2))
-(assert (bvult mHi GO_nttP2))
-(assert (let ((res0 (add64_sum hi mHi c1)) (c2 (add64_carry hi mHi c1)))
-  (let ((r (mulMontFinal res0 c2 GO_nttP2)) (bw (sub64_borrow res0 GO_nttP2 #b0)))
-    (not (and (bvult r GO_nttP2)
-              (= (bvadd (zext64 hi) (zext64 mHi) ((_ zero_extend 127) c1))
-                 (bvadd (zext64 r) (ite (or (= c2 #b1) (= bw #b0)) (zext64 GO_nttP2) (_ bv0 128)))))))))
+(assert (let ((mp3 (bvsub (concat m #x0000000000000000) (bvmul (zext64 m) (zext64 GO_nttEps3)))))
+  (not (bvult ((_ extract 127 64) mp3) GO_nttP3))))
 (check-sat)
 (reset-assertions)
 
@@ -339,7 +320,7 @@
 (check-sat)
 (reset-assertions)
 
-; 8. fromMontP3 & toMontP3: exact residue bounds and Montgomery inverse identity
+; 8. toMontP3 & nttMulMontP3(_, 1): exact residue bounds and Montgomery inverse identity
 (assert (bvult xm GO_nttP3))
 (assert (let ((mp (bvsub (concat m #x0000000000000000) (bvmul (zext64 m) (zext64 GO_nttEps3)))))
   (let ((mh ((_ extract 127 64) mp))
@@ -358,8 +339,13 @@
 (reset-assertions)
 
 (assert (not (and
-  (= (fromMontP3 (mulMontFinal (add64_sum #x0000000000000000 #x0000000000000000 #b0) #b0 GO_nttP3)) #x0000000000000000)
-  (= (fromMontP3 GO_r1P3) #x0000000000000001)
-  (bvult (fromMontP3 (bvsub GO_nttP3 #x0000000000000001)) GO_nttP3)
+  (= (toMontP3Exact #x0000000000000000) #x0000000000000000)
+  (= (toMontP3Exact #x0000000000000001) GO_nttEps3)
+  (= (nttMulMontP3Exact #x0000000000000000 #x0000000000000001) #x0000000000000000)
+  (= (nttMulMontP3Exact GO_nttEps3 #x0000000000000001) #x0000000000000001)
+  (= (nttMulMontP3Exact (toMontP3Exact (bvsub GO_nttP3 #x0000000000000001)) #x0000000000000001)
+     (bvsub GO_nttP3 #x0000000000000001))
+  (= (nttMulMontP3Exact (toMontP3Exact #xffffffffffffffff) #x0000000000000001)
+     (bvsub GO_nttEps3 #x0000000000000001))
 )))
 (check-sat)

@@ -76,8 +76,11 @@ func TestDiscoverWindowsLinuxAndDarwin(t *testing.T) {
 	if !dto.Engines.CPU.Present || !dto.Engines.GPU.Present || !dto.Engines.Colab.Present {
 		t.Errorf("expected all 3 engines present: %+v", dto.Engines)
 	}
-	if len(dto.Engines.CPU.Binaries) != 3 || !dto.Engines.CPU.Binaries[0].Exists || dto.Engines.CPU.Binaries[2].Exists {
+	if len(dto.Engines.CPU.Binaries) != 2 || !dto.Engines.CPU.Binaries[0].Exists || !dto.Engines.CPU.Binaries[1].Exists {
 		t.Errorf("unexpected CPU binaries: %+v", dto.Engines.CPU.Binaries)
+	}
+	if dto.Engines.CPU.Binaries[0].ID != "fibcalc-win" || dto.Engines.CPU.Binaries[1].ID != "fibcalc-wsl" {
+		t.Errorf("unexpected CPU binary IDs: %+v", dto.Engines.CPU.Binaries)
 	}
 
 	// Fallback CPU/fibcalc.exe when CPU/build/fibcalc.exe absent.
@@ -152,7 +155,7 @@ func TestDiscoverWindowsLinuxAndDarwin(t *testing.T) {
 	}
 }
 
-func TestBuildAllNineAllowlistedTargetsAndRealDefaultRunner(t *testing.T) {
+func TestBuildAllEightAllowlistedTargetsAndRealDefaultRunner(t *testing.T) {
 	t.Parallel()
 	root := setupFakeMonorepo(t)
 
@@ -196,13 +199,19 @@ func TestBuildAllNineAllowlistedTargetsAndRealDefaultRunner(t *testing.T) {
 			t.Errorf("Build(%q) did not stream log", target)
 		}
 	}
-	if len(calls) != 9 {
-		t.Fatalf("expected 9 build calls, got %d", len(calls))
+	if len(calls) != 8 {
+		t.Fatalf("expected 8 build calls, got %d", len(calls))
+	}
+	// Verify CPU builds pass -pgo=auto (aligned with CPU/Makefile and default.pgo).
+	if !slices.Contains(calls[0].args, "-pgo=auto") || !slices.Contains(calls[1].args, "-pgo=auto") {
+		t.Errorf("expected cpu-win and cpu-wsl builds to pass -pgo=auto: win=%v wsl=%v", calls[0].args, calls[1].args)
 	}
 
-	// Verify unknown target rejected.
-	if err := svcLinux.Build(t.Context(), "rm-rf", nil); !errors.Is(err, discovery.ErrUnknownBuildTarget) {
-		t.Errorf("expected ErrUnknownBuildTarget, got %v", err)
+	// Verify unknown and retired cpu-gmp targets rejected.
+	for _, badTarget := range []string{"rm-rf", "cpu-gmp"} {
+		if err := svcLinux.Build(t.Context(), badTarget, nil); !errors.Is(err, discovery.ErrUnknownBuildTarget) {
+			t.Errorf("Build(%q) expected ErrUnknownBuildTarget, got %v", badTarget, err)
+		}
 	}
 
 	// Verify Windows WSL build routing when root has a drive letter.
@@ -219,13 +228,16 @@ func TestBuildAllNineAllowlistedTargetsAndRealDefaultRunner(t *testing.T) {
 				return "/usr/local/go/bin/go", nil
 			},
 		)
-		for _, target := range []string{domain.BuildCPUWSL, domain.BuildCPUGMP, domain.BuildGPUCPU, domain.BuildGPUCUDA} {
+		for _, target := range []string{domain.BuildCPUWSL, domain.BuildGPUCPU, domain.BuildGPUCUDA} {
 			if err := svcWin.Build(t.Context(), target, nil); err != nil {
 				t.Errorf("windows WSL build(%q) error: %v", target, err)
 			}
 		}
-		if len(winCalls) != 4 {
-			t.Fatalf("expected 4 windows WSL build calls, got %d", len(winCalls))
+		if len(winCalls) != 3 {
+			t.Fatalf("expected 3 windows WSL build calls, got %d", len(winCalls))
+		}
+		if !slices.Contains(winCalls[0].args, "-pgo=auto") {
+			t.Errorf("expected windows cpu-wsl build to pass -pgo=auto: %v", winCalls[0].args)
 		}
 		for _, c := range winCalls {
 			if c.bin != "wsl.exe" {

@@ -41,8 +41,9 @@ describe('7 Cockpit Views — Comprehensive Functional & Security Workflows', ()
       expect(screen.getByText(/16 cœurs \(windows\)/i)).toBeInTheDocument();
     });
 
-    await user.click(screen.getByRole('button', { name: 'Build GMP (WSL2)' }));
-    expect(api.triggerBuild).toHaveBeenCalledWith('cpu-gmp');
+    expect(screen.queryByRole('button', { name: /GMP/i })).not.toBeInTheDocument();
+    await user.click(screen.getAllByRole('button', { name: 'Build WSL2' })[0]!);
+    expect(api.triggerBuild).toHaveBeenCalledWith('cpu-wsl');
 
     await user.click(screen.getByRole('button', { name: 'Relancer doctor' }));
     expect(api.getDoctor).toHaveBeenCalled();
@@ -86,7 +87,12 @@ describe('7 Cockpit Views — Comprehensive Functional & Security Workflows', ()
         .fn()
         .mockResolvedValueOnce({
           ...mockPlanResponse,
-          cpu: { ...mockPlanResponse.cpu!, feasible: false, reason: 'RAM insuffisante' },
+          cpu: {
+            ...mockPlanResponse.cpu!,
+            feasible: false,
+            reason: 'RAM insuffisante',
+            warnings: ['NTT Compact actif sous -memory-limit < 48G'],
+          },
           gpu: { ...mockPlanResponse.gpu!, ok: false, feasible: false, reason: 'VRAM insuffisante' },
           colab: { ...mockPlanResponse.colab!, requires_burn_rate: true, reason: 'Taux estimé' },
         })
@@ -115,6 +121,7 @@ describe('7 Cockpit Views — Comprehensive Functional & Security Workflows', ()
     await user.click(screen.getByRole('button', { name: /Planifier pré-vol/i }));
     await waitFor(() => {
       expect(screen.getByText(/^RAM insuffisante$/i)).toBeInTheDocument();
+      expect(screen.getByText(/NTT Compact actif sous -memory-limit < 48G/i)).toBeInTheDocument();
       expect(screen.getByText(/^VRAM insuffisante$/i)).toBeInTheDocument();
     });
 
@@ -183,7 +190,7 @@ describe('7 Cockpit Views — Comprehensive Functional & Security Workflows', ()
     expect(screen.getByText(/Vérification & Artefacts confinés/i)).toBeInTheDocument();
   });
 
-  it('CPUView validates -memory-limit and exercises every fibcalc option across single/list/range', async () => {
+  it('CPUView validates -memory-limit, thresholds, and exercises every fibcalc v6 option across single/list/range', async () => {
     const user = userEvent.setup();
     const api = createMockApiClient();
 
@@ -193,25 +200,49 @@ describe('7 Cockpit Views — Comprehensive Functional & Security Workflows', ()
       expect(screen.getByText(/Expert CPU \/ FibCalc/i)).toBeInTheDocument();
     });
 
+    // Legacy calibration controls and fft/gmp algorithms must be removed (ADR-0019).
+    expect(screen.queryByLabelText(/calibrat/i)).not.toBeInTheDocument();
+    const algoSelect = screen.getByLabelText(/Algorithme/i) as HTMLSelectElement;
+    expect(Array.from(algoSelect.options).map((o) => o.value)).toEqual(['fast', 'matrix', 'all']);
+    expect(screen.getByText(/NTT Compact actif \(< 48G/i)).toBeInTheDocument();
+
     const memInput = screen.getByLabelText(/-memory-limit/i);
     await user.clear(memInput);
     await user.type(memInput, '8GiB');
     expect(screen.getByRole('button', { name: /Exécuter fibcalc/i })).toBeDisabled();
 
     await user.clear(memInput);
+    await user.type(memInput, '64G');
+    expect(screen.getByText(/0 < limite < 48G active automatiquement NTT Compact/i)).toBeInTheDocument();
+
+    await user.clear(memInput);
     await user.type(memInput, '4G');
-    await user.selectOptions(screen.getByLabelText(/Algorithme/i), 'fft');
+
+    // Negative threshold guards: -threshold/-fft-threshold reject < -1, -strassen-threshold rejects < 0.
+    const thresholdInput = screen.getByLabelText(/-threshold \(parallélisme\)/i);
+    await user.type(thresholdInput, '-2');
+    expect(screen.getByRole('button', { name: /Exécuter fibcalc/i })).toBeDisabled();
+    await user.clear(thresholdInput);
+    await user.type(thresholdInput, '4096');
+
+    const fftThresholdInput = screen.getByLabelText(/-fft-threshold/i);
+    await user.type(fftThresholdInput, '-2');
+    expect(screen.getByRole('button', { name: /Exécuter fibcalc/i })).toBeDisabled();
+    await user.clear(fftThresholdInput);
+    await user.type(fftThresholdInput, '-1');
+
+    const strassenInput = screen.getByLabelText(/-strassen-threshold/i);
+    await user.type(strassenInput, '-1');
+    expect(screen.getByRole('button', { name: /Exécuter fibcalc/i })).toBeDisabled();
+    await user.clear(strassenInput);
+    await user.type(strassenInput, '2048');
+
+    await user.selectOptions(algoSelect, 'matrix');
     await user.selectOptions(screen.getByLabelText(/-gc-control/i), 'aggressive');
-    await user.type(screen.getByLabelText(/-threshold \(parallélisme\)/i), '4096');
-    await user.type(screen.getByLabelText(/-fft-threshold/i), '65536');
-    await user.type(screen.getByLabelText(/-strassen-threshold/i), '2048');
     await user.selectOptions(screen.getByLabelText(/-merkle-chunk/i), '32M');
     const primes = screen.getByLabelText(/-challenge-primes/i);
     await user.clear(primes);
     await user.type(primes, '24');
-    await user.type(screen.getByLabelText(/-calibration-profile/i), 'ryzen9');
-    await user.click(screen.getByLabelText(/^-calibrate$/i));
-    await user.click(screen.getByLabelText(/-auto-calibrate/i));
     await user.click(screen.getByLabelText(/Exporter \.fibc/i));
     const timeout = screen.getByLabelText(/-timeout/i);
     await user.clear(timeout);
@@ -230,18 +261,15 @@ describe('7 Cockpit Views — Comprehensive Functional & Security Workflows', ()
         export_fibc: true,
         timeout_sec: 600,
         targets: [
-          expect.objectContaining({
+          {
             target_id: 'cpu:fibcalc',
-            cpu_algo: 'fft',
+            cpu_algo: 'matrix',
             memory_limit: '4G',
             gc_control: 'aggressive',
             threshold: 4096,
-            fft_threshold: 65536,
+            fft_threshold: -1,
             strassen_threshold: 2048,
-            calibrate: true,
-            auto_calibrate: true,
-            calibration_profile: 'ryzen9',
-          }),
+          },
         ],
       }),
     );
@@ -381,7 +409,7 @@ describe('7 Cockpit Views — Comprehensive Functional & Security Workflows', ()
     await user.clear(maxCu);
     await user.type(maxCu, '8');
     await user.selectOptions(screen.getByLabelText(/--merkle-chunk/i), '16M');
-    await user.selectOptions(screen.getByLabelText(/--cpu-algo/i), 'fft');
+    await user.selectOptions(screen.getByLabelText(/--cpu-algo/i), 'matrix');
     await user.type(screen.getByLabelText(/Réutiliser session/i), 'fc-custom-1');
     const prec = screen.getByLabelText(/-p \/ --precision/i);
     await user.clear(prec);

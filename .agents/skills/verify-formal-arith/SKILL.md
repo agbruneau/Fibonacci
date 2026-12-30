@@ -1,32 +1,33 @@
 ---
 name: verify-formal-arith
-description: "Vérifie formellement par Z3 SMT (QF_BV et QF_FPBV) l'arithmétique modulaire NTT/Montgomery, la reconstruction CRT Garner 192 bits, ExactBitlen/ExactBitlenLucas et les bornes saturantes mémoire dans CPU/."
+description: "Vérifie formellement par Z3 SMT (QF_BV) l'arithmétique modulaire NTT/Montgomery, la reconstruction CRT Garner 192 bits, ExactBitlen/ExactBitlenLucas et les bornes saturantes mémoire dans CPU/."
 ---
 
 # verify-formal-arith
 
-- **Propriété :** Toutes les constantes modulaires NTT/Montgomery/Garner, les réductions Goldilocks/Solinas/Montgomery, une étape complète de reconstruction CRT Garner 192 bits (`garnerStage1X2Ref`, `garnerCarryPass1ChunkWithCarryRef`, `propagateCarryRange`), les fonctions `ExactBitlen`/`ExactBitlenLucas` sur `[0, MaxSupportedIndex]` et les bornes saturantes mémoire (`saturatingDouble`, `satAdd`, `satMul`, `saturatingScaleSysBytes` en IEEE-754 `float64` `RNE`) sont exactes, sans overflow silencieux ni wrap négatif sur toute l'étendue de leurs domaines 64/128/192 bits.
-- **Préjudice évité :** Corruption silencieuse d'un produit NTT F(50B)/F(100B) par erreur de retenue Garner ou de réduction modulaire, décalage de ±1 bit sur la taille binaire certifiée par l'oracle, ou basculement négatif du `GOMEMLIMIT` soft de `GCController` par dépassement `int64`.
-- **Outil et version :** `Z3 5.4.1` (`formal/tools.env`, SHA-256 vérifié hors dépôt par `formal/scripts/bootstrap.ps1` / `bootstrap.sh`) + vérificateur AST Go stdlib `formal/smt/gen_smt.go` (`formal/smt/ast_lock.json`).
+- **Propriété :** Toutes les constantes modulaires NTT/Montgomery/Garner, les réductions Goldilocks/Solinas/Montgomery, une étape complète de reconstruction CRT Garner 192 bits (`garnerStage1X2Ref`, `garnerCarryPass1ChunkWithCarryRef`, `propagateCarryRange`), les fonctions `ExactBitlen`/`ExactBitlenLucas` sur `[0, MaxSupportedIndex]` et les bornes saturantes mémoire en entier pur `uint64` (`saturatingDouble`, `satAdd`, `satMul`, `saturatingScaleSysBytes`, `computeSafeMemoryLimit`) sont exactes, sans overflow silencieux ni wrap négatif sur toute l'étendue de leurs domaines 64/128/192 bits.
+- **Préjudice évité :** Corruption silencieuse d'un produit NTT F(50B)/F(100B) par erreur de retenue Garner ou de réduction modulaire, décalage de ±1 bit sur la taille binaire certifiée par l'oracle, ou basculement négatif / troncature du `GOMEMLIMIT` soft de `GCController` par dépassement `int64`.
+- **Outil et version :** `Z3 5.4.1` (`formal/tools.env`, SHA-256 vérifié hors dépôt par `formal/scripts/bootstrap.ps1` / `bootstrap.sh`) + vérificateur AST Go stdlib `formal/smt/gen_smt.go` (`formal/smt/ast_lock.json`, 31 constantes et 18 fonctions verrouillées).
 
 ## Périmètre et synchronisation
 
-- **Fichiers et symboles couverts :**
-  - `CPU/internal/bigfft/ntt_primes.go` :: `nttP1`, `nttEps1`, `nttP2`, `nttEps2`, `nttP2NInv`, `r1P2`, `r2P2`, `nttP3`, `nttEps3`, `nttP3NInv`, `r1P3`, `r2P3`, `p1InvP2`, `p1ModP3`, `p12InvP3`, `p12Lo`, `p12Hi`, `p1ModP3Mont`, `p12InvP3Mont`, `nttAddMod`, `nttSubMod`, `nttReduceWord`, `mulModP1Goldilocks`, `mulModP2Solinas`, `mulMontP2`, `mulMontP3`, `toMontP3`, `fromMontP3`
-  - `CPU/internal/bigfft/ntt_kernels_ref.go` :: `garnerStage1X2Ref`, `garnerCarryPass1ChunkWithCarryRef`
-  - `CPU/internal/bigfft/ntt_words_64.go` :: `(*nttResidueBuf).propagateCarryRange`
-  - `CPU/internal/oracle/oracle.go` :: `MaxSupportedIndex`, `MaxBitlen`, `log2PhiHi`, `log2PhiLo`, `fracHalfLog2FiveHi`, `fracHalfLog2FiveLo`, `ExactBitlen`
-  - `CPU/internal/oracle/lucas.go` :: `ExactBitlenLucas`
-  - `CPU/internal/fibonacci/memory/gc_control.go` :: `DefaultMemoryLimitMultiplier`, `computeSafeMemoryLimit`, `saturatingScaleSysBytes`, `saturatingDouble`
-  - `CPU/internal/fibonacci/memory/budget.go` :: `NTTBudgetKneeBytes`, `stateMultiplier`..`baselineMinN`, `EstimateMemoryUsage`, `satMul`, `satAdd`
+- **Fichiers et symboles couverts (8 fichiers Go, 31 constantes, 18 fonctions) :**
+  - `CPU/internal/arith/ntt_primes.go` :: `nttP1`, `nttEps1`, `nttP2`, `nttEps2`, `nttP3`, `nttEps3`, `nttP3NInv`, `nttP3R2`, `nttP1InvP2`, `nttP12Lo`, `nttP12Hi`, `nttP1ModP3Mont`, `nttP12InvP3Mont`, `nttAddMod`, `nttSubMod`, `nttReduceWord`, `nttMulModP1`, `nttMulModP2`, `nttMulMontP3`, `toMontP3`
+  - `CPU/internal/arith/ntt_ref.go` :: `garnerStage1X2Ref`, `garnerCarryPass1ChunkWithCarryRef`
+  - `CPU/internal/arith/ntt_3p64.go` :: `propagateCarryRange`
+  - `CPU/internal/cert/oracle.go` :: `MaxSupportedIndex`, `log2PhiHi`, `log2PhiLo`, `fracHalfLog2FiveHi`, `fracHalfLog2FiveLo`, `ExactBitlen`, `ExactBitlenLucas`
+  - `CPU/internal/fibc/format.go` :: `MaxBitlen`
+  - `CPU/internal/fib/types.go` :: `NTTBudgetKneeBytes`, `MaxFibUint64`
+  - `CPU/internal/fib/gc_control.go` :: `computeSafeMemoryLimit`, `saturatingScaleSysBytes`, `saturatingDouble`
+  - `CPU/internal/fib/budget.go` :: `stateMultiplier`, `fftBufferMultiplier`, `cacheMultiplier`, `cacheMaxBytes`, `overheadLinearMultiplier`, `overheadPoolWarmMultiplier`, `overheadPoolWarmMaxBytes`, `nttStateMultiplier`, `nttFFTMultiplier`, `baselineBytes`, `EstimateMemory`, `satMul`, `satAdd`
   - `formal/smt/gen_smt.go`, `formal/smt/ast_lock.json`, `formal/smt/{ntt_arith,garner_192,oracle_bitlen,memory_sat}.smt2`
-- **Commit de synchronisation (`sync_commit`) :** `84562750465779c1d4bce1641e95b6c838ee0604`
+- **Commit de synchronisation (`sync_commit`) :** `9bd667df5b81603c438b79d7b844c8bde733601a`
 - **Contrôle de dérive :**
 
 ```powershell
 $env:GOTOOLCHAIN = 'local'
 go run formal/smt/gen_smt.go --check
-git diff 84562750465779c1d4bce1641e95b6c838ee0604..HEAD -- CPU/internal/bigfft/ntt_primes.go CPU/internal/bigfft/ntt_kernels_ref.go CPU/internal/bigfft/ntt_words_64.go CPU/internal/oracle/oracle.go CPU/internal/oracle/lucas.go CPU/internal/fibonacci/memory/gc_control.go CPU/internal/fibonacci/memory/budget.go
+git diff 9bd667df5b81603c438b79d7b844c8bde733601a..HEAD -- CPU/internal/arith/ntt_primes.go CPU/internal/arith/ntt_ref.go CPU/internal/arith/ntt_3p64.go CPU/internal/cert/oracle.go CPU/internal/fibc/format.go CPU/internal/fib/types.go CPU/internal/fib/gc_control.go CPU/internal/fib/budget.go
 ```
 
 ## Exécution
@@ -47,30 +48,30 @@ foreach ($f in 'ntt_arith.smt2','garner_192.smt2','oracle_bitlen.smt2','memory_s
 }
 ```
 
-Retourne `0` en succès (4/4 fichiers exclusivement `unsat` et 0 dérive AST) et `!= 0` en échec.
+Retourne `0` en succès (4/4 fichiers exclusivement `unsat` — 42 vérifications cumulées — et 0 dérive AST) et `!= 0` en échec.
 
 ## Bornes et hypothèses
 
 - **Vérifié sous :**
-  - `formal/smt/ntt_arith.smt2` (`QF_BV`) : constantes modulaires exactes sur 64/128/192 bits, `nttAddMod` et `nttSubMod` sur `P1/P2/P3`, `nttReduceWord` pour tout `p > 2^63`, décomposition algébrique par témoins linéaires de `mulModP1Goldilocks`, `mulModP2Solinas`, `mulMontP2`, `mulMontP3`, `toMontP3` et `fromMontP3` sans `bvurem` bivarié.
-  - `formal/smt/garner_192.smt2` (`QF_BV`) : `garnerStage1X2Ref` (`v12 < P1*P2` et congruences), 4 étages d'accumulation `BV256` de `garnerCarryPass1ChunkWithCarryRef` sur tout `(r1 < P1, r2 < P2, r3 < P3, cLo, cHi)`, borne canonique `V < P1*P2*P3`, inductivité de la retenue sortante `s2 < 2^64 - 1`, et exactitude `BV192` de `propagateCarryRange`.
-  - `formal/smt/oracle_bitlen.smt2` (`QF_BV`) : égalité `BV192`, absence d'overflow/underflow, bornes `[1, 2^61]` et monotonie `0 <= f(n+1) - f(n) <= 1` pour `ExactBitlen` (`n` dans `[4, MaxSupportedIndex]`) et `ExactBitlenLucas` (`n` dans `[1, MaxSupportedIndex]`), plus encadrement `ExactBitlen(n) <= ExactBitlenLucas(n) <= ExactBitlen(n) + 2`.
-  - `formal/smt/memory_sat.smt2` (`QF_BV` + `QF_FPBV`) : `saturatingDouble`, `satAdd`, `satMul` (sur toutes les constantes de `budget.go`) et `saturatingScaleSysBytes` en IEEE-754 `(_ FloatingPoint 11 53)` `RNE` (`0 <= res <= math.MaxInt64`, zéro `NaN`/`Inf`/wrap négatif, exactitude `3*x` pour `x < 2^51`, saturation au-dessus de `ceil(2^63/3) + 2^10`, monotonie décomposée ; bande d'arrondi documentée ±1 ULP jusqu'à `2048` à l'approche de `2^63` due aux 53 bits de mantisse `float64`).
+  - `formal/smt/ntt_arith.smt2` (`QF_BV`, 22 `unsat`) : 13 constantes modulaires exactes sur 64/128/192 bits, `nttAddMod` et `nttSubMod` sur `P1/P2/P3`, `nttReduceWord` pour tout `p > 2^63`, décomposition algébrique par témoins linéaires de `nttMulModP1` (Goldilocks), `nttMulModP2` (Solinas), `nttMulMontP3`, `toMontP3` et sortie Montgomery `nttMulMontP3(_, 1)` sans `bvurem` bivarié.
+  - `formal/smt/garner_192.smt2` (`QF_BV`, 11 `unsat`) : `garnerStage1X2Ref` (`v12 < P1*P2` et congruences), 4 étages d'accumulation `BV256` de `garnerCarryPass1ChunkWithCarryRef` sur tout `(r1 < P1, r2 < P2, r3 < P3, cLo, cHi)`, borne canonique `V < P1*P2*P3`, inductivité de la retenue sortante `s2 < 2^64 - 1`, et exactitude `BV192` de `propagateCarryRange`.
+  - `formal/smt/oracle_bitlen.smt2` (`QF_BV`, 4 `unsat`) : égalité `BV192`, absence d'overflow/underflow, bornes `[1, 2^61]` et monotonie `0 <= f(n+1) - f(n) <= 1` pour `ExactBitlen` (`n` dans `[4, MaxSupportedIndex]`) et `ExactBitlenLucas` (`n` dans `[1, MaxSupportedIndex]`), plus encadrement `ExactBitlen(n) <= ExactBitlenLucas(n) <= ExactBitlen(n) + 2`.
+  - `formal/smt/memory_sat.smt2` (`QF_BV` pur, 5 `unsat`) : `saturatingDouble`, `satAdd`, `satMul` (sur toutes les constantes de `budget.go`), `saturatingScaleSysBytes` en arithmétique entière pure `uint64` (`0 <= res <= math.MaxInt64`, égalité exacte `min(3*x, math.MaxInt64)`, non-troncature du masque `& math.MaxInt64` et monotonie globale sur tout `uint64`, zéro `float64`) et dominance/bornes de `computeSafeMemoryLimit`.
 - **Hypothèses :**
-  - **(H1) Écart diophantien `log2PhiHi:Lo` / `fracHalfLog2FiveHi:Lo` :** Z3 prouve l'exactitude arithmétique par rapport aux constantes 128 bits épinglées dans `oracle.go` ; la validité de ces constantes vis-à-vis de $\log_2(\phi) \in \mathbb{R}$ et $\frac{1}{2}\log_2(5) - 1 \in \mathbb{R}$ sur `n <= 2.5e18` repose sur la convergence diophantienne vérifiée par `oracle/lucas_test.go` et les bornes Binet 832 bits.
-  - **(H2) Borne de convolution Garner Pass 2 (`CPU/internal/bigfft/ntt_3p64.go:138`) :** La preuve `garner_192.smt2` suppose en entrée une somme de convolution reconstruite strictement inférieure à `P1 * P2 * P3`, garantie en exécution par la taille de transformée `next5Smooth` et vérifiée à l'exécution par le contrôle `runLo != 0 || runHi != 0`.
+  - **(H1) Écart diophantien `log2PhiHi:Lo` / `fracHalfLog2FiveHi:Lo` :** Z3 prouve l'exactitude arithmétique par rapport aux constantes 128 bits épinglées dans `CPU/internal/cert/oracle.go` ; la validité de ces constantes vis-à-vis de $\log_2(\phi) \in \mathbb{R}$ et $\frac{1}{2}\log_2(5) - 1 \in \mathbb{R}$ sur `n <= 2.5e18` repose sur la convergence diophantienne vérifiée par `CPU/internal/cert/oracle_test.go`.
+  - **(H2) Borne de convolution Garner Pass 2 (`CPU/internal/arith/ntt_3p64.go`) :** La preuve `garner_192.smt2` suppose en entrée une somme de convolution reconstruite strictement inférieure à `P1 * P2 * P3`, garantie en exécution par la taille de transformée `nttNext5Smooth` et vérifiée à l'exécution par le contrôle `runLo != 0 || runHi != 0`.
 - **Hors portée (chaîne de confiance composée pour les noyaux `.s`) :**
-  - Les noyaux assembleur `CPU/internal/bigfft/ntt_kernels_amd64.s` et `CPU/internal/bigfft/ntt_kernels_arm64.s` sont **exclus** de l'encodage Z3. Leur correction repose sur la **chaîne composée** : **(Preuve Z3 exhaustive sur `*_ref.go` + `ntt_primes.go`)** + **(Propriété différentielle `pgregory.net/rapid` `TestNTTKernelsASMVsBaselineRapid` et `TestNTTKernelParityBaselineVsASM` comparant ASM vs référence)**.
+  - Les noyaux assembleur `CPU/internal/arith/ntt_amd64.s`, `CPU/internal/arith/ntt_arm64.s`, `CPU/internal/arith/arith_amd64.s` et `CPU/internal/arith/arith_arm64.s` sont **exclus** de l'encodage Z3. Leur correction repose sur la **chaîne composée** : **(Preuve Z3 exhaustive sur `ntt_ref.go` + `ntt_primes.go`)** + **(Tests de parité différentiels `TestNTTKernelsParity20` et `TestArithKernelsParity` comparant ASM vs PureGo)**.
 
 ## Interpréter un échec
 
 1. Si `go run formal/smt/gen_smt.go --check` échoue, le code Go source a divergé de `ast_lock.json` ou d'un bloc `; BEGIN GEN_SMT CONSTANTS` : inspecter le diff Go et resynchroniser le modèle SMT avant de conclure.
 2. Si `z3` renvoie `sat` sur une propriété, identifier la clause fautive et vérifier les 5 mutations de référence (`M-SMT-1..5`) :
-   - `M-SMT-1` (`ntt_primes.go::nttAddMod`) : `bw &^ c -> bw` échoue lorsque `a + b >= 2^64` (`c = 1`, `bw = 1`), réinjectant `p` à tort et produisant un résultat hors `[0, p-1]`.
-   - `M-SMT-2` (`ntt_primes.go::mulModP1Goldilocks`) : omettre `diff + ((0 - bw2) & nttP1)` retourne `res >= nttP1`.
-   - `M-SMT-3` (`ntt_kernels_ref.go::garnerCarryPass1ChunkWithCarryRef`) : omettre `s2 += c` après `bits.Mul64(x3, p12Lo)` brise l'égalité `BV256` dès qu'une retenue `c = 1` se propage dans `s2`.
-   - `M-SMT-4` (`oracle.go::ExactBitlen`) : remplacer `w2 - b1` par `w2` produit une erreur de `+1` bit dès que `b1 = 1`.
-   - `M-SMT-5` (`gc_control.go::saturatingScaleSysBytes`) : remplacer `>=` par `>` sur `scaled >= float64(math.MaxInt64)` laisse passer `scaled == 2^63`, provoquant un wrap négatif `-2^63` lors de la conversion `int64(scaled)`.
+   - `M-SMT-1` (`CPU/internal/arith/ntt_primes.go::nttAddMod`) : `bw &^ c -> bw` échoue lorsque `a + b >= 2^64` (`c = 1`, `bw = 1`), réinjectant `p` à tort et produisant un résultat hors `[0, p-1]`.
+   - `M-SMT-2` (`CPU/internal/arith/ntt_primes.go::nttMulModP1`) : omettre `diff + ((0 - bw2) & nttP1)` retourne `res >= nttP1`.
+   - `M-SMT-3` (`CPU/internal/arith/ntt_ref.go::garnerCarryPass1ChunkWithCarryRef`) : omettre `s2 += c` après `bits.Mul64(x3, nttP12Lo)` brise l'égalité `BV256` dès qu'une retenue `c = 1` se propage dans `s2`.
+   - `M-SMT-4` (`CPU/internal/cert/oracle.go::ExactBitlen`) : remplacer `w2 - b1` par `w2` produit une erreur de `+1` bit dès que `b1 = 1`.
+   - `M-SMT-5` (`CPU/internal/fib/gc_control.go::saturatingScaleSysBytes`) : remplacer `sysBytes > maxThirdInt64` par `sysBytes > maxThirdInt64+1` laisse passer `sysBytes = maxThirdInt64 + 1`, où `((3 * sysBytes) & math.MaxInt64) == 1`, brisant l'exactitude saturante `min(3*x, MaxInt64)` et la monotonie.
 
 ```mermaid
 stateDiagram-v2
@@ -87,7 +88,7 @@ stateDiagram-v2
     class HorsDomaine violation
 ```
 
-| Étape | Action dans le code (`ntt_primes.go::nttAddMod`) | État après l'étape | Invariant |
+| Étape | Action dans le code (`CPU/internal/arith/ntt_primes.go::nttAddMod`) | État après l'étape | Invariant |
 | --- | --- | --- | --- |
 | 1 | Entrée avec `a = p - 1`, `b = p - 1` (`p > 2^63`) | `a < p`, `b < p`, `a + b = 2p - 2 >= 2^64` | OK |
 | 2 | `sum, c := bits.Add64(a, b, 0)` | `c = 1`, `sum = 2p - 2 - 2^64 < p` | OK |

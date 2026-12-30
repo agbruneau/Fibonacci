@@ -219,7 +219,7 @@ function prepareSandboxRepo(monorepoRoot: string, tmpRoot: string): string {
   const realFibCalcFallback = path.join(monorepoRoot, 'CPU', `fibcalc${ext}`);
   const sandboxFibCalc = path.join(cpuBuildDir, `fibcalc${ext}`);
   if (!copyIfExists(realFibCalcSrc, sandboxFibCalc) && !copyIfExists(realFibCalcFallback, sandboxFibCalc)) {
-    runChecked('go', ['build', '-trimpath', '-o', sandboxFibCalc, './cmd/fibcalc'], path.join(monorepoRoot, 'CPU'));
+    runChecked('go', ['build', '-pgo=auto', '-trimpath', '-o', sandboxFibCalc, './cmd/fibcalc'], path.join(monorepoRoot, 'CPU'));
   }
   if (isWin) {
     copyIfExists(path.join(monorepoRoot, 'CPU', 'build', 'fibcalc'), path.join(cpuBuildDir, 'fibcalc'));

@@ -48,12 +48,27 @@ func ValidateArtifactID(id string) error {
 	return nil
 }
 
-// ValidateStateFileID checks that a profile or lease filename is a safe artifact ID.
+// ValidateStateFileID checks that a confined state filename (e.g. lease_file) is a safe artifact ID.
 func ValidateStateFileID(field, id string) error {
 	if err := ValidateArtifactID(id); err != nil {
 		return fmt.Errorf("invalid %s %q: %w", field, id, err)
 	}
 	return nil
+}
+
+// ValidateCPUAlgo validates and normalizes a CPU/ fibcalc algorithm ("fast", "matrix", or "all").
+// An empty string defaults to "fast".
+func ValidateCPUAlgo(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "fast":
+		return "fast", nil
+	case "matrix":
+		return "matrix", nil
+	case "all":
+		return "all", nil
+	default:
+		return "", fmt.Errorf("invalid cpu_algo %q (allowed: fast, matrix, all)", raw)
+	}
 }
 
 // ValidateArtifactScope checks that scope is one of certs, exports, or contracts.
@@ -340,12 +355,11 @@ func validateTargetSpec(spec *TargetSpecDTO, isListOrRange bool, timeoutSec int)
 
 func validateCPUTargetSpec(spec *TargetSpecDTO) error {
 	if spec.CPUAlgo != "" {
-		switch strings.ToLower(strings.TrimSpace(spec.CPUAlgo)) {
-		case "fast", "matrix", "fft", "all", "gmp":
-			spec.CPUAlgo = strings.ToLower(strings.TrimSpace(spec.CPUAlgo))
-		default:
-			return fmt.Errorf("invalid cpu_algo %q", spec.CPUAlgo)
+		algo, err := ValidateCPUAlgo(spec.CPUAlgo)
+		if err != nil {
+			return err
 		}
+		spec.CPUAlgo = algo
 	}
 	if err := ValidateMemoryLimit(spec.MemoryLimit); err != nil {
 		return err
@@ -360,11 +374,6 @@ func validateCPUTargetSpec(spec *TargetSpecDTO) error {
 	}
 	if spec.Threshold < -1 || spec.FFTThreshold < -1 || spec.StrassenThreshold < 0 {
 		return errors.New("invalid negative CPU threshold")
-	}
-	if spec.CalibrationProfile != "" {
-		if err := ValidateStateFileID("calibration_profile", spec.CalibrationProfile); err != nil {
-			return err
-		}
 	}
 	return nil
 }
@@ -554,11 +563,11 @@ func validateCommonRemoteTargetOptions(spec *TargetSpecDTO) error {
 		}
 	}
 	if spec.CPUAlgo != "" {
-		low := strings.ToLower(strings.TrimSpace(spec.CPUAlgo))
-		if low != "fast" && low != "matrix" && low != "fft" && low != "all" {
-			return fmt.Errorf("invalid colab cpu_algo %q (allowed: fast, matrix, fft, all)", spec.CPUAlgo)
+		algo, err := ValidateCPUAlgo(spec.CPUAlgo)
+		if err != nil {
+			return fmt.Errorf("invalid colab cpu_algo %q (allowed: fast, matrix, all)", spec.CPUAlgo)
 		}
-		spec.CPUAlgo = low
+		spec.CPUAlgo = algo
 	}
 	if spec.LeaseFile != "" {
 		if err := ValidateStateFileID("lease_file", spec.LeaseFile); err != nil {
