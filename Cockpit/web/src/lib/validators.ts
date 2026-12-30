@@ -1,5 +1,5 @@
-import type { ColabGPUTier, ColabProfileID, TargetID } from '../types/api';
-import { parseIndexBigInt } from './bigint';
+import type { ColabGPUTier, ColabProfileID, EngineDiscoveryDTO, JobDTO, TargetID } from '../types/api';
+import { formatUint64Grouped, parseIndexBigInt } from './bigint';
 
 export const MERKLE_CHUNK_OPTIONS = ['16M', '0', '1M', '2M', '4M', '8M', '32M', '64M'] as const;
 
@@ -117,20 +117,80 @@ export function validateMerkleChunk(raw: string): string | null {
   return null;
 }
 
+export type EngineAvailability = 'loading' | 'ready' | 'unbuilt' | 'missing';
+
+export function getEngineAvailability(
+  engine: EngineDiscoveryDTO | undefined | null,
+): EngineAvailability {
+  if (!engine) {
+    return 'loading';
+  }
+  if (!engine.present) {
+    return 'missing';
+  }
+  if (engine.ready ?? engine.binaries.some((b) => b.exists)) {
+    return 'ready';
+  }
+  return 'unbuilt';
+}
+
+export function formatJobInputSpec(
+  job: Pick<JobDTO, 'n' | 'list' | 'range'>,
+  mode: 'plain' | 'label' | 'short' = 'plain',
+): string {
+  const listVal = job.list?.trim() ?? '';
+  if (listVal !== '') {
+    if (mode === 'label') {
+      return `Liste : ${listVal}`;
+    }
+    if (mode === 'short') {
+      return `list:${listVal}`;
+    }
+    return listVal;
+  }
+  const rangeVal = job.range?.trim() ?? '';
+  if (rangeVal !== '') {
+    if (mode === 'label') {
+      return `Plage : ${rangeVal}`;
+    }
+    if (mode === 'short') {
+      return `range:${rangeVal}`;
+    }
+    return rangeVal;
+  }
+  if (mode === 'label') {
+    return `N = ${formatUint64Grouped(job.n)}`;
+  }
+  if (mode === 'short') {
+    return `N=${job.n}`;
+  }
+  return formatUint64Grouped(job.n);
+}
+
 export function validateIndexList(raw: string): { ok: true; items: string[] } | { ok: false; error: string } {
-  const parts = raw
-    .split(',')
-    .map((p) => p.trim())
-    .filter((p) => p.length > 0);
-  if (parts.length === 0) {
+  const trimmed = raw.trim();
+  if (trimmed === '') {
     return { ok: false, error: 'Saisissez au moins un indice séparé par des virgules (ex. 1000,100000,1M).' };
   }
+  const rawParts = trimmed.split(',');
   const canonical: string[] = [];
-  for (const part of parts) {
+  const seen = new Set<string>();
+  for (const rawPart of rawParts) {
+    const part = rawPart.trim();
+    if (part === '') {
+      return {
+        ok: false,
+        error: 'Élément vide dans la liste (virgule superflue ou consécutive interdite).',
+      };
+    }
     const parsed = parseIndexBigInt(part);
     if (!parsed.ok) {
       return { ok: false, error: `Élément « ${part} » invalide : ${parsed.error}` };
     }
+    if (seen.has(parsed.canonical)) {
+      return { ok: false, error: `Indice dupliqué « ${parsed.canonical} » interdit par fibcalc.` };
+    }
+    seen.add(parsed.canonical);
     canonical.push(parsed.canonical);
   }
   return { ok: true, items: canonical };

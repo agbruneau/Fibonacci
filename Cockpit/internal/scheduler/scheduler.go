@@ -27,6 +27,8 @@ const (
 	MaxTrackedJobs = 200
 	// DefaultMaxWorkers bounds concurrent active job workers pulling from FIFO.
 	DefaultMaxWorkers = 4
+	// DefaultBuildTimeout caps local engine build jobs to prevent runaway compilers.
+	DefaultBuildTimeout = 15 * time.Minute
 )
 
 // Sentinel errors returned by Scheduler.
@@ -67,14 +69,15 @@ var (
 
 // Config wires dependencies into Scheduler.
 type Config struct {
-	Executor   Executor
-	Builder    Builder
-	Artifacts  *artifacts.Manager
-	Store      HistoryRecorder
-	Events     EventPublisher
-	MaxQueued  int
-	MaxTracked int
-	MaxWorkers int
+	Executor     Executor
+	Builder      Builder
+	Artifacts    *artifacts.Manager
+	Store        HistoryRecorder
+	Events       EventPublisher
+	MaxQueued    int
+	MaxTracked   int
+	MaxWorkers   int
+	BuildTimeout time.Duration
 }
 
 type managedJob struct {
@@ -116,6 +119,9 @@ func New(cfg Config) *Scheduler {
 	}
 	if cfg.MaxWorkers <= 0 {
 		cfg.MaxWorkers = DefaultMaxWorkers
+	}
+	if cfg.BuildTimeout <= 0 {
+		cfg.BuildTimeout = DefaultBuildTimeout
 	}
 	s := &Scheduler{
 		cfg:           cfg,
@@ -212,6 +218,16 @@ func (s *Scheduler) enqueue(mj *managedJob) (domain.JobDTO, error) {
 	if s.closed {
 		s.mu.Unlock()
 		return domain.JobDTO{}, ErrShuttingDown
+	}
+	prefix := "job"
+	if mj.dto.JobKind == domain.JobKindBuild {
+		prefix = "bld"
+	}
+	for {
+		if _, exists := s.jobs[mj.dto.JobID]; !exists {
+			break
+		}
+		mj.dto.JobID = newJobID(prefix, s.nowFn().UTC())
 	}
 	select {
 	case s.queue <- mj.dto.JobID:
@@ -476,11 +492,14 @@ func (s *Scheduler) runBuildJob(ctx context.Context, jobID, target string) {
 	rw.Lock()
 	defer rw.Unlock()
 
+	buildCtx, cancelBuild := context.WithTimeout(ctx, s.cfg.BuildTimeout)
+	defer cancelBuild()
+
 	var err error
 	if s.cfg.Builder == nil {
 		err = errors.New("builder not configured")
 	} else {
-		err = s.cfg.Builder.Build(ctx, target, func(stream, line string) {
+		err = s.cfg.Builder.Build(buildCtx, target, func(stream, line string) {
 			s.appendTargetLog(jobID, 0, "build:"+target, stream, line)
 		})
 	}
@@ -492,11 +511,16 @@ func (s *Scheduler) runBuildJob(ctx context.Context, jobID, target string) {
 	mj.dto.ElapsedMS = durationMS(mj.startedAt, now)
 	mj.dto.Targets[0].ElapsedMS = mj.dto.ElapsedMS
 	if err != nil {
-		if ctx.Err() != nil {
+		switch {
+		case ctx.Err() != nil:
 			mj.dto.Status = domain.JobStatusCanceled
 			mj.dto.Targets[0].Status = domain.JobStatusCanceled
 			mj.dto.Targets[0].ErrorCode = domain.ErrCodeCanceled
-		} else {
+		case errors.Is(buildCtx.Err(), context.DeadlineExceeded):
+			mj.dto.Status = domain.JobStatusFailed
+			mj.dto.Targets[0].Status = domain.JobStatusFailed
+			mj.dto.Targets[0].ErrorCode = domain.ErrCodeTimeout
+		default:
 			mj.dto.Status = domain.JobStatusFailed
 			mj.dto.Targets[0].Status = domain.JobStatusFailed
 			mj.dto.Targets[0].ErrorCode = domain.ErrCodeRuntimeIO
@@ -517,10 +541,7 @@ func (s *Scheduler) runBuildJob(ctx context.Context, jobID, target string) {
 }
 
 func (s *Scheduler) runComputeJob(ctx context.Context, jobID string, req domain.CreateJobRequestDTO) {
-	var parsedN uint64
-	if strings.TrimSpace(req.N) != "" {
-		parsedN, _ = domain.ParseIndex(req.N)
-	}
+	maxN := maxRequestIndex(req)
 
 	var targetWG sync.WaitGroup
 	for idx := range req.Targets {
@@ -528,7 +549,7 @@ func (s *Scheduler) runComputeJob(ctx context.Context, jobID string, req domain.
 		targetWG.Add(1)
 		go func(i int, spec domain.TargetSpecDTO) {
 			defer targetWG.Done()
-			s.runSingleTarget(ctx, jobID, i, req, spec, parsedN)
+			s.runSingleTarget(ctx, jobID, i, req, spec, maxN)
 		}(idx, sp)
 	}
 	targetWG.Wait()
@@ -725,14 +746,40 @@ func (s *Scheduler) publishJob(snap domain.JobDTO) {
 
 func (s *Scheduler) pruneTrackedLocked() {
 	for len(s.order) > s.cfg.MaxTracked {
-		oldest := s.order[0]
-		mj, ok := s.jobs[oldest]
-		if ok && (mj.dto.Status == domain.JobStatusQueued || mj.dto.Status == domain.JobStatusRunning) {
+		evicted := false
+		for i, id := range s.order {
+			mj, ok := s.jobs[id]
+			if ok && (mj.dto.Status == domain.JobStatusQueued || mj.dto.Status == domain.JobStatusRunning) {
+				continue
+			}
+			delete(s.jobs, id)
+			s.order = slices.Delete(s.order, i, i+1)
+			evicted = true
 			break
 		}
-		delete(s.jobs, oldest)
-		s.order = s.order[1:]
+		if !evicted {
+			break
+		}
 	}
+}
+
+func maxRequestIndex(req domain.CreateJobRequestDTO) uint64 {
+	if raw := strings.TrimSpace(req.N); raw != "" {
+		if n, err := domain.ParseIndex(raw); err == nil {
+			return n
+		}
+	}
+	if raw := strings.TrimSpace(req.List); raw != "" {
+		if nums, err := domain.ParseList(raw); err == nil && len(nums) > 0 {
+			return slices.Max(nums)
+		}
+	}
+	if raw := strings.TrimSpace(req.Range); raw != "" {
+		if _, end, err := domain.ParseRange(raw); err == nil {
+			return end
+		}
+	}
+	return 0
 }
 
 func aggregateTargetStatuses(targets []domain.TargetResultDTO, ctxErr error) (status, errMsg string) {
@@ -763,7 +810,7 @@ func aggregateTargetStatuses(targets []domain.TargetResultDTO, ctxErr error) (st
 }
 
 func newJobID(prefix string, now time.Time) string {
-	var b [2]byte
+	var b [4]byte
 	_, _ = rand.Read(b[:])
 	return fmt.Sprintf("%s_%s_%s", prefix, now.Format("20060102_150405"), hex.EncodeToString(b[:]))
 }

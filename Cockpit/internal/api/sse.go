@@ -226,9 +226,8 @@ func (h *SSEHub) unsubscribe(subID uint64) {
 }
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	disableWriteTimeout(w)
 	rc := http.NewResponseController(w)
-	// Disable server WriteTimeout for long-lived SSE stream (D2).
-	_ = rc.SetWriteDeadline(time.Time{})
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache, no-store")
@@ -240,7 +239,11 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	subID, ch, replay, headID, cachedColab := s.cfg.SSE.subscribe(lastID)
 	defer s.cfg.SSE.unsubscribe(subID)
 
-	if !s.writeInitialSSE(w, rc, headID, cachedColab, replay) {
+	snapshotID := headID
+	if len(replay) > 0 {
+		snapshotID = lastID
+	}
+	if !s.writeInitialSSE(w, rc, snapshotID, cachedColab, replay) {
 		return
 	}
 

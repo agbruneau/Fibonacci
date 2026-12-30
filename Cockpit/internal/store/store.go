@@ -266,60 +266,22 @@ func matchesFilter(job *domain.JobDTO, engFilter, statusFilter string, minN, max
 	return true
 }
 
-// FormatCSV serializes jobs as RFC 4180 CSV with all uint64 fields encoded as decimal strings.
+// FormatCSV serializes jobs as RFC 4180 CSV with all uint64 fields encoded as
+// decimal strings, full Fibonacci + Lucas pair fields preserved, and spreadsheet
+// formula prefixes neutralized (CWE-1236).
 func FormatCSV(jobs []domain.JobDTO) ([]byte, error) {
 	var buf bytes.Buffer
 	w := csv.NewWriter(&buf)
 	header := []string{
 		"job_id", "status", "sequence", "n", "list", "range", "targets",
-		"sci", "fibc_sha256", "proof_status", "elapsed_ms",
-		"created_at", "finished_at", "error",
+		"sci", "fibc_sha256", "lucas_sci", "lucc_sha256", "lucas_identity_ok",
+		"proof_status", "elapsed_ms", "created_at", "finished_at", "error",
 	}
 	if err := w.Write(header); err != nil {
 		return nil, err
 	}
 	for i := range jobs {
-		j := &jobs[i]
-		seq := j.Sequence
-		if seq == "" {
-			seq = domain.SequenceFib
-		}
-		var targetIDs, scis, hashes, proofs []string
-		for k := range j.Targets {
-			t := &j.Targets[k]
-			targetIDs = append(targetIDs, t.TargetID)
-			switch {
-			case t.Sci != "":
-				scis = append(scis, t.Sci)
-			case t.LucasSci != "":
-				scis = append(scis, t.LucasSci)
-			}
-			switch {
-			case t.FIBCSHA256 != "":
-				hashes = append(hashes, t.FIBCSHA256)
-			case t.LUCCSHA256 != "":
-				hashes = append(hashes, t.LUCCSHA256)
-			}
-			if t.ProofStatus != "" {
-				proofs = append(proofs, t.ProofStatus)
-			}
-		}
-		row := []string{
-			j.JobID,
-			j.Status,
-			seq,
-			strconv.FormatUint(j.N, 10),
-			j.List,
-			j.Range,
-			strings.Join(targetIDs, ";"),
-			strings.Join(scis, ";"),
-			strings.Join(hashes, ";"),
-			strings.Join(proofs, ";"),
-			strconv.FormatUint(j.ElapsedMS, 10),
-			j.CreatedAt,
-			j.FinishedAt,
-			j.Error,
-		}
+		row := formatJobCSVRow(&jobs[i])
 		if err := w.Write(row); err != nil {
 			return nil, err
 		}
@@ -329,6 +291,81 @@ func FormatCSV(jobs []domain.JobDTO) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+func formatJobCSVRow(j *domain.JobDTO) []string {
+	seq := j.Sequence
+	if seq == "" {
+		seq = domain.SequenceFib
+	}
+	targetIDs := make([]string, 0, len(j.Targets))
+	var scis, fibHashes, lucasScis, lucasHashes, lucasIDs, proofs []string
+	for k := range j.Targets {
+		t := &j.Targets[k]
+		targetIDs = append(targetIDs, t.TargetID)
+		if t.Sci != "" {
+			scis = append(scis, t.Sci)
+		}
+		if t.FIBCSHA256 != "" {
+			fibHashes = append(fibHashes, t.FIBCSHA256)
+		}
+		if t.LucasSci != "" {
+			lucasScis = append(lucasScis, t.LucasSci)
+		}
+		if t.LUCCSHA256 != "" {
+			lucasHashes = append(lucasHashes, t.LUCCSHA256)
+		}
+		if t.LucasIdentityOK != nil {
+			lucasIDs = append(lucasIDs, strconv.FormatBool(*t.LucasIdentityOK))
+		}
+		if t.ProofStatus != "" {
+			proofs = append(proofs, t.ProofStatus)
+		}
+	}
+	row := []string{
+		j.JobID,
+		j.Status,
+		seq,
+		strconv.FormatUint(j.N, 10),
+		j.List,
+		j.Range,
+		strings.Join(targetIDs, ";"),
+		strings.Join(scis, ";"),
+		strings.Join(fibHashes, ";"),
+		strings.Join(lucasScis, ";"),
+		strings.Join(lucasHashes, ";"),
+		strings.Join(lucasIDs, ";"),
+		strings.Join(proofs, ";"),
+		strconv.FormatUint(j.ElapsedMS, 10),
+		j.CreatedAt,
+		j.FinishedAt,
+		j.Error,
+	}
+	for i := range row {
+		row[i] = sanitizeCSVCell(row[i])
+	}
+	return row
+}
+
+// sanitizeCSVCell neutralizes spreadsheet formula injection (CWE-1236) by
+// prefixing cells that begin with formula trigger characters with a single quote.
+func sanitizeCSVCell(s string) string {
+	if s == "" {
+		return s
+	}
+	switch s[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + s
+	default:
+		trimmed := strings.TrimLeft(s, " \t\r\n")
+		if trimmed != "" {
+			switch trimmed[0] {
+			case '=', '+', '-', '@':
+				return "'" + s
+			}
+		}
+		return s
+	}
 }
 
 func cloneJob(job domain.JobDTO) domain.JobDTO {

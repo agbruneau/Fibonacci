@@ -45,11 +45,14 @@ func (s *Server) handleBuild(w http.ResponseWriter, r *http.Request) {
 	}
 	job, err := s.cfg.Scheduler.SubmitBuild(target)
 	if err != nil {
-		if errors.Is(err, scheduler.ErrQueueFull) {
+		switch {
+		case errors.Is(err, scheduler.ErrQueueFull):
 			writeAPIError(w, http.StatusTooManyRequests, domain.ErrCodeQueueFull, err.Error())
-			return
+		case errors.Is(err, scheduler.ErrShuttingDown):
+			writeAPIError(w, http.StatusServiceUnavailable, domain.ErrCodeRuntimeIO, err.Error())
+		default:
+			writeAPIError(w, s.checkBuildTargetErr(err), domain.ErrCodeUsage, err.Error())
 		}
-		writeAPIError(w, s.checkBuildTargetErr(err), domain.ErrCodeUsage, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusAccepted, job)
@@ -70,7 +73,7 @@ func (s *Server) handleDoctor(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePlan(w http.ResponseWriter, r *http.Request) {
 	var req domain.PlanRequestDTO
 	if err := decodeStrictJSON(w, r, &req); err != nil {
-		writeAPIError(w, http.StatusBadRequest, domain.ErrCodeUsage, "invalid JSON payload: "+err.Error())
+		writeDecodeError(w, err)
 		return
 	}
 	if s.cfg.Runner == nil {
@@ -86,16 +89,25 @@ func (s *Server) handlePlan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
+	kind := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("kind")))
+	switch kind {
+	case "", "all", domain.JobKindCompute, domain.JobKindBuild:
+	default:
+		writeAPIError(w, http.StatusBadRequest, domain.ErrCodeUsage, "invalid kind (allowed: all, compute, build)")
+		return
+	}
+	limit := 50
+	if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
+		parsed, err := strconv.Atoi(rawLim)
+		if err != nil || parsed <= 0 || parsed > domain.MaxListQueryLimit {
+			writeAPIError(w, http.StatusBadRequest, domain.ErrCodeUsage, "limit must be an integer in [1, 1000]")
+			return
+		}
+		limit = parsed
+	}
 	if s.cfg.Scheduler == nil {
 		writeJSON(w, http.StatusOK, domain.JobListDTO{Jobs: []domain.JobDTO{}})
 		return
-	}
-	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
-	limit := 50
-	if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
-		if parsed, err := strconv.Atoi(rawLim); err == nil && parsed > 0 {
-			limit = parsed
-		}
 	}
 	writeJSON(w, http.StatusOK, domain.JobListDTO{
 		Jobs: s.cfg.Scheduler.List(kind, limit),
@@ -105,7 +117,7 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 	var req domain.CreateJobRequestDTO
 	if err := decodeStrictJSON(w, r, &req); err != nil {
-		writeAPIError(w, http.StatusBadRequest, domain.ErrCodeUsage, "invalid JSON payload: "+err.Error())
+		writeDecodeError(w, err)
 		return
 	}
 	if err := domain.ValidateCreateJobRequest(&req); err != nil {
@@ -118,11 +130,14 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 	}
 	job, err := s.cfg.Scheduler.SubmitCompute(req)
 	if err != nil {
-		if errors.Is(err, scheduler.ErrQueueFull) {
+		switch {
+		case errors.Is(err, scheduler.ErrQueueFull):
 			writeAPIError(w, http.StatusTooManyRequests, domain.ErrCodeQueueFull, err.Error())
-			return
+		case errors.Is(err, scheduler.ErrShuttingDown):
+			writeAPIError(w, http.StatusServiceUnavailable, domain.ErrCodeRuntimeIO, err.Error())
+		default:
+			writeAPIError(w, http.StatusBadRequest, domain.ErrCodeUsage, err.Error())
 		}
-		writeAPIError(w, http.StatusBadRequest, domain.ErrCodeUsage, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusAccepted, job)

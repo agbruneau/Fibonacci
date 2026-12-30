@@ -73,8 +73,17 @@ func TestDiscoverWindowsLinuxAndDarwin(t *testing.T) {
 	if !strings.Contains(dto.WSLGoPath, "go1.27.5") {
 		t.Errorf("unexpected WSLGoPath: %q", dto.WSLGoPath)
 	}
-	if !dto.Engines.CPU.Present || !dto.Engines.GPU.Present || !dto.Engines.Colab.Present {
-		t.Errorf("expected all 3 engines present: %+v", dto.Engines)
+	if !dto.Engines.CPU.Present || !dto.Engines.CPU.Ready || !dto.Engines.GPU.Present || !dto.Engines.GPU.Ready || !dto.Engines.Colab.Present || !dto.Engines.Colab.Ready {
+		t.Errorf("expected all 3 engines present and ready: %+v", dto.Engines)
+	}
+	// B-6a: directory exists with 0 binaries -> Present=true, Ready=false.
+	emptyColabRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(emptyColabRoot, "Colab"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dtoNotReady := discovery.New(emptyColabRoot).WithOverrides("darwin", func(string) (string, error) { return "", errors.New("no") }, nil, nil).Discover(t.Context())
+	if !dtoNotReady.Engines.Colab.Present || dtoNotReady.Engines.Colab.Ready {
+		t.Errorf("B-6a: expected Colab Present=true Ready=false when binaries missing, got %+v", dtoNotReady.Engines.Colab)
 	}
 	if len(dto.Engines.CPU.Binaries) != 2 || !dto.Engines.CPU.Binaries[0].Exists || !dto.Engines.CPU.Binaries[1].Exists {
 		t.Errorf("unexpected CPU binaries: %+v", dto.Engines.CPU.Binaries)
@@ -331,5 +340,55 @@ func TestDiscoverySanitizesEngineEnv(t *testing.T) {
 	svc := discovery.New(realRoot)
 	if err := svc.Build(t.Context(), domain.BuildCPUWin, nil); err != nil {
 		t.Errorf("real Build with sanitized env and GOFLAGS failed: %v", err)
+	}
+}
+
+func TestDrainBoundedLinesAndSupervisedRunner(t *testing.T) {
+	t.Parallel()
+
+	// #36 #15: > 64 KiB single line must drain completely without deadlocking and truncate cleanly.
+	hugeLine := strings.Repeat("A", 128*1024) + "\nnext-line\r\n"
+	var lines []string
+	discovery.DrainBoundedLines(strings.NewReader(hugeLine), func(line string) {
+		lines = append(lines, line)
+	})
+	if len(lines) != 2 || !strings.HasSuffix(lines[0], "...[truncated]") || lines[1] != "next-line" {
+		t.Fatalf("DrainBoundedLines unexpected lines: len=%d firstSuffix=%v second=%q",
+			len(lines), len(lines) > 0 && strings.HasSuffix(lines[0], "...[truncated]"), func() string {
+				if len(lines) > 1 {
+					return lines[1]
+				}
+				return ""
+			}())
+	}
+
+	// #36 #15: WithSupervisedRunner routes Windows WSL builds with useWSL=true and local builds with useWSL=false.
+	root := setupFakeMonorepo(t)
+	if len(root) >= 2 && root[1] == ':' {
+		type supCall struct {
+			useWSL bool
+			wslBin string
+			bin    string
+			args   []string
+		}
+		var supCalls []supCall
+		svc := discovery.New(root).WithOverrides(
+			"windows",
+			func(name string) (string, error) { return name, nil },
+			nil,
+			func(_ context.Context, _ string, _ []string) (string, error) { return "/usr/local/go/bin/go", nil },
+		).WithSupervisedRunner(func(_ context.Context, useWSL bool, wslBin, bin string, args, _ []string, _ func(string, string)) error {
+			supCalls = append(supCalls, supCall{useWSL: useWSL, wslBin: wslBin, bin: bin, args: slices.Clone(args)})
+			return nil
+		})
+		if err := svc.Build(t.Context(), domain.BuildCPUWin, nil); err != nil {
+			t.Fatalf("supervised cpu-win: %v", err)
+		}
+		if err := svc.Build(t.Context(), domain.BuildGPUCUDA, nil); err != nil {
+			t.Fatalf("supervised gpu-cuda: %v", err)
+		}
+		if len(supCalls) != 2 || supCalls[0].useWSL || !supCalls[1].useWSL || supCalls[1].bin != "/usr/bin/make" {
+			t.Fatalf("unexpected supervised build routing: %+v", supCalls)
+		}
 	}
 }

@@ -21,6 +21,7 @@ import type {
   DoctorDTO,
   HealthDTO,
   JobDTO,
+  JobStatus,
 } from '../types/api';
 import type { CockpitSSEEvent, SSEConnectionState, SSETargetProgressPayload } from '../types/sse';
 
@@ -69,14 +70,96 @@ export function formatErrorMessage(err: unknown, fallback = 'Erreur inattendue.'
   return fallback;
 }
 
+const JOB_STATUS_RANK: Readonly<Record<JobStatus, number>> = {
+  queued: 0,
+  running: 1,
+  completed: 2,
+  failed: 2,
+  canceled: 2,
+};
+
+function jobStatusRank(status: JobStatus): number {
+  return JOB_STATUS_RANK[status] ?? 0;
+}
+
+function countTargetsAtLeast(job: JobDTO, minRank: number): number {
+  let count = 0;
+  for (const target of job.targets) {
+    if (jobStatusRank(target.status) >= minRank) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * Monotonic merge between two snapshots of the same job:
+ * queued (0) < running (1) < completed|failed|canceled (2).
+ * Prevents a slower HTTP 202 response or stale snapshot from regressing a fast
+ * job that already advanced or completed via live SSE.
+ */
+export function selectMoreAdvancedJob(existing: JobDTO, incoming: JobDTO): JobDTO {
+  const existingRank = jobStatusRank(existing.status);
+  const incomingRank = jobStatusRank(incoming.status);
+  if (incomingRank < existingRank) {
+    return existing;
+  }
+  if (incomingRank > existingRank) {
+    return incoming;
+  }
+  if (existingRank >= 2) {
+    if (existing.finished_at && !incoming.finished_at) {
+      return existing;
+    }
+    return incoming;
+  }
+  const existingTerminal = countTargetsAtLeast(existing, 2);
+  const incomingTerminal = countTargetsAtLeast(incoming, 2);
+  if (incomingTerminal < existingTerminal) {
+    return existing;
+  }
+  const existingActive = countTargetsAtLeast(existing, 1);
+  const incomingActive = countTargetsAtLeast(incoming, 1);
+  if (incomingActive < existingActive) {
+    return existing;
+  }
+  return incoming;
+}
+
 export function mergeJobList(prev: readonly JobDTO[], incoming: JobDTO): JobDTO[] {
   const idx = prev.findIndex((j) => j.job_id === incoming.job_id);
   if (idx === -1) {
     return [incoming, ...prev].slice(0, 100);
   }
   const copy = prev.slice();
-  copy[idx] = incoming;
+  const existing = copy[idx]!;
+  copy[idx] = selectMoreAdvancedJob(existing, incoming);
   return copy;
+}
+
+export function mergeJobBatch(prev: readonly JobDTO[], incomingList: readonly JobDTO[]): JobDTO[] {
+  const byId = new Map<string, JobDTO>();
+  for (const job of prev) {
+    byId.set(job.job_id, job);
+  }
+  const orderedIds: string[] = [];
+  const seen = new Set<string>();
+  for (const incoming of incomingList) {
+    const existing = byId.get(incoming.job_id);
+    const merged = existing ? selectMoreAdvancedJob(existing, incoming) : incoming;
+    byId.set(incoming.job_id, merged);
+    if (!seen.has(incoming.job_id)) {
+      seen.add(incoming.job_id);
+      orderedIds.push(incoming.job_id);
+    }
+  }
+  for (const job of prev) {
+    if (!seen.has(job.job_id)) {
+      seen.add(job.job_id);
+      orderedIds.push(job.job_id);
+    }
+  }
+  return orderedIds.slice(0, 100).map((id) => byId.get(id)!);
 }
 
 export function collectJobLogs(
@@ -134,23 +217,28 @@ export function CockpitProvider({
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
 
   const announceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (announceTimerRef.current !== null) {
+        clearTimeout(announceTimerRef.current);
+      }
+    };
+  }, []);
 
   const announce = useCallback((msg: string) => {
     if (announceTimerRef.current !== null) {
       clearTimeout(announceTimerRef.current);
     }
     announceTimerRef.current = setTimeout(() => {
-      setAnnouncement(msg);
+      if (mountedRef.current) {
+        setAnnouncement(msg);
+      }
       announceTimerRef.current = null;
     }, 60);
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (announceTimerRef.current !== null) {
-        clearTimeout(announceTimerRef.current);
-      }
-    };
   }, []);
 
   const clearCriticalError = useCallback(() => {
@@ -159,6 +247,12 @@ export function CockpitProvider({
 
   const reportError = useCallback(
     (err: unknown, fallback = 'Erreur de communication avec le serveur FibCockpit.') => {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
+      if (!mountedRef.current) {
+        return;
+      }
       const msg = formatErrorMessage(err, fallback);
       setCriticalError(msg);
       announce(msg);
@@ -201,26 +295,37 @@ export function CockpitProvider({
   const refreshAll = useCallback(async () => {
     setLoadingInitial(true);
     const healthPromise = apiClient.getHealth().then((data) => {
-      setHealth(data);
+      if (mountedRef.current) {
+        setHealth(data);
+      }
       return data;
     });
     const discPromise = apiClient.getDiscovery().then((data) => {
-      setDiscovery(data);
+      if (mountedRef.current) {
+        setDiscovery(data);
+      }
       return data;
     });
     const jobsPromise = apiClient.listJobs('all', 50).then((data) => {
-      setJobs(data.jobs ?? []);
+      if (mountedRef.current) {
+        setJobs((prev) => mergeJobBatch(prev, data.jobs ?? []));
+      }
       return data;
     });
     const docPromise = apiClient.getDoctor().then((data) => {
-      setDoctor(data);
-      if (data.colab) {
-        setColabStatus(data.colab);
+      if (mountedRef.current) {
+        setDoctor(data);
+        if (data.colab) {
+          setColabStatus(data.colab);
+        }
       }
       return data;
     });
 
     const results = await Promise.allSettled([healthPromise, discPromise, docPromise, jobsPromise]);
+    if (!mountedRef.current) {
+      return;
+    }
     const firstFailure = results.find(
       (r): r is PromiseRejectedResult => r.status === 'rejected',
     );
@@ -241,7 +346,7 @@ export function CockpitProvider({
       switch (evt.type) {
         case 'snapshot':
           if (Array.isArray(evt.data.jobs)) {
-            setJobs(evt.data.jobs);
+            setJobs((prev) => mergeJobBatch(prev, evt.data.jobs));
           }
           if (evt.data.colab) {
             setColabStatus(evt.data.colab);

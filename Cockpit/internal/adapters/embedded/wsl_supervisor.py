@@ -13,6 +13,7 @@ import json
 import math
 import os
 import re
+import select
 import shutil
 import signal
 import subprocess
@@ -30,6 +31,7 @@ MAX_GRACE_SECONDS = 120.0
 
 
 def parse_args(argv):
+    ensure_dirs = []
     cleanup_dirs = []
     list_checkpoints = False
     cleanup_only = False
@@ -43,6 +45,10 @@ def parse_args(argv):
         if argv[idx] == "--cleanup-only":
             cleanup_only = True
             idx += 1
+            continue
+        if argv[idx] == "--ensure-dir" and idx + 1 < len(argv):
+            ensure_dirs.append(argv[idx + 1])
+            idx += 2
             continue
         if argv[idx] == "--cleanup-dir" and idx + 1 < len(argv):
             cleanup_dirs.append(argv[idx + 1])
@@ -67,7 +73,7 @@ def parse_args(argv):
             idx += 1
             break
         break
-    return cleanup_dirs, list_checkpoints, cleanup_only, grace_seconds, argv[idx:]
+    return ensure_dirs, cleanup_dirs, list_checkpoints, cleanup_only, grace_seconds, argv[idx:]
 
 
 def is_allowed_cleanup_path(path):
@@ -94,6 +100,29 @@ def is_allowed_cleanup_path(path):
     except ValueError:
         return False
     return common == base_real and target_real != base_real
+
+
+def safe_ensure_dirs(dirs):
+    if not dirs:
+        return []
+    base_dir = ALLOWED_CLEANUP_PREFIX.rstrip("/")
+    if os.path.islink(base_dir):
+        return [f"wsl_supervisor: base directory {base_dir} is a symlink"]
+    try:
+        os.makedirs(base_dir, mode=0o700, exist_ok=True)
+    except OSError as exc:
+        return [f"wsl_supervisor: mkdir {base_dir}: {exc}"]
+    errors = []
+    for d in dirs:
+        if not is_allowed_cleanup_path(d):
+            errors.append(f"wsl_supervisor: disallowed ensure-dir {d}")
+            continue
+        norm = os.path.normpath(d)
+        try:
+            os.makedirs(norm, mode=0o700, exist_ok=True)
+        except OSError as exc:
+            errors.append(f"wsl_supervisor: mkdir {norm}: {exc}")
+    return errors
 
 
 def safe_cleanup(dirs):
@@ -204,7 +233,7 @@ def terminate_group(pgid, proc, grace_seconds=GRACE_SECONDS):
 
 def main():
     try:
-        cleanup_dirs, list_checkpoints, cleanup_only, grace_seconds, cmd = parse_args(sys.argv[1:])
+        ensure_dirs, cleanup_dirs, list_checkpoints, cleanup_only, grace_seconds, cmd = parse_args(sys.argv[1:])
     except ValueError as exc:
         sys.stderr.write(f"wsl_supervisor: {exc}\n")
         return 2
@@ -219,6 +248,12 @@ def main():
         sys.stderr.write("wsl_supervisor: missing command\n")
         return 2
 
+    ensure_errs = safe_ensure_dirs(ensure_dirs)
+    if ensure_errs:
+        for msg in ensure_errs:
+            sys.stderr.write(msg + "\n")
+        return 1
+
     proc = subprocess.Popen(
         cmd,
         stdin=subprocess.DEVNULL,
@@ -226,16 +261,28 @@ def main():
     )
     pgid = proc.pid
     stop_event = threading.Event()
+    wake_r, wake_w = os.pipe()
+    try:
+        stdin_fd = sys.stdin.fileno()
+    except Exception:
+        stdin_fd = -1
 
     def watch_stdin():
+        if stdin_fd < 0:
+            return
         try:
             while not stop_event.is_set():
-                chunk = sys.stdin.buffer.read(1)
-                if not chunk:
-                    terminate_group(pgid, proc, grace_seconds)
+                readable, _, _ = select.select([stdin_fd, wake_r], [], [])
+                if wake_r in readable or stop_event.is_set():
                     return
-        except Exception:
-            terminate_group(pgid, proc, grace_seconds)
+                if stdin_fd in readable:
+                    chunk = os.read(stdin_fd, 1)
+                    if not chunk:
+                        terminate_group(pgid, proc, grace_seconds)
+                        return
+        except OSError:
+            if not stop_event.is_set():
+                terminate_group(pgid, proc, grace_seconds)
 
     def handle_signal(_signum, _frame):
         terminate_group(pgid, proc, grace_seconds)
@@ -243,13 +290,23 @@ def main():
     signal.signal(signal.SIGTERM, handle_signal)
     signal.signal(signal.SIGINT, handle_signal)
 
-    watcher = threading.Thread(target=watch_stdin, daemon=True)
+    watcher = threading.Thread(target=watch_stdin, daemon=False)
     watcher.start()
 
     try:
         rc = proc.wait()
     finally:
         stop_event.set()
+        try:
+            os.write(wake_w, b"x")
+        except OSError:
+            pass
+        watcher.join(timeout=2.0)
+        for fd in (wake_r, wake_w):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         safe_cleanup(cleanup_dirs)
 
     if rc < 0:

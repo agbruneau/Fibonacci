@@ -1716,3 +1716,112 @@ func TestExtractStructuredErrorCodePriority(t *testing.T) {
 		t.Errorf("expected fallback to stderr heuristic ERR_PREFLIGHT_DISK, got %q", norm)
 	}
 }
+
+func TestB9B10B11WSLSupervisorCleanShutdownEnsureDirAndPlanWarnings(t *testing.T) {
+	t.Parallel()
+
+	// 1. B-10: planGPU and planColab NEVER return feasible=false with empty warnings or empty reason.
+	rPlanFail := adapters.New(t.TempDir(), nil).WithTestConfig("linux", func(_ context.Context, spec adapters.ProcessSpec) adapters.ProcessResult {
+		if slices.Contains(spec.Args, "--gpu-profile") {
+			return adapters.ProcessResult{ExitCode: 4, Stdout: []byte(`{"n":"100","feasible":false}`), Stderr: "colab budget exceeded"}
+		}
+		return adapters.ProcessResult{ExitCode: 4, Stdout: []byte(`{"n":100,"regime":"R2","engine":"cuda","ok":true}`), Stderr: "worker exited non-zero"}
+	}, adapters.BinaryOverrides{})
+	pResp, err := rPlanFail.Plan(t.Context(), domain.PlanRequestDTO{N: "100", Targets: []string{domain.TargetGPUCUDA, domain.TargetColabGPU}})
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	if pResp.GPU == nil || pResp.GPU.Feasible || pResp.GPU.Reason == "" || len(pResp.GPU.Warnings) == 0 {
+		t.Fatalf("B-10 GPU plan must emit non-empty reason & warnings on !feasible: %+v", pResp.GPU)
+	}
+	if pResp.Colab == nil || pResp.Colab.Feasible || pResp.Colab.Reason == "" || len(pResp.Colab.Warnings) == 0 {
+		t.Fatalf("B-10 Colab plan must emit non-empty reason & warnings on !feasible: %+v", pResp.Colab)
+	}
+
+	// 2. #36 #1: multi-GPU list mode writes engine-prefixed certs; distinct Colab targets use distinct cert names.
+	art := openArtifactsForTest(t)
+	seenGPUPaths := make([]string, 0, 2)
+	seenColabPaths := make([]string, 0, 2)
+	rMulti := adapters.New(t.TempDir(), art).WithTestConfig("linux", func(_ context.Context, spec adapters.ProcessSpec) adapters.ProcessResult {
+		if slices.Contains(spec.Args, "list") {
+			return adapters.ProcessResult{Stdout: []byte(`{"targets":[10],"engine":"inproc","regime":"R1","disk_released":true,"items":[{"n":10,"bitlen":6,"limbs":1,"sci":"5.5e+1","sci_precision":7,"fibc_sha256":"aa","certificate":{"cert_version":"1.1","n":10}}]}`)}
+		}
+		if idx := slices.Index(spec.Args, "--cert-out"); idx >= 0 && idx+1 < len(spec.Args) {
+			seenColabPaths = append(seenColabPaths, spec.Args[idx+1])
+		}
+		return adapters.ProcessResult{Stdout: []byte(`{"ok":true,"bitlen":"6","limbs":"1","sci":"5.5e+1","remote_purged":true}`)}
+	}, adapters.BinaryOverrides{})
+	multiReq := domain.CreateJobRequestDTO{
+		List: "10",
+		Targets: []domain.TargetSpecDTO{
+			{TargetID: domain.TargetGPUInproc},
+			{TargetID: domain.TargetGPUCPU},
+		},
+	}
+	r1 := rMulti.ExecuteTarget(t.Context(), "job_mlist", multiReq, multiReq.Targets[0], adapters.ExecutionCallbacks{})
+	r2 := rMulti.ExecuteTarget(t.Context(), "job_mlist", multiReq, multiReq.Targets[1], adapters.ExecutionCallbacks{})
+	seenGPUPaths = append(seenGPUPaths, r1.CertArtifactID, r2.CertArtifactID)
+	if r1.CertArtifactID == "" || r2.CertArtifactID == "" || r1.CertArtifactID == r2.CertArtifactID {
+		t.Fatalf("#36 #1 multi-GPU list certs collided: %v", seenGPUPaths)
+	}
+	_ = rMulti.ExecuteTarget(t.Context(), "job_mcol", domain.CreateJobRequestDTO{N: "10"}, domain.TargetSpecDTO{TargetID: domain.TargetColabGPU, GPUTier: "L4", ConfirmSpendCU: true}, adapters.ExecutionCallbacks{})
+	_ = rMulti.ExecuteTarget(t.Context(), "job_mcol", domain.CreateJobRequestDTO{N: "10"}, domain.TargetSpecDTO{TargetID: domain.TargetColabCPU, GPUTier: "L4", ConfirmSpendCU: true}, adapters.ExecutionCallbacks{})
+	if len(seenColabPaths) != 2 || seenColabPaths[0] == seenColabPaths[1] {
+		t.Fatalf("#36 #1 distinct Colab target certs collided: %v", seenColabPaths)
+	}
+
+	// 3. B-11: prepareWSLGPURun populates EnsureWSLDirs for spill + checkpoint directories.
+	var sawEnsure []string
+	rWinWSL := adapters.New(t.TempDir(), art).WithTestConfig("windows", func(_ context.Context, spec adapters.ProcessSpec) adapters.ProcessResult {
+		sawEnsure = slices.Clone(spec.EnsureWSLDirs)
+		return adapters.ProcessResult{Stdout: []byte(`{"n":100,"regime":"R2","engine":"cuda","bitlen":69,"limbs":2,"fibc_sha256":"aa","sci":"3.54e+20","sci_precision":7,"disk_released":true,"certificate":{"cert_version":"1.1"}}`)}
+	}, adapters.BinaryOverrides{WSLBin: "wsl.exe"})
+	if filepath.VolumeName(t.TempDir()) != "" {
+		_ = rWinWSL.ExecuteTarget(t.Context(), "job_b11", domain.CreateJobRequestDTO{N: "100"}, domain.TargetSpecDTO{TargetID: domain.TargetGPUCUDA, CheckpointPolicy: "auto", KeepCheckpoints: true}, adapters.ExecutionCallbacks{})
+		if !slices.Contains(sawEnsure, "/var/tmp/fibcockpit/spill/job_b11") || !slices.Contains(sawEnsure, "/var/tmp/fibcockpit/checkpoints/job_b11") {
+			t.Fatalf("B-11 EnsureWSLDirs missing spill/checkpoints: %v", sawEnsure)
+		}
+	}
+
+	// 4. Real Python B-9 (clean shutdown with 0 Fatal Python error) + B-11 (--ensure-dir creates missing parent/leaf & rejects outside path).
+	pyBin, pyPrefix := resolveWSLPythonLauncher(t)
+	script := adapters.WSLSupervisorScript()
+	tag := fmt.Sprintf("test_b9_b11_%d", time.Now().UnixNano())
+	ensureTarget := "/var/tmp/fibcockpit/checkpoints/" + tag
+	t.Cleanup(func() {
+		cleanPy := fmt.Sprintf("import shutil; shutil.rmtree(%q, ignore_errors=True)", ensureTarget)
+		args := append(slices.Clone(pyPrefix), "-c", cleanPy)
+		_ = exec.CommandContext(context.Background(), pyBin, args...).Run()
+	})
+
+	// Run --ensure-dir + fast command via real stdin pipe (B-9 + B-11).
+	for i := range 3 {
+		args := append(slices.Clone(pyPrefix), "-c", script,
+			"--ensure-dir", ensureTarget,
+			"--", "/usr/bin/python3", "-I", "-c", fmt.Sprintf("import os; assert os.path.isdir(%q); print('ok-%d')", ensureTarget, i))
+		cmd := exec.CommandContext(t.Context(), pyBin, args...)
+		stdinPipe, pErr := cmd.StdinPipe()
+		if pErr != nil {
+			t.Fatalf("stdin pipe: %v", pErr)
+		}
+		var outBuf, errBuf strings.Builder
+		cmd.Stdout = &outBuf
+		cmd.Stderr = &errBuf
+		if sErr := cmd.Start(); sErr != nil {
+			_ = stdinPipe.Close()
+			t.Fatalf("start wsl_supervisor run %d: %v", i, sErr)
+		}
+		wErr := cmd.Wait()
+		_ = stdinPipe.Close()
+		if wErr != nil || strings.Contains(errBuf.String(), "Fatal Python error") || !strings.Contains(outBuf.String(), fmt.Sprintf("ok-%d", i)) {
+			t.Fatalf("B-9/B-11 run %d failed: err=%v stdout=%q stderr=%q", i, wErr, outBuf.String(), errBuf.String())
+		}
+	}
+
+	// Disallowed --ensure-dir outside /var/tmp/fibcockpit/ must fail cleanly with exit 1.
+	badArgs := append(slices.Clone(pyPrefix), "-c", script, "--ensure-dir", "/tmp/outside_escape", "--", "/bin/true")
+	badOut, badErr := exec.CommandContext(t.Context(), pyBin, badArgs...).CombinedOutput()
+	if badErr == nil || !strings.Contains(string(badOut), "disallowed ensure-dir") {
+		t.Fatalf("B-11 disallowed --ensure-dir must fail: err=%v out=%q", badErr, string(badOut))
+	}
+}

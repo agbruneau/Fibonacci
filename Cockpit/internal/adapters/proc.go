@@ -68,6 +68,7 @@ type ProcessSpec struct {
 	Bin            string
 	Args           []string
 	Mode           ProcessMode
+	EnsureWSLDirs  []string
 	CleanupWSLDirs []string
 	GracePeriod    time.Duration
 	ExtraEnv       []string
@@ -91,13 +92,22 @@ type ProcessExecutor func(ctx context.Context, spec ProcessSpec) ProcessResult
 
 // BuildWSLSupervisedCommand builds argv for wsl.exe -e /usr/bin/python3 -I -c <script> ...
 func BuildWSLSupervisedCommand(wslBin, targetBin string, targetArgs, cleanupDirs []string, gracePeriod time.Duration) (bin string, args []string) {
+	return buildWSLSupervisedCommandWithEnsure(wslBin, targetBin, targetArgs, nil, cleanupDirs, gracePeriod)
+}
+
+func buildWSLSupervisedCommandWithEnsure(wslBin, targetBin string, targetArgs, ensureDirs, cleanupDirs []string, gracePeriod time.Duration) (bin string, args []string) {
 	if wslBin == "" {
 		wslBin = "wsl.exe"
 	}
 	innerGrace := clampWSLGracePeriod(gracePeriod)
-	args = make([]string, 0, 10+len(cleanupDirs)*2+len(targetArgs))
+	args = make([]string, 0, 10+len(ensureDirs)*2+len(cleanupDirs)*2+len(targetArgs))
 	args = append(args, "-e", "/usr/bin/python3", "-I", "-c", wslSupervisorScript,
 		"--grace-seconds", strconv.FormatFloat(innerGrace.Seconds(), 'f', 1, 64))
+	for _, d := range ensureDirs {
+		if d != "" {
+			args = append(args, "--ensure-dir", d)
+		}
+	}
 	for _, d := range cleanupDirs {
 		if d != "" {
 			args = append(args, "--cleanup-dir", d)
@@ -258,7 +268,7 @@ func buildSupervisedCmd(
 	bin := spec.Bin
 	args := spec.Args
 	if spec.Mode == ProcessModeWSLSupervised {
-		bin, args = BuildWSLSupervisedCommand(spec.WSLBinary, spec.Bin, spec.Args, spec.CleanupWSLDirs, spec.GracePeriod)
+		bin, args = buildWSLSupervisedCommandWithEnsure(spec.WSLBinary, spec.Bin, spec.Args, spec.EnsureWSLDirs, spec.CleanupWSLDirs, spec.GracePeriod)
 	}
 
 	cmd := exec.CommandContext(procCtx, bin, args...)

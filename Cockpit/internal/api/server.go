@@ -169,6 +169,7 @@ func NewServer(cfg Config) (*Server, error) {
 	mux.HandleFunc("DELETE /api/v1/checkpoints/{id}", s.handleDeleteCheckpoint)
 	mux.HandleFunc("GET /api/v1/history", s.handleHistory)
 	mux.HandleFunc("GET /api/v1/events", s.handleEvents)
+	mux.HandleFunc("/api/v1/", s.handleAPINotFound)
 
 	// Embedded SPA or dev fallback on non-API routes.
 	mux.Handle("/", cfg.UIHandler)
@@ -221,6 +222,23 @@ func decodeStrictJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 		return errors.New("unexpected trailing JSON content")
 	}
 	return nil
+}
+
+func (s *Server) handleAPINotFound(w http.ResponseWriter, _ *http.Request) {
+	writeAPIError(w, http.StatusNotFound, domain.ErrCodeNotFound, "API route not found")
+}
+
+func disableWriteTimeout(w http.ResponseWriter) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+}
+
+func writeDecodeError(w http.ResponseWriter, err error) {
+	var maxBytesErr *http.MaxBytesError
+	if errors.As(err, &maxBytesErr) {
+		writeAPIError(w, http.StatusRequestEntityTooLarge, domain.ErrCodeUsage, "request body exceeds 1 MiB limit")
+		return
+	}
+	writeAPIError(w, http.StatusBadRequest, domain.ErrCodeUsage, "invalid JSON payload: "+err.Error())
 }
 
 func (s *Server) checkBuildTargetErr(err error) int {

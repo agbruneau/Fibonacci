@@ -9,12 +9,14 @@ import {
   HistoryIcon,
   MenuIcon,
   ShieldIcon,
+  SidebarIcon,
   StudioIcon,
 } from './components/Icons';
 import { JobsDrawer } from './components/JobsDrawer';
 import { StatusBadge } from './components/StatusBadge';
 import { ThemeToggle } from './components/ThemeToggle';
 import { CockpitProvider, useCockpit, type RouteID } from './context/CockpitContext';
+import { getEngineAvailability, type EngineAvailability } from './lib/validators';
 import { CPUView } from './views/CPUView';
 import { ColabView } from './views/ColabView';
 import { DashboardView } from './views/DashboardView';
@@ -49,6 +51,19 @@ export function parseRouteFromHash(hash: string): RouteID {
   return 'dashboard';
 }
 
+function engineBadgeProps(avail: EngineAvailability): { status: string; label: string } {
+  switch (avail) {
+    case 'ready':
+      return { status: 'ok', label: 'OK' };
+    case 'unbuilt':
+      return { status: 'warning', label: 'À compiler' };
+    case 'missing':
+      return { status: 'missing', label: 'Absent' };
+    default:
+      return { status: 'muted', label: '…' };
+  }
+}
+
 function CockpitShell({ route }: { route: RouteID }): ReactElement {
   const {
     health,
@@ -70,11 +85,30 @@ function CockpitShell({ route }: { route: RouteID }): ReactElement {
   } = useCockpit();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        setMobileMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [mobileMenuOpen]);
 
   const runningCount = jobs.filter((j) => j.status === 'running' || j.status === 'queued').length;
   const activeColabSessions = colabStatus?.sessions ?? [];
   const colabOrphans = colabStatus?.orphans ?? [];
-  const showEmergencyStop = activeColabSessions.length > 0 || colabOrphans.length > 0;
+  const emergencyStopCount = activeColabSessions.length + colabOrphans.length;
+  const cpuBadge = engineBadgeProps(getEngineAvailability(discovery?.engines.cpu));
+  const gpuBadge = engineBadgeProps(getEngineAvailability(discovery?.engines.gpu));
+  const colabBadge = engineBadgeProps(getEngineAvailability(discovery?.engines.colab));
 
   const renderView = (): ReactElement => {
     switch (route) {
@@ -114,6 +148,18 @@ function CockpitShell({ route }: { route: RouteID }): ReactElement {
             <span>Menu</span>
           </button>
 
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm nav-desktop-toggle"
+            aria-expanded={!sidebarCollapsed}
+            aria-controls="cockpit-sidenav"
+            aria-label={sidebarCollapsed ? 'Déplier la barre latérale' : 'Replier la barre latérale'}
+            title={sidebarCollapsed ? 'Déplier la barre latérale' : 'Replier la barre latérale'}
+            onClick={() => setSidebarCollapsed((prev) => !prev)}
+          >
+            <SidebarIcon />
+          </button>
+
           <a
             href="#dashboard"
             className="topbar-brand"
@@ -134,24 +180,15 @@ function CockpitShell({ route }: { route: RouteID }): ReactElement {
           <div className="topbar-group" aria-label="Santé des 3 moteurs">
             <span className="topbar-pill">
               <span>CPU</span>
-              <StatusBadge
-                status={discovery === null ? 'muted' : discovery.engines.cpu.present ? 'ok' : 'missing'}
-                label={discovery === null ? '…' : discovery.engines.cpu.present ? 'OK' : 'Absent'}
-              />
+              <StatusBadge status={cpuBadge.status} label={cpuBadge.label} />
             </span>
             <span className="topbar-pill">
               <span>GPU</span>
-              <StatusBadge
-                status={discovery === null ? 'muted' : discovery.engines.gpu.present ? 'ok' : 'missing'}
-                label={discovery === null ? '…' : discovery.engines.gpu.present ? 'OK' : 'Absent'}
-              />
+              <StatusBadge status={gpuBadge.status} label={gpuBadge.label} />
             </span>
             <span className="topbar-pill">
               <span>Colab</span>
-              <StatusBadge
-                status={discovery === null ? 'muted' : discovery.engines.colab.present ? 'ok' : 'missing'}
-                label={discovery === null ? '…' : discovery.engines.colab.present ? 'OK' : 'Absent'}
-              />
+              <StatusBadge status={colabBadge.status} label={colabBadge.label} />
             </span>
           </div>
         </div>
@@ -166,15 +203,14 @@ function CockpitShell({ route }: { route: RouteID }): ReactElement {
             <span className="topbar-pill-value">{activeColabSessions.length}</span>
           </span>
 
-          {showEmergencyStop && (
-            <button
-              type="button"
-              className="btn btn-danger btn-sm"
-              onClick={() => void stopColab({ scope: 'all' })}
-            >
-              Stop all ({activeColabSessions.length + colabOrphans.length})
-            </button>
-          )}
+          <button
+            type="button"
+            className="btn btn-danger btn-sm"
+            title="Arrêt d'urgence Google Colab (0 CU)"
+            onClick={() => void stopColab({ scope: 'all' })}
+          >
+            {emergencyStopCount > 0 ? `Stop all (${emergencyStopCount})` : 'Stop all (0 CU)'}
+          </button>
 
           <button
             type="button"
@@ -182,19 +218,32 @@ function CockpitShell({ route }: { route: RouteID }): ReactElement {
             onClick={() => setDrawerOpen(!drawerOpen)}
             aria-expanded={drawerOpen}
           >
-            Jobs ({runningCount} actifs)
+            {runningCount === 1 ? 'Jobs (1 actif)' : `Jobs (${runningCount} actifs)`}
           </button>
 
           <ThemeToggle onAnnounce={announce} />
         </div>
       </header>
 
-      <div className="app-body">
+      <div className={`app-body${sidebarCollapsed ? ' app-body-collapsed' : ''}`}>
         <aside
           id="cockpit-sidenav"
           className={`sidebar${mobileMenuOpen ? ' sidebar-open' : ''}`}
           aria-label="Navigation principale"
         >
+          {mobileMenuOpen && (
+            <div className="sidebar-mobile-header">
+              <span className="text-xs text-muted">Navigation</span>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm nav-mobile-close"
+                aria-label="Fermer le menu"
+                onClick={() => setMobileMenuOpen(false)}
+              >
+                Fermer
+              </button>
+            </div>
+          )}
           <nav aria-label="Vues du cockpit">
             <ul className="sidenav-list">
               {NAV_ITEMS.map((item) => {

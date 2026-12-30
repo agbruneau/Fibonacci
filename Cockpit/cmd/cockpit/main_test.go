@@ -54,13 +54,26 @@ func TestCLIFlagsVersionAndLoopbackGuard(t *testing.T) {
 		t.Errorf("--help rc=%d, want 0", rc)
 	}
 
-	// Helpers resolveRepoRoot & resolveDataDir and invalid data-dir error branch.
+	// Helpers resolveRepoRoot (#8), resolveBuildMetadata (#18), resolveDataDir, and invalid data-dir error branch.
 	tmp := t.TempDir()
-	if got := resolveRepoRoot(tmp); got != tmp {
-		t.Errorf("resolveRepoRoot explicit = %q, want %q", got, tmp)
+	var warnBuf bytes.Buffer
+	if got, rErr := resolveRepoRoot(tmp, &warnBuf); rErr != nil || got != tmp || !strings.Contains(warnBuf.String(), "warning:") {
+		t.Errorf("resolveRepoRoot explicit without engine dirs = (%q, %v) warn=%q", got, rErr, warnBuf.String())
 	}
-	if got := resolveRepoRoot(""); got == "" {
-		t.Error("resolveRepoRoot auto returned empty")
+	if _, rErr := resolveRepoRoot(filepath.Join(tmp, "does-not-exist"), &warnBuf); rErr == nil {
+		t.Error("#8 expected error for nonexistent explicit --repo-root")
+	}
+	if rc := run(t.Context(), []string{"--repo-root", filepath.Join(tmp, "does-not-exist")}, &out, &errBuf); rc != domain.ExitUsage {
+		t.Errorf("#8 nonexistent --repo-root rc=%d, want 2", rc)
+	}
+	if got, rErr := resolveRepoRoot("", nil); rErr != nil || got == "" {
+		t.Errorf("resolveRepoRoot auto = (%q, %v)", got, rErr)
+	}
+	if ver, rev := resolveBuildMetadata("1.2.3", "abc1234"); ver != "1.2.3" || rev != "abc1234" {
+		t.Errorf("#18 resolveBuildMetadata explicit = (%q, %q)", ver, rev)
+	}
+	if ver, _ := resolveBuildMetadata("0.1.0-dev", "unknown"); ver == "" {
+		t.Error("#18 resolveBuildMetadata fallback returned empty version")
 	}
 	if got, err := resolveDataDir(""); err != nil || got == "" {
 		t.Errorf("resolveDataDir default = (%q, %v)", got, err)
@@ -80,6 +93,14 @@ func TestCLIFlagsVersionAndLoopbackGuard(t *testing.T) {
 		if bin == "" || len(args) == 0 {
 			t.Errorf("buildOpenURLCommand(%s) returned empty", goos)
 		}
+	}
+
+	// #15: runSupervisedBuild runs a local command cleanly and reports non-zero exit.
+	if err := runSupervisedBuild(t.Context(), false, "", "go", []string{"version"}, nil, func(_, _ string) {}); err != nil {
+		t.Errorf("#15 runSupervisedBuild(go version) failed: %v", err)
+	}
+	if err := runSupervisedBuild(t.Context(), false, "", "go", []string{"nonexistent-subcommand-xyz"}, nil, nil); err == nil {
+		t.Error("#15 runSupervisedBuild expected error on invalid subcommand")
 	}
 }
 
@@ -109,7 +130,8 @@ func TestServerLiveStartupAndGracefulShutdown(t *testing.T) {
 	var out, errBuf syncBuffer
 	done := make(chan int, 1)
 	go func() {
-		done <- run(ctx, []string{"--addr", "127.0.0.1:0", "--data-dir", t.TempDir()}, &out, &errBuf)
+		// #6: leading/trailing whitespace in --addr is canonicalized before net.Listen.
+		done <- run(ctx, []string{"--addr", " 127.0.0.1:0 ", "--data-dir", t.TempDir()}, &out, &errBuf)
 	}()
 
 	// Wait for startup banner to print the ephemeral loopback URL.
@@ -163,7 +185,8 @@ func TestParallelShutdownUnder3SecondsWithOpenSSEStream(t *testing.T) {
 	var out, errBuf syncBuffer
 	done := make(chan int, 1)
 	go func() {
-		done <- run(ctx, []string{"--addr", "127.0.0.1:0", "--data-dir", t.TempDir()}, &out, &errBuf)
+		// #6: leading/trailing whitespace in --addr is canonicalized before net.Listen.
+		done <- run(ctx, []string{"--addr", " 127.0.0.1:0 ", "--data-dir", t.TempDir()}, &out, &errBuf)
 	}()
 
 	deadline := time.Now().Add(5 * time.Second)

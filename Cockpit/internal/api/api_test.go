@@ -22,6 +22,7 @@ import (
 
 type mockRunner struct {
 	planErr     error
+	verifyDelay time.Duration
 	checkpoints []domain.CheckpointItemDTO
 	deletedIDs  []string
 }
@@ -71,6 +72,9 @@ func (m *mockRunner) ColabStop(_ context.Context, req domain.ColabStopRequestDTO
 }
 
 func (m *mockRunner) VerifyArtifact(_ context.Context, req domain.VerifyRequestDTO) domain.VerifyResponseDTO {
+	if m.verifyDelay > 0 {
+		time.Sleep(m.verifyDelay)
+	}
 	return domain.VerifyResponseDTO{OK: true, Verifier: req.Verifier, Scope: req.Scope, ID: req.ID, Status: domain.ProofVerifiedEndToEnd, ErrorCode: domain.ErrCodeOK}
 }
 
@@ -114,8 +118,9 @@ func (mockDiscovery) Discover(_ context.Context) domain.DiscoveryDTO {
 }
 
 type mockScheduler struct {
-	jobs      map[string]domain.JobDTO
-	queueFull bool
+	jobs         map[string]domain.JobDTO
+	queueFull    bool
+	shuttingDown bool
 }
 
 func newMockScheduler() *mockScheduler {
@@ -123,6 +128,9 @@ func newMockScheduler() *mockScheduler {
 }
 
 func (m *mockScheduler) SubmitCompute(req domain.CreateJobRequestDTO) (domain.JobDTO, error) {
+	if m.shuttingDown {
+		return domain.JobDTO{}, scheduler.ErrShuttingDown
+	}
 	if m.queueFull {
 		return domain.JobDTO{}, scheduler.ErrQueueFull
 	}
@@ -133,6 +141,9 @@ func (m *mockScheduler) SubmitCompute(req domain.CreateJobRequestDTO) (domain.Jo
 }
 
 func (m *mockScheduler) SubmitBuild(target string) (domain.JobDTO, error) {
+	if m.shuttingDown {
+		return domain.JobDTO{}, scheduler.ErrShuttingDown
+	}
 	if m.queueFull {
 		return domain.JobDTO{}, scheduler.ErrQueueFull
 	}
@@ -749,5 +760,187 @@ func TestJ5CheckpointsRoutesSSEThrottleAndClose(t *testing.T) {
 	progressFrames := strings.Count(recSSE.Body.String(), "event: target.progress")
 	if progressFrames != 3 {
 		t.Errorf("expected 3 replayed throttled progress events (4 total from 101 calls), got %d:\n%s", progressFrames, recSSE.Body.String())
+	}
+}
+
+func TestAudit36SecurityValidationTimeoutsAndMonotonicSSE(t *testing.T) {
+	t.Parallel()
+	srv, art, _, sched, _ := newTestServer(t)
+	if err := art.WriteCert("t1.cert.json", []byte(`{"cert_version":"1.1","n":10}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	// #4: Strict Host allowlist rejects missing port when ExpectedPort=8787 and malformed bracketed hosts.
+	for _, badHost := range []string{"127.0.0.1", "localhost", "[::1]", "[127.0.0.1]", "[localhost]", "::1", "[127.0.0.1]:8787", "127.0.0.1:0", " 127.0.0.1:8787"} {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8787/api/v1/health", http.NoBody)
+		req.Host = badHost
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("#4 Host=%q returned %d, want 403", badHost, rec.Code)
+		}
+	}
+	okIPv6 := httptest.NewRequest(http.MethodGet, "http://[::1]:8787/api/v1/health", http.NoBody)
+	okIPv6.Host = "[::1]:8787"
+	recIPv6 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recIPv6, okIPv6)
+	if recIPv6.Code != http.StatusOK {
+		t.Errorf("#4 Host=[::1]:8787 returned %d, want 200", recIPv6.Code)
+	}
+
+	// #5: Strict Origin rejects path, query, fragment, and userinfo.
+	for _, badOrigin := range []string{
+		"http://127.0.0.1:8787/evil",
+		"http://127.0.0.1:8787?x=1",
+		"http://127.0.0.1:8787#frag",
+		"http://user@127.0.0.1:8787",
+	} {
+		r := doReq(srv, http.MethodPost, "/api/v1/plan", `{"n":"10"}`, true, map[string]string{"Origin": badOrigin})
+		if r.Code != http.StatusForbidden {
+			t.Errorf("#5 Origin=%q returned %d, want 403", badOrigin, r.Code)
+		}
+	}
+
+	// #11: POST /api/v1/verify validates verifier, challenge_primes, and verify_merkle_chunk combos (400).
+	for _, body := range []string{
+		`{"scope":"certs","id":"t1.cert.json","verifier":"bogus"}`,
+		`{"scope":"certs","id":"t1.cert.json","verifier":"fibtitan","challenge_primes":-5}`,
+		`{"scope":"certs","id":"t1.cert.json","verifier":"fibtitan","challenge_primes":999}`,
+		`{"scope":"certs","id":"t1.cert.json","verifier":"fibcalc","verify_merkle_chunk":"0"}`,
+		`{"scope":"certs","id":"t1.cert.json","verifier":"fibtitan","merkle_chunk":"0","verify_merkle_chunk":"0"}`,
+	} {
+		if r := doReq(srv, http.MethodPost, "/api/v1/verify", body, true, nil); r.Code != http.StatusBadRequest {
+			t.Errorf("#11 verify %s = %d, want 400", body, r.Code)
+		}
+	}
+
+	// #12: HEAD on artifact download returns 405 WITHOUT consuming the single-use ticket; ticket cap -> 429.
+	tkRec := doReq(srv, http.MethodPost, "/api/v1/artifacts/certs/t1.cert.json/ticket", "", true, nil)
+	if tkRec.Code != http.StatusOK {
+		t.Fatalf("issue ticket = %d", tkRec.Code)
+	}
+	var tk domain.DownloadTicketDTO
+	if err := json.Unmarshal(tkRec.Body.Bytes(), &tk); err != nil {
+		t.Fatal(err)
+	}
+	if rHead := doReq(srv, http.MethodHead, tk.DownloadURL, "", true, nil); rHead.Code != http.StatusMethodNotAllowed {
+		t.Errorf("#12 HEAD download = %d, want 405", rHead.Code)
+	}
+	if rGet := doReq(srv, http.MethodGet, tk.DownloadURL, "", false, nil); rGet.Code != http.StatusOK {
+		t.Errorf("#12 GET after HEAD failed: %d (ticket was wrongly consumed by HEAD)", rGet.Code)
+	}
+	art.SetMaxTickets(1)
+	if r1 := doReq(srv, http.MethodPost, "/api/v1/artifacts/certs/t1.cert.json/ticket", "", true, nil); r1.Code != http.StatusOK {
+		t.Fatalf("ticket 1 = %d", r1.Code)
+	}
+	if r2 := doReq(srv, http.MethodPost, "/api/v1/artifacts/certs/t1.cert.json/ticket", "", true, nil); r2.Code != http.StatusTooManyRequests {
+		t.Errorf("#12 ticket limit = %d, want 429", r2.Code)
+	}
+
+	// #14: ErrShuttingDown -> 503; unknown /api/v1/* -> 404 JSON; oversized body -> 413.
+	sched.shuttingDown = true
+	if r := doReq(srv, http.MethodPost, "/api/v1/jobs", `{"n":"10","targets":[{"target_id":"cpu:fibcalc"}]}`, true, nil); r.Code != http.StatusServiceUnavailable {
+		t.Errorf("#14 shuttingDown createJob = %d, want 503", r.Code)
+	}
+	if r := doReq(srv, http.MethodPost, "/api/v1/build/cpu-win", "", true, nil); r.Code != http.StatusServiceUnavailable {
+		t.Errorf("#14 shuttingDown build = %d, want 503", r.Code)
+	}
+	sched.shuttingDown = false
+
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		r404 := doReq(srv, method, "/api/v1/does-not-exist", "", true, nil)
+		if r404.Code != http.StatusNotFound || !strings.Contains(r404.Header().Get("Content-Type"), "application/json") || !strings.Contains(r404.Body.String(), `"ERR_NOT_FOUND"`) {
+			t.Errorf("#14 %s unknown /api/v1 route = %d ct=%q body=%s", method, r404.Code, r404.Header().Get("Content-Type"), r404.Body.String())
+		}
+	}
+	oversized := `{"n":"` + strings.Repeat("1", api.MaxRequestBodyBytes+64) + `"}`
+	if r413 := doReq(srv, http.MethodPost, "/api/v1/plan", oversized, true, nil); r413.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("#14 body > 1 MiB = %d, want 413", r413.Code)
+	}
+
+	// #17: Invalid query parameters on /api/v1/jobs and /api/v1/history -> 400.
+	for _, badPath := range []string{
+		"/api/v1/jobs?kind=bogus",
+		"/api/v1/jobs?limit=-5",
+		"/api/v1/jobs?limit=abc",
+		"/api/v1/jobs?limit=9999",
+		"/api/v1/history?format=xml",
+		"/api/v1/history?status=bogus",
+		"/api/v1/history?limit=0",
+		"/api/v1/history?limit=9999",
+		"/api/v1/history?min_n=100&max_n=10",
+	} {
+		if r := doReq(srv, http.MethodGet, badPath, "", true, nil); r.Code != http.StatusBadRequest {
+			t.Errorf("#17 GET %s = %d, want 400", badPath, r.Code)
+		}
+	}
+
+	// #13: SSE reconnect with Last-Event-ID emits strictly monotonic event IDs (snapshot=1, replay=2, 3...).
+	hub := api.NewSSEHub()
+	srvSSE, err := api.NewServer(api.Config{Token: "sse-mono", SSE: hub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.PublishJob(domain.JobDTO{JobID: "j1", JobKind: domain.JobKindCompute, Status: domain.JobStatusQueued})
+	hub.PublishJob(domain.JobDTO{JobID: "j2", JobKind: domain.JobKindCompute, Status: domain.JobStatusRunning})
+	hub.PublishJob(domain.JobDTO{JobID: "j3", JobKind: domain.JobKindCompute, Status: domain.JobStatusCompleted})
+
+	reqSSE := httptest.NewRequest(http.MethodGet, "/api/v1/events", http.NoBody)
+	reqSSE.Host = "127.0.0.1"
+	reqSSE.Header.Set(api.TokenHeaderName, "sse-mono")
+	reqSSE.Header.Set("Last-Event-ID", "1")
+	recSSE := httptest.NewRecorder()
+	doneSSE := make(chan struct{})
+	go func() {
+		defer close(doneSSE)
+		srvSSE.Handler().ServeHTTP(recSSE, reqSSE)
+	}()
+	time.Sleep(30 * time.Millisecond)
+	hub.Close()
+	<-doneSSE
+
+	var ids []int
+	for line := range strings.SplitSeq(recSSE.Body.String(), "\n") {
+		if rawID, ok := strings.CutPrefix(line, "id: "); ok {
+			var parsed int
+			if _, scanErr := json.Marshal(rawID); scanErr == nil {
+				for _, ch := range rawID {
+					parsed = parsed*10 + int(ch-'0')
+				}
+				ids = append(ids, parsed)
+			}
+		}
+	}
+	if len(ids) != 3 || ids[0] != 1 || ids[1] != 2 || ids[2] != 3 {
+		t.Errorf("#13 expected strictly monotonic SSE IDs [1 2 3], got %v\nbody:\n%s", ids, recSSE.Body.String())
+	}
+
+	// #3: WriteTimeout disabled on long verify handler (real http.Server with 30ms WriteTimeout, 80ms verify).
+	slowSrv, err := api.NewServer(api.Config{
+		Token:  "slow-tok",
+		Runner: &mockRunner{verifyDelay: 80 * time.Millisecond},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tsSlow := httptest.NewUnstartedServer(slowSrv.Handler())
+	tsSlow.Config.WriteTimeout = 30 * time.Millisecond
+	tsSlow.Start()
+	t.Cleanup(tsSlow.Close)
+
+	slowReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, tsSlow.URL+"/api/v1/verify", strings.NewReader(`{"scope":"certs","id":"t1.cert.json","verifier":"fibtitan"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	slowReq.Header.Set(api.TokenHeaderName, "slow-tok")
+	slowReq.Header.Set("Content-Type", "application/json")
+	slowResp, err := http.DefaultClient.Do(slowReq)
+	if err != nil {
+		t.Fatalf("#3 slow verify aborted by WriteTimeout: %v", err)
+	}
+	_, _ = io.ReadAll(slowResp.Body)
+	_ = slowResp.Body.Close()
+	if slowResp.StatusCode != http.StatusOK {
+		t.Fatalf("#3 slow verify status = %d, want 200", slowResp.StatusCode)
 	}
 }

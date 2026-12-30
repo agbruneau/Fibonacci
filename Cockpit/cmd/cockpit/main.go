@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"syscall"
@@ -65,17 +66,22 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return domain.ExitUsage
 	}
 	if *showVersion {
-		_, _ = fmt.Fprintf(stdout, "cockpit %s (commit %s)\n", version, commit)
+		ver, rev := resolveBuildMetadata(version, commit)
+		_, _ = fmt.Fprintf(stdout, "cockpit %s (commit %s)\n", ver, rev)
 		return domain.ExitOK
 	}
 
-	_, port, err := domain.ValidateLoopbackAddr(*addr)
+	host, port, err := domain.ValidateLoopbackAddr(*addr)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 		return domain.ExitUsage
 	}
 
-	resolvedRepo := resolveRepoRoot(*repoRoot)
+	resolvedRepo, err := resolveRepoRoot(*repoRoot, stderr)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+		return domain.ExitUsage
+	}
 	resolvedData, err := resolveDataDir(*dataDir)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: resolve data-dir: %v\n", err)
@@ -83,7 +89,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 
 	return serve(ctx, serveOptions{
-		Addr:        *addr,
+		Addr:        net.JoinHostPort(host, port),
 		Port:        port,
 		RepoRoot:    resolvedRepo,
 		DataDir:     resolvedData,
@@ -122,7 +128,7 @@ func serve(ctx context.Context, opts serveOptions) int {
 	}
 	defer func() { _ = histStore.Close() }()
 
-	discSvc := discovery.New(opts.RepoRoot)
+	discSvc := discovery.New(opts.RepoRoot).WithSupervisedRunner(runSupervisedBuild)
 	runner := adapters.New(opts.RepoRoot, artMgr)
 	sseHub := api.NewSSEHub()
 	sched := scheduler.New(scheduler.Config{
@@ -145,8 +151,9 @@ func serve(ctx context.Context, opts serveOptions) int {
 		actualPort = fmt.Sprintf("%d", tcpAddr.Port)
 	}
 
+	resolvedVer, _ := resolveBuildMetadata(version, commit)
 	apiSrv, err := api.NewServer(api.Config{
-		Version:      version,
+		Version:      resolvedVer,
 		ExpectedPort: actualPort,
 		Runner:       runner,
 		Scheduler:    sched,
@@ -171,16 +178,16 @@ func serve(ctx context.Context, opts serveOptions) int {
 		MaxHeaderBytes:    1 << 20,
 	}
 
-	url := "http://" + ln.Addr().String() + "/"
-	_, _ = fmt.Fprintf(opts.Stdout, "FibCockpit %s listening on %s (repo=%s, data=%s)\n", version, url, opts.RepoRoot, opts.DataDir)
-	if opts.OpenBrowser {
-		openURLNonShell(ctx, url)
-	}
-
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- httpSrv.Serve(ln)
 	}()
+
+	url := "http://" + ln.Addr().String() + "/"
+	_, _ = fmt.Fprintf(opts.Stdout, "FibCockpit %s listening on %s (repo=%s, data=%s)\n", resolvedVer, url, opts.RepoRoot, opts.DataDir)
+	if opts.OpenBrowser {
+		openURLNonShell(url)
+	}
 
 	var serveErr error
 	select {
@@ -224,25 +231,95 @@ func shutdownServerParallel(sseHub *api.SSEHub, httpSrv *http.Server, sched *sch
 	shutdownWG.Wait()
 }
 
-func resolveRepoRoot(explicit string) string {
-	if strings.TrimSpace(explicit) != "" {
-		if abs, err := filepath.Abs(explicit); err == nil {
-			return abs
+func resolveBuildMetadata(ver, rev string) (resolvedVer, resolvedCommit string) {
+	resolvedVer, resolvedCommit = ver, rev
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return resolvedVer, resolvedCommit
+	}
+	if resolvedVer == "0.1.0-dev" && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		resolvedVer = info.Main.Version
+	}
+	if resolvedCommit == "" || resolvedCommit == "unknown" {
+		var vcsRev string
+		var vcsDirty bool
+		for _, s := range info.Settings {
+			switch s.Key {
+			case "vcs.revision":
+				vcsRev = s.Value
+			case "vcs.modified":
+				vcsDirty = s.Value == "true"
+			}
 		}
-		return explicit
+		if vcsRev != "" {
+			if len(vcsRev) > 7 {
+				vcsRev = vcsRev[:7]
+			}
+			if vcsDirty {
+				vcsRev += "-dirty"
+			}
+			resolvedCommit = vcsRev
+		}
+	}
+	return resolvedVer, resolvedCommit
+}
+
+func runSupervisedBuild(ctx context.Context, useWSL bool, wslBin, bin string, args, extraEnv []string, onLog func(stream, line string)) error {
+	mode := adapters.ProcessModeLocal
+	if useWSL {
+		mode = adapters.ProcessModeWSLSupervised
+	}
+	buildEnv := append(discovery.SanitizeDiscoveryEnv(os.Environ()), extraEnv...)
+	var onOut, onErr func(string)
+	if onLog != nil {
+		onOut = func(line string) { onLog("stdout", line) }
+		onErr = func(line string) { onLog("stderr", line) }
+	}
+	res := adapters.RunProcess(ctx, adapters.ProcessSpec{
+		Bin:          bin,
+		Args:         args,
+		Mode:         mode,
+		ExtraEnv:     buildEnv,
+		WSLBinary:    wslBin,
+		OnStdoutLine: onOut,
+		OnStderrLine: onErr,
+	})
+	if res.Err != nil {
+		return res.Err
+	}
+	if res.ExitCode != 0 {
+		return fmt.Errorf("build exited %d", res.ExitCode)
+	}
+	return nil
+}
+
+func resolveRepoRoot(explicit string, stderr io.Writer) (string, error) {
+	if trimmed := strings.TrimSpace(explicit); trimmed != "" {
+		abs, err := filepath.Abs(trimmed)
+		if err != nil {
+			return "", fmt.Errorf("invalid --repo-root %q: %w", explicit, err)
+		}
+		info, statErr := os.Stat(abs)
+		if statErr != nil || !info.IsDir() {
+			return "", fmt.Errorf("invalid --repo-root %q: directory does not exist", explicit)
+		}
+		if !hasEngineDirs(abs) && stderr != nil {
+			_, _ = fmt.Fprintf(stderr, "warning: --repo-root %s is missing one or more engine directories (CPU/, GPU/, Colab/)\n", abs)
+		}
+		return abs, nil
 	}
 	if cwd, err := os.Getwd(); err == nil {
 		if found := walkUpForMonorepo(cwd); found != "" {
-			return found
+			return found, nil
 		}
 	}
 	if exe, err := os.Executable(); err == nil {
 		if found := walkUpForMonorepo(filepath.Dir(exe)); found != "" {
-			return found
+			return found, nil
 		}
 	}
 	cwd, _ := os.Getwd()
-	return cwd
+	return cwd, nil
 }
 
 func walkUpForMonorepo(start string) string {
@@ -281,9 +358,14 @@ func resolveDataDir(explicit string) (string, error) {
 	return filepath.Join(cfgDir, "FibCockpit"), nil
 }
 
-func openURLNonShell(ctx context.Context, targetURL string) {
+func openURLNonShell(targetURL string) {
 	bin, args := buildOpenURLCommand(runtime.GOOS, targetURL)
-	_ = exec.CommandContext(ctx, bin, args...).Start()
+	cmd := exec.CommandContext(context.Background(), bin, args...)
+	if err := cmd.Start(); err == nil {
+		go func() {
+			_ = cmd.Wait()
+		}()
+	}
 }
 
 func buildOpenURLCommand(goos, targetURL string) (bin string, args []string) {

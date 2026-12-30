@@ -57,6 +57,8 @@ export class CockpitApiClient {
   private readonly baseUrl: string;
   private readonly getToken: () => string;
   private readonly fetchImpl: typeof fetch;
+  private inFlightDoctor: Promise<DoctorDTO> | null = null;
+  private inFlightDiscovery: Promise<DiscoveryDTO> | null = null;
 
   constructor(options: ApiClientOptions = {}) {
     this.baseUrl = options.baseUrl ?? '';
@@ -135,7 +137,14 @@ export class CockpitApiClient {
   }
 
   getDiscovery(): Promise<DiscoveryDTO> {
-    return this.requestJson<DiscoveryDTO>('GET', '/api/v1/discovery');
+    if (this.inFlightDiscovery) {
+      return this.inFlightDiscovery;
+    }
+    const req = this.requestJson<DiscoveryDTO>('GET', '/api/v1/discovery').finally(() => {
+      this.inFlightDiscovery = null;
+    });
+    this.inFlightDiscovery = req;
+    return req;
   }
 
   triggerBuild(target: BuildTarget): Promise<JobDTO> {
@@ -143,7 +152,14 @@ export class CockpitApiClient {
   }
 
   getDoctor(): Promise<DoctorDTO> {
-    return this.requestJson<DoctorDTO>('GET', '/api/v1/doctor');
+    if (this.inFlightDoctor) {
+      return this.inFlightDoctor;
+    }
+    const req = this.requestJson<DoctorDTO>('GET', '/api/v1/doctor').finally(() => {
+      this.inFlightDoctor = null;
+    });
+    this.inFlightDoctor = req;
+    return req;
   }
 
   getColabStatus(): Promise<ColabStatusDTO> {

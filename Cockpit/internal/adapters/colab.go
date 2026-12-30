@@ -192,27 +192,38 @@ func (r *Runner) planColab(ctx context.Context, n uint64, gpuProfile, mode strin
 		if tier == "" {
 			tier = prof
 		}
+		feasible := raw.Feasible && proc.ExitCode == 0
+		reason := strings.TrimSpace(raw.Reason)
+		if !feasible {
+			if reason == "" {
+				reason = firstNonEmpty(strings.TrimSpace(proc.Stderr), errString(proc.Err), fmt.Sprintf("fibcolab plan exited %d", proc.ExitCode))
+			}
+			if len(warnings) == 0 {
+				warnings = append(warnings, reason)
+			}
+		}
 		return domain.ColabPlanDTO{
-			OK:                raw.Feasible && proc.ExitCode == 0,
+			OK:                feasible,
 			GPUProfile:        firstNonEmpty(raw.GPUProfile, prof),
 			Mode:              firstNonEmpty(raw.Mode, mode),
 			Regime:            raw.Regime,
-			Feasible:          raw.Feasible && proc.ExitCode == 0,
+			Feasible:          feasible,
 			EstimatedMaxCU:    raw.EstimatedMaxCU,
 			DerivedTimeoutSec: raw.DerivedTimeoutSec,
 			BurnRateCUHour:    raw.BurnRateCUHour,
 			RequiresBurnRate:  !raw.BurnRateMeasured && domain.TierRequiresBurnRate(tier),
-			Reason:            raw.Reason,
+			Reason:            reason,
 			Warnings:          warnings,
 		}
 	}
+	reason := firstNonEmpty(strings.TrimSpace(proc.Stderr), errString(proc.Err), fmt.Sprintf("fibcolab plan exited %d", proc.ExitCode))
 	return domain.ColabPlanDTO{
 		OK:               false,
 		GPUProfile:       prof,
 		Mode:             mode,
 		RequiresBurnRate: domain.TierRequiresBurnRate(prof),
-		Reason:           firstNonEmpty(strings.TrimSpace(proc.Stderr), errString(proc.Err), fmt.Sprintf("fibcolab plan exited %d", proc.ExitCode)),
-		Warnings:         []string{},
+		Reason:           reason,
+		Warnings:         []string{reason},
 	}
 }
 
@@ -534,7 +545,8 @@ func (r *Runner) prepareColabCertPath(jobID, targetID string, useWSL bool) (cert
 	if targetID == domain.TargetColabProbe || r.artifacts == nil {
 		return "", "", nil
 	}
-	certID = fmt.Sprintf("%s_colab.cert.json", jobID)
+	safeTarget := strings.ReplaceAll(targetID, ":", "_")
+	certID = fmt.Sprintf("%s_%s.cert.json", jobID, safeTarget)
 	p, err := r.artifacts.CertPath(certID)
 	if err != nil {
 		return "", "", err

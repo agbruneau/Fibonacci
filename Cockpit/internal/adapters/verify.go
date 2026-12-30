@@ -56,24 +56,22 @@ type rawFibTitanVerify struct {
 // fibtitan verify --json or fibcalc -verify -machine (key=value with boundary_sha256).
 func (r *Runner) VerifyArtifact(ctx context.Context, req domain.VerifyRequestDTO) domain.VerifyResponseDTO {
 	start := time.Now()
-	verifier := strings.ToLower(strings.TrimSpace(req.Verifier))
-	if verifier == "" {
-		verifier = "fibtitan"
-	}
 	resp := domain.VerifyResponseDTO{
 		OK:        false,
-		Verifier:  verifier,
+		Verifier:  strings.ToLower(strings.TrimSpace(req.Verifier)),
 		Scope:     req.Scope,
 		ID:        req.ID,
 		Status:    "FAILED",
 		ErrorCode: domain.ErrCodeUsage,
 	}
 
-	if verifier != "fibtitan" && verifier != "fibcalc" {
-		resp.Error = fmt.Sprintf("unsupported verifier %q (allowed: fibtitan, fibcalc)", req.Verifier)
+	if err := domain.ValidateVerifyRequest(&req); err != nil {
+		resp.Error = err.Error()
 		resp.ElapsedMS = elapsedMS(start)
 		return resp
 	}
+	resp.Verifier = req.Verifier
+
 	if r.artifacts == nil {
 		resp.ErrorCode = domain.ErrCodeRuntimeIO
 		resp.Error = "artifact store not configured"
@@ -100,7 +98,7 @@ func (r *Runner) VerifyArtifact(ctx context.Context, req domain.VerifyRequestDTO
 		resp.Sequence = domain.SequenceLucas
 	}
 
-	if verifier == "fibtitan" {
+	if req.Verifier == "fibtitan" {
 		return r.verifyWithFibTitan(ctx, req, targetPath, resp, start)
 	}
 	return r.verifyWithFibCalc(ctx, req, targetPath, resp, start)

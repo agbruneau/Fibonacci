@@ -99,3 +99,12 @@ export function MenuIcon({ className }: IconProps): ReactElement {
     </svg>
   );
 }
+
+export function SidebarIcon({ className }: IconProps): ReactElement {
+  return (
+    <svg className={className} width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" stroke="currentColor" strokeWidth="1.5" />
+      <path d="M5.5 2.5V13.5" stroke="currentColor" strokeWidth="1.5" />
+    </svg>
+  );
+}

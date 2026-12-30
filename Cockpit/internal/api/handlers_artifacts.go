@@ -23,9 +23,10 @@ func (s *Server) handleColabStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleColabSessionUp(w http.ResponseWriter, r *http.Request) {
+	disableWriteTimeout(w)
 	var req domain.ColabSessionUpRequestDTO
 	if err := decodeStrictJSON(w, r, &req); err != nil {
-		writeAPIError(w, http.StatusBadRequest, domain.ErrCodeUsage, "invalid JSON payload: "+err.Error())
+		writeDecodeError(w, err)
 		return
 	}
 	if err := domain.ValidateColabSessionUpRequest(&req); err != nil {
@@ -43,7 +44,7 @@ func (s *Server) handleColabSessionUp(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleColabSessionURL(w http.ResponseWriter, r *http.Request) {
 	var req domain.ColabSessionURLRequestDTO
 	if err := decodeStrictJSON(w, r, &req); err != nil {
-		writeAPIError(w, http.StatusBadRequest, domain.ErrCodeUsage, "invalid JSON payload: "+err.Error())
+		writeDecodeError(w, err)
 		return
 	}
 	if err := domain.ValidateSessionName(req.Session); err != nil {
@@ -58,9 +59,10 @@ func (s *Server) handleColabSessionURL(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleColabStop(w http.ResponseWriter, r *http.Request) {
+	disableWriteTimeout(w)
 	var req domain.ColabStopRequestDTO
 	if err := decodeStrictJSON(w, r, &req); err != nil {
-		writeAPIError(w, http.StatusBadRequest, domain.ErrCodeUsage, "invalid JSON payload: "+err.Error())
+		writeDecodeError(w, err)
 		return
 	}
 	if req.Scope != "single" && req.Scope != "orphans" && req.Scope != "all" {
@@ -82,30 +84,15 @@ func (s *Server) handleColabStop(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
+	disableWriteTimeout(w)
 	var req domain.VerifyRequestDTO
 	if err := decodeStrictJSON(w, r, &req); err != nil {
-		writeAPIError(w, http.StatusBadRequest, domain.ErrCodeUsage, "invalid JSON payload: "+err.Error())
+		writeDecodeError(w, err)
 		return
 	}
-	if err := domain.ValidateArtifactScope(req.Scope); err != nil {
+	if err := domain.ValidateVerifyRequest(&req); err != nil {
 		writeAPIError(w, http.StatusBadRequest, domain.ErrCodeUsage, err.Error())
 		return
-	}
-	if err := domain.ValidateArtifactID(req.ID); err != nil {
-		writeAPIError(w, http.StatusBadRequest, domain.ErrCodeUsage, err.Error())
-		return
-	}
-	if req.MerkleRoot != "" && !domain.IsValidHex64(req.MerkleRoot) {
-		writeAPIError(w, http.StatusBadRequest, domain.ErrCodeUsage, "merkle_root must be 64 hex characters")
-		return
-	}
-	if req.MerkleChunk != "" {
-		mc, err := domain.ValidateMerkleChunk(req.MerkleChunk)
-		if err != nil {
-			writeAPIError(w, http.StatusBadRequest, domain.ErrCodeUsage, err.Error())
-			return
-		}
-		req.MerkleChunk = mc
 	}
 	if s.cfg.Runner == nil {
 		writeAPIError(w, http.StatusServiceUnavailable, domain.ErrCodeRuntimeIO, "engine runner not configured")
@@ -115,9 +102,10 @@ func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCompareCerts(w http.ResponseWriter, r *http.Request) {
+	disableWriteTimeout(w)
 	var req domain.CompareCertsRequestDTO
 	if err := decodeStrictJSON(w, r, &req); err != nil {
-		writeAPIError(w, http.StatusBadRequest, domain.ErrCodeUsage, "invalid JSON payload: "+err.Error())
+		writeDecodeError(w, err)
 		return
 	}
 	for _, pair := range [][2]string{{req.LeftScope, req.LeftID}, {req.RightScope, req.RightID}} {
@@ -205,6 +193,12 @@ func (s *Server) handleIssueTicket(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDownloadArtifact(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		writeAPIError(w, http.StatusMethodNotAllowed, domain.ErrCodeUsage, "method not allowed; use GET to download artifact")
+		return
+	}
+	disableWriteTimeout(w)
 	if s.cfg.Artifacts == nil {
 		writeAPIError(w, http.StatusServiceUnavailable, domain.ErrCodeRuntimeIO, "artifact store not configured")
 		return
@@ -237,38 +231,18 @@ func (s *Server) handleDownloadArtifact(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
+	q, format, errMsg := parseHistoryQueryParams(r)
+	if errMsg != "" {
+		writeAPIError(w, http.StatusBadRequest, domain.ErrCodeUsage, errMsg)
+		return
+	}
 	if s.cfg.Store == nil {
 		writeJSON(w, http.StatusOK, domain.HistoryDTO{Jobs: []domain.JobDTO{}, Total: 0})
 		return
 	}
-	q := domain.HistoryQuery{
-		Engine: r.URL.Query().Get("engine"),
-		Status: r.URL.Query().Get("status"),
-	}
-	if rawMin := strings.TrimSpace(r.URL.Query().Get("min_n")); rawMin != "" {
-		v, err := domain.ParseIndex(rawMin)
-		if err != nil {
-			writeAPIError(w, http.StatusBadRequest, domain.ErrCodeUsage, "invalid min_n: "+err.Error())
-			return
-		}
-		q.MinN = &v
-	}
-	if rawMax := strings.TrimSpace(r.URL.Query().Get("max_n")); rawMax != "" {
-		v, err := domain.ParseIndex(rawMax)
-		if err != nil {
-			writeAPIError(w, http.StatusBadRequest, domain.ErrCodeUsage, "invalid max_n: "+err.Error())
-			return
-		}
-		q.MaxN = &v
-	}
-	if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
-		if lim, err := strconv.Atoi(rawLim); err == nil && lim > 0 {
-			q.Limit = lim
-		}
-	}
 
 	res := s.cfg.Store.Query(q)
-	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("format")), "csv") {
+	if format == "csv" {
 		csvBytes, err := store.FormatCSV(res.Jobs)
 		if err != nil {
 			writeAPIError(w, http.StatusInternalServerError, domain.ErrCodeRuntimeIO, err.Error())
@@ -284,6 +258,62 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func parseHistoryQueryParams(r *http.Request) (q domain.HistoryQuery, format, errMsg string) {
+	format = strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+	if format != "" && format != "json" && format != "csv" {
+		return q, "", "invalid format (allowed: json, csv)"
+	}
+	status := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))
+	if !isValidOptionalJobStatus(status) {
+		return q, "", "invalid status filter"
+	}
+	q = domain.HistoryQuery{
+		Engine: strings.TrimSpace(r.URL.Query().Get("engine")),
+		Status: status,
+	}
+	if msg := parseHistoryBoundsAndLimit(r, &q); msg != "" {
+		return q, "", msg
+	}
+	return q, format, ""
+}
+
+func isValidOptionalJobStatus(status string) bool {
+	switch status {
+	case "", domain.JobStatusQueued, domain.JobStatusRunning, domain.JobStatusCompleted, domain.JobStatusFailed, domain.JobStatusCanceled:
+		return true
+	default:
+		return false
+	}
+}
+
+func parseHistoryBoundsAndLimit(r *http.Request, q *domain.HistoryQuery) string {
+	if rawMin := strings.TrimSpace(r.URL.Query().Get("min_n")); rawMin != "" {
+		v, err := domain.ParseIndex(rawMin)
+		if err != nil {
+			return "invalid min_n: " + err.Error()
+		}
+		q.MinN = &v
+	}
+	if rawMax := strings.TrimSpace(r.URL.Query().Get("max_n")); rawMax != "" {
+		v, err := domain.ParseIndex(rawMax)
+		if err != nil {
+			return "invalid max_n: " + err.Error()
+		}
+		q.MaxN = &v
+	}
+	if q.MinN != nil && q.MaxN != nil && *q.MinN > *q.MaxN {
+		return "min_n cannot exceed max_n"
+	}
+	if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
+		lim, err := strconv.Atoi(rawLim)
+		if err != nil || lim <= 0 || lim > domain.MaxListQueryLimit {
+			return "limit must be an integer in [1, 1000]"
+		}
+		q.Limit = lim
+	}
+	return ""
+}
+
 func writeArtifactError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, artifacts.ErrInvalidScope), errors.Is(err, artifacts.ErrInvalidID):
@@ -292,6 +322,8 @@ func writeArtifactError(w http.ResponseWriter, err error) {
 		writeAPIError(w, http.StatusNotFound, domain.ErrCodeNotFound, err.Error())
 	case errors.Is(err, artifacts.ErrInvalidTicket):
 		writeAPIError(w, http.StatusUnauthorized, domain.ErrCodeForbidden, err.Error())
+	case errors.Is(err, artifacts.ErrTicketLimit):
+		writeAPIError(w, http.StatusTooManyRequests, domain.ErrCodeQueueFull, err.Error())
 	default:
 		writeAPIError(w, http.StatusInternalServerError, domain.ErrCodeRuntimeIO, err.Error())
 	}

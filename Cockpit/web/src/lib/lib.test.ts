@@ -16,6 +16,8 @@ import { copyToClipboard, jobsToCsv, triggerTextDownload } from './export';
 import {
   COLAB_PROFILES,
   RATE_VERSION,
+  formatJobInputSpec,
+  getEngineAvailability,
   isColabTarget,
   isCompactNTTMemoryLimit,
   isStreamingProgressTarget,
@@ -180,7 +182,40 @@ describe('lib/validators', () => {
 
     expect(validateIndexList('10, 1M')).toEqual({ ok: true, items: ['10', '1000000'] });
     expect(validateIndexList(' , ').ok).toBe(false);
+    expect(validateIndexList('10,,20').ok).toBe(false);
+    expect(validateIndexList(',10').ok).toBe(false);
+    expect(validateIndexList('10,').ok).toBe(false);
+    expect(validateIndexList('10, 10').ok).toBe(false);
+    expect(validateIndexList('1000, 1K').ok).toBe(false);
     expect(validateIndexList('10, bad').ok).toBe(false);
+
+    expect(getEngineAvailability(null)).toBe('loading');
+    expect(getEngineAvailability({ name: 'Colab', present: false, binaries: [] })).toBe('missing');
+    expect(
+      getEngineAvailability({
+        name: 'Colab',
+        present: true,
+        ready: false,
+        binaries: [{ id: 'fibcolab-win', platform: 'windows', path: '', exists: false, size_bytes: '0', mod_time: '' }],
+      }),
+    ).toBe('unbuilt');
+    expect(
+      getEngineAvailability({
+        name: 'CPU',
+        present: true,
+        ready: true,
+        binaries: [{ id: 'fibcalc-win', platform: 'windows', path: '', exists: true, size_bytes: '10', mod_time: '' }],
+      }),
+    ).toBe('ready');
+
+    expect(formatJobInputSpec({ n: '0', list: '10,100' }, 'plain')).toBe('10,100');
+    expect(formatJobInputSpec({ n: '0', list: '10,100' }, 'label')).toBe('Liste : 10,100');
+    expect(formatJobInputSpec({ n: '0', list: '10,100' }, 'short')).toBe('list:10,100');
+    expect(formatJobInputSpec({ n: '0', range: '0..10' }, 'plain')).toBe('0..10');
+    expect(formatJobInputSpec({ n: '0', range: '0..10' }, 'label')).toBe('Plage : 0..10');
+    expect(formatJobInputSpec({ n: '0', range: '0..10' }, 'short')).toBe('range:0..10');
+    expect(formatJobInputSpec({ n: '1000' }, 'label')).toBe('N = 1\u202f000');
+    expect(formatJobInputSpec({ n: '1000' }, 'short')).toBe('N=1000');
 
     expect(validateIndexRange('90..100')).toEqual({
       ok: true,
@@ -256,9 +291,38 @@ describe('lib/validators', () => {
 });
 
 describe('lib/export', () => {
-  it('exports jobs to CSV escaping commas/quotes and triggers downloads/clipboard', async () => {
-    const csv = jobsToCsv([{ ...mockComputeJob, job_id: 'job,"quoted"' }]);
+  it('exports jobs to RFC 4180 CSV with pair Lucas columns, CWE-1236 sanitization, and downloads/clipboard', async () => {
+    const csv = jobsToCsv([
+      {
+        ...mockComputeJob,
+        job_id: 'job,"quoted"',
+        sequence: 'pair',
+        list: '10,20',
+        error: '=HYPERLINK("http://evil")',
+        targets: [
+          {
+            ...mockComputeJob.targets[0]!,
+            lucas_sci: '2.728039e+19',
+            lucc_sha256: 'e'.repeat(64),
+            lucas_identity_ok: true,
+          },
+        ],
+      },
+      {
+        ...mockComputeJob,
+        job_id: ' +formula',
+        error: '',
+      },
+    ]);
+    expect(csv).toContain(
+      'job_id,status,sequence,n,list,range,targets,sci,fibc_sha256,lucas_sci,lucc_sha256,lucas_identity_ok,proof_status,elapsed_ms,created_at,finished_at,error',
+    );
     expect(csv).toContain('"job,""quoted"""');
+    expect(csv).toContain('2.728039e+19');
+    expect(csv).toContain('e'.repeat(64));
+    expect(csv).toContain(',true,');
+    expect(csv).toContain('"\'=HYPERLINK(""http://evil"")"');
+    expect(csv).toContain("' +formula");
     expect(csv).toContain('1000000000');
 
     const createUrl = vi.fn().mockReturnValue('blob:mock');

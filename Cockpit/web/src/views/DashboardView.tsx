@@ -3,7 +3,8 @@ import { CloudIcon, CpuIcon, GpuIcon, StudioIcon } from '../components/Icons';
 import { ProofBadge } from '../components/ProofBadge';
 import { StatusBadge } from '../components/StatusBadge';
 import { useCockpit } from '../context/CockpitContext';
-import { formatBytes, formatDurationMs, formatUint64Grouped } from '../lib/bigint';
+import { formatBytes, formatDurationMs } from '../lib/bigint';
+import { formatJobInputSpec, getEngineAvailability } from '../lib/validators';
 import type { BuildTarget, DoctorSnapshotDTO, EngineDiscoveryDTO } from '../types/api';
 
 interface EngineCardSpec {
@@ -160,9 +161,11 @@ export function DashboardView(): ReactElement {
     setRefreshing(false);
   };
 
-  const readyEnginesCount = discovery
-    ? [discovery.engines.cpu, discovery.engines.gpu, discovery.engines.colab].filter((e) => e.present).length
-    : 0;
+  const engineEntries = discovery
+    ? [discovery.engines.cpu, discovery.engines.gpu, discovery.engines.colab]
+    : [];
+  const readyEnginesCount = engineEntries.filter((e) => getEngineAvailability(e) === 'ready').length;
+  const unbuiltEnginesCount = engineEntries.filter((e) => getEngineAvailability(e) === 'unbuilt').length;
 
   return (
     <div className="flex-col gap-4">
@@ -191,9 +194,10 @@ export function DashboardView(): ReactElement {
 
       <section className="kpi-strip" aria-label="Indicateurs clés">
         <article className="kpi-card">
-          <span className="kpi-label">Moteurs détectés</span>
+          <span className="kpi-label">Moteurs prêts</span>
           <span className="kpi-value">{readyEnginesCount} / 3</span>
           <span className="kpi-meta">
+            {unbuiltEnginesCount > 0 ? `${unbuiltEnginesCount} à compiler · ` : ''}
             WSL2 : {discovery?.wsl_available ? 'disponible' : 'absent'} · Go :{' '}
             {discovery?.go_available ? 'prêt' : 'absent'}
           </span>
@@ -228,6 +232,9 @@ export function DashboardView(): ReactElement {
       <section className="grid-3" aria-label="Découverte et builds locaux des 3 moteurs">
         {ENGINE_CARDS.map((card) => {
           const info: EngineDiscoveryDTO | undefined = discovery?.engines[card.key];
+          const avail = getEngineAvailability(info);
+          const badgeStatus = avail === 'ready' ? 'ready' : avail === 'unbuilt' ? 'warning' : 'missing';
+          const badgeLabel = avail === 'ready' ? 'Prêt' : avail === 'unbuilt' ? 'Non compilé' : 'Absent';
           return (
             <article key={card.key} className="card card-accent">
               <div className="card-header">
@@ -238,10 +245,7 @@ export function DashboardView(): ReactElement {
                   </h2>
                   <p className="card-subtitle">{card.subtitle}</p>
                 </div>
-                <StatusBadge
-                  status={info?.present ? 'ready' : 'missing'}
-                  label={info?.present ? 'Présent' : 'Manquant'}
-                />
+                <StatusBadge status={badgeStatus} label={badgeLabel} />
               </div>
 
               <div className="binary-list">
@@ -427,7 +431,7 @@ export function DashboardView(): ReactElement {
                 {recentComputeJobs.map((job) => (
                   <tr key={job.job_id}>
                     <td className="mono text-xs">{job.job_id}</td>
-                    <td className="mono tabular-nums">{formatUint64Grouped(job.n)}</td>
+                    <td className="mono tabular-nums">{formatJobInputSpec(job, 'plain')}</td>
                     <td className="mono text-xs">{job.targets.map((t) => t.target_id).join(', ')}</td>
                     <td>
                       <StatusBadge status={job.status} />

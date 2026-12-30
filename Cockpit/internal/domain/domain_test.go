@@ -159,6 +159,12 @@ func TestParseListAndRange(t *testing.T) {
 	if _, e2 := domain.ParseList("1,bad"); e2 == nil {
 		t.Error("expected error for invalid element in list")
 	}
+	if _, e3 := domain.ParseList("10, 10"); e3 == nil {
+		t.Error("expected error for duplicate index in list")
+	}
+	if _, e4 := domain.ParseList("10,,20"); e4 == nil {
+		t.Error("expected error for empty segment in list")
+	}
 
 	start, end, err := domain.ParseRange("10..15")
 	if err != nil || start != 10 || end != 15 {
@@ -478,6 +484,10 @@ func TestValidateCreateJobAndColabSessionUp(t *testing.T) {
 		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, GPUTier: "L4", ConfirmSpendCU: true, Session: "BAD_SESS"}}},
 		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabCPU, GPUTier: "L4", ConfirmSpendCU: true, CPUAlgo: "fft"}}},
 		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabCPU, GPUTier: "L4", ConfirmSpendCU: true, CPUAlgo: "gmp"}}},
+		// Duplicate targets, duplicate resolved GPU engine, and > MaxJobTargets.
+		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc}, {TargetID: domain.TargetCPUFibCalc}}},
+		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetGPUInproc, GPUEngine: "inproc"}, {TargetID: domain.TargetGPUCPU, GPUEngine: "inproc"}}},
+		{N: "10", Targets: make([]domain.TargetSpecDTO, domain.MaxJobTargets+1)},
 	}
 	for i, bad := range badJobs {
 		if err := domain.ValidateCreateJobRequest(bad); err == nil {
@@ -508,6 +518,31 @@ func TestValidateCreateJobAndColabSessionUp(t *testing.T) {
 	}
 	if err := domain.ValidateCreateJobRequest(okColab); err != nil {
 		t.Fatalf("valid colab job rejected: %v", err)
+	}
+
+	// ValidateVerifyRequest tests (#36 #11).
+	chk0 := uint64(0)
+	okVerify := &domain.VerifyRequestDTO{Scope: domain.ScopeCerts, ID: "a.cert.json", Verifier: "", ChallengePrimes: 16, MerkleChunk: "16M", VerifyMerkleChunk: &chk0}
+	if err := domain.ValidateVerifyRequest(okVerify); err != nil || okVerify.Verifier != "fibtitan" {
+		t.Fatalf("valid VerifyRequestDTO rejected: err=%v verifier=%q", err, okVerify.Verifier)
+	}
+	badVerifies := []*domain.VerifyRequestDTO{
+		nil,
+		{Scope: "bad", ID: "a.cert.json"},
+		{Scope: domain.ScopeCerts, ID: "../a.cert.json"},
+		{Scope: domain.ScopeCerts, ID: "a.cert.json", Verifier: "bogus"},
+		{Scope: domain.ScopeCerts, ID: "a.cert.json", ChallengePrimes: -5},
+		{Scope: domain.ScopeCerts, ID: "a.cert.json", ChallengePrimes: 15},
+		{Scope: domain.ScopeCerts, ID: "a.cert.json", ChallengePrimes: 999},
+		{Scope: domain.ScopeCerts, ID: "a.cert.json", MerkleRoot: "not-hex"},
+		{Scope: domain.ScopeCerts, ID: "a.cert.json", MerkleChunk: "3M"},
+		{Scope: domain.ScopeCerts, ID: "a.cert.json", Verifier: "fibcalc", VerifyMerkleChunk: &chk0},
+		{Scope: domain.ScopeCerts, ID: "a.cert.json", Verifier: "fibtitan", MerkleChunk: "0", VerifyMerkleChunk: &chk0},
+	}
+	for i, bv := range badVerifies {
+		if err := domain.ValidateVerifyRequest(bv); err == nil {
+			t.Errorf("badVerifies[%d] expected validation error", i)
+		}
 	}
 
 	// ValidateColabSessionUpRequest tests.

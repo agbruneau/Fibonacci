@@ -324,6 +324,23 @@ func TestDownloadTicketsSingleUseAndExpiry(t *testing.T) {
 		t.Errorf("empty ticket expected ErrInvalidTicket, got %v", cErr)
 	}
 
+	// Ticket cap enforcement (#36 #12): bounded active tickets map.
+	mgr.SetMaxTickets(2)
+	mgr.SetMaxTickets(0) // ignored
+	if _, err := mgr.IssueTicket(domain.ScopeCerts, "c1.cert.json"); err != nil {
+		t.Fatalf("IssueTicket cap 1: %v", err)
+	}
+	if _, err := mgr.IssueTicket(domain.ScopeCerts, "c1.cert.json"); err != nil {
+		t.Fatalf("IssueTicket cap 2: %v", err)
+	}
+	if _, err := mgr.IssueTicket(domain.ScopeCerts, "c1.cert.json"); !errors.Is(err, artifacts.ErrTicketLimit) {
+		t.Errorf("IssueTicket cap 3 = %v, want ErrTicketLimit", err)
+	}
+	now = now.Add(31 * time.Second)
+	if _, err := mgr.IssueTicket(domain.ScopeCerts, "c1.cert.json"); err != nil {
+		t.Errorf("IssueTicket after expiry prune failed: %v", err)
+	}
+
 	// Closed manager error branches.
 	if clErr := mgr.Close(); clErr != nil {
 		t.Fatalf("Close: %v", clErr)
@@ -587,5 +604,34 @@ func TestValidateStateFileIDAndConfinedPaths(t *testing.T) {
 	}
 	if closedPaths, lErr := mgr.ListLeasePaths(); lErr != nil || len(closedPaths) != 0 {
 		t.Errorf("ListLeasePaths on closed manager = (%v, %v), want ([], nil)", closedPaths, lErr)
+	}
+}
+
+func TestArtifactsRejectsIntraRootSymlinks(t *testing.T) {
+	t.Parallel()
+
+	mgr, dataDir := openTestManager(t, false)
+	if err := mgr.WriteCert("real.cert.json", []byte(`{"n":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(dataDir, "certs", "link.cert.json")
+	if err := os.Symlink(filepath.Join(dataDir, "certs", "real.cert.json"), linkPath); err != nil {
+		t.Skipf("os.Symlink unavailable on host without privileges: %v", err)
+	}
+
+	if _, err := mgr.ResolvePath(domain.ScopeCerts, "link.cert.json"); !errors.Is(err, artifacts.ErrInvalidID) {
+		t.Errorf("ResolvePath(symlink) = %v, want ErrInvalidID", err)
+	}
+	if _, _, err := mgr.OpenArtifact(domain.ScopeCerts, "link.cert.json"); !errors.Is(err, artifacts.ErrInvalidID) {
+		t.Errorf("OpenArtifact(symlink) = %v, want ErrInvalidID", err)
+	}
+	listed, err := mgr.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	for _, it := range listed.Certs {
+		if it.ID == "link.cert.json" {
+			t.Errorf("List must skip intra-root symlink: %+v", it)
+		}
 	}
 }

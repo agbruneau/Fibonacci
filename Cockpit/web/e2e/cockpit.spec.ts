@@ -307,25 +307,68 @@ test.describe.serial('FibCockpit E2E — Real Embedded Binary (0 CU)', () => {
     expect(darkPalette.bodyBg).toBe('rgb(9, 9, 11)');
     expect(darkPalette.primaryBg).toBe('rgb(234, 88, 12)');
 
-    // Verify mobile menu toggle is hidden on desktop 1440x900 and TopBar brand is not underlined.
+    // Verify mobile menu toggle is hidden on desktop 1440x900, desktop sidebar toggle and Stop all (0 CU) are visible, and TopBar brand is not underlined.
     await expect(sharedPage.locator('.nav-mobile-toggle')).toBeHidden();
+    await expect(sharedPage.getByRole('button', { name: /Stop all \(0 CU\)/i })).toBeVisible();
+    const desktopSidebarBtn = sharedPage.getByRole('button', { name: /Replier la barre latérale/i });
+    await expect(desktopSidebarBtn).toBeVisible();
+    await desktopSidebarBtn.click();
+    await expect(sharedPage.locator('#cockpit-sidenav')).toBeHidden();
+    await sharedPage.getByRole('button', { name: /Déplier la barre latérale/i }).click();
+    await expect(sharedPage.locator('#cockpit-sidenav')).toBeVisible();
+
     const brandDeco = await sharedPage.locator('.topbar-brand').evaluate((el) => getComputedStyle(el).textDecorationLine);
     expect(brandDeco).toBe('none');
 
     // Capture screenshot 01: Dashboard Dark (1440x900).
     await saveNamedScreenshot(sharedPage, '01-dashboard-dark.png');
 
-    // Navigate all 7 views and assert zero horizontal overflow at 1440x900 AND 1280x800.
+    // Navigate all 7 views and assert zero horizontal overflow and zero topbar occlusion across desktop & narrow viewports.
     for (const vp of [
       { width: 1440, height: 900 },
       { width: 1280, height: 800 },
+      { width: 1024, height: 800 },
     ]) {
       await sharedPage.setViewportSize(vp);
       for (const route of ALL_ROUTES) {
         await sharedPage.locator(`#cockpit-sidenav a[href="${route.hash}"]`).click();
         await expect(sharedPage.getByRole('heading', { level: 1, name: route.heading })).toBeVisible();
         await assertNoHorizontalOverflow(sharedPage, `${route.hash} @ ${vp.width}x${vp.height}`);
+        const geom = await sharedPage.evaluate(() => {
+          const topbar = document.querySelector('header.topbar')?.getBoundingClientRect();
+          const h1 = document.querySelector('main h1')?.getBoundingClientRect();
+          const aside = document.querySelector('#cockpit-sidenav')?.getBoundingClientRect();
+          return {
+            topbarBottom: topbar?.bottom ?? 0,
+            h1Top: h1?.top ?? 0,
+            asideTop: aside?.top ?? 0,
+          };
+        });
+        expect(geom.h1Top, `Topbar overlaps <h1> on ${route.hash} @ ${vp.width}x${vp.height}`).toBeGreaterThanOrEqual(
+          geom.topbarBottom - 1,
+        );
+        expect(geom.asideTop, `Topbar overlaps <aside> on ${route.hash} @ ${vp.width}x${vp.height}`).toBeGreaterThanOrEqual(
+          geom.topbarBottom - 1,
+        );
       }
+    }
+
+    // Also verify narrow mobile viewport 582x800 has zero topbar occlusion and zero horizontal overflow on #colab and #verify.
+    await sharedPage.setViewportSize({ width: 582, height: 800 });
+    for (const hash of ['#dashboard', '#colab', '#verify'] as const) {
+      await sharedPage.evaluate((h: string) => {
+        window.location.hash = h;
+      }, hash);
+      await sharedPage.waitForTimeout(120);
+      await assertNoHorizontalOverflow(sharedPage, `${hash} @ 582x800`);
+      const narrowGeom = await sharedPage.evaluate(() => {
+        const topbar = document.querySelector('header.topbar')?.getBoundingClientRect();
+        const h1 = document.querySelector('main h1')?.getBoundingClientRect();
+        return { topbarBottom: topbar?.bottom ?? 0, h1Top: h1?.top ?? 0 };
+      });
+      expect(narrowGeom.h1Top, `Topbar overlaps <h1> on ${hash} @ 582x800`).toBeGreaterThanOrEqual(
+        narrowGeom.topbarBottom - 1,
+      );
     }
 
     // Return to #dashboard at 1440x900 and verify JobsDrawer open + Escape close + keyboard focus ring.
@@ -553,6 +596,9 @@ test.describe.serial('FibCockpit E2E — Real Embedded Binary (0 CU)', () => {
       const colabPlanRes = await colabPlanPromise;
       expect(colabPlanRes.status()).toBe(200);
       await expect(sharedPage.getByText(new RegExp(`Plan ${prof} ·`))).toBeVisible();
+      if (prof === 'CPU') {
+        await expect(sharedPage.getByText(/Plan CPU · Mode cpu/i)).toBeVisible();
+      }
     }
 
     // Confirm T4 requires burn_rate when cleared.
@@ -576,6 +622,8 @@ test.describe.serial('FibCockpit E2E — Real Embedded Binary (0 CU)', () => {
         closedby: dlg.getAttribute('closedby'),
         role: dlg.getAttribute('role'),
         ariaModal: dlg.getAttribute('aria-modal'),
+        h1Count: dlg.querySelectorAll('h1').length,
+        h2Count: dlg.querySelectorAll('h2').length,
         activeText,
       };
     });
@@ -584,6 +632,8 @@ test.describe.serial('FibCockpit E2E — Real Embedded Binary (0 CU)', () => {
     expect(modalAttrs.closedby).toBe('closerequest');
     expect(modalAttrs.role).toBeNull();
     expect(modalAttrs.ariaModal).toBeNull();
+    expect(modalAttrs.h1Count).toBe(0);
+    expect(modalAttrs.h2Count).toBe(1);
     expect(modalAttrs.activeText).toBe('Annuler');
 
     // Capture screenshot 03: ColabConfirmModal open (1440x900).
@@ -648,6 +698,22 @@ test.describe.serial('FibCockpit E2E — Real Embedded Binary (0 CU)', () => {
     await compareCard.scrollIntoViewIfNeeded();
     await saveNamedScreenshot(sharedPage, '04-verify-compare-dark.png');
 
+    // Verify artifacts table fits inside its card at narrow 582x800 without clipping Télécharger (30s).
+    await sharedPage.setViewportSize({ width: 582, height: 800 });
+    await assertNoHorizontalOverflow(sharedPage, '#verify artifacts @ 582x800');
+    const verifyTableFit = await sharedPage.evaluate(() => {
+      const wrap = document.querySelector('section[aria-label="Explorateur d\'artefacts confinés"] .table-wrap');
+      const table = wrap?.querySelector('table.verify-table');
+      return {
+        wrapWidth: wrap?.clientWidth ?? 0,
+        tableScrollWidth: table?.scrollWidth ?? 0,
+      };
+    });
+    expect(verifyTableFit.tableScrollWidth, 'Verify artifacts table overflows at 582x800').toBeLessThanOrEqual(
+      verifyTableFit.wrapWidth + 1,
+    );
+    await sharedPage.setViewportSize({ width: 1440, height: 900 });
+
     // Switch to golden contracts RO tab, verify GPU/contracts/fib_94.fibc (VERIFIED_END_TO_END).
     await sharedPage.getByRole('tab', { name: /Contrats dorés RO/i }).click();
     const fib94Row = sharedPage.locator('tbody tr', { hasText: 'fib_94.fibc' });
@@ -686,6 +752,22 @@ test.describe.serial('FibCockpit E2E — Real Embedded Binary (0 CU)', () => {
     await expect(tableRows.first()).toBeVisible({ timeout: 10_000 });
     const initialCount = await tableRows.count();
     expect(initialCount).toBeGreaterThanOrEqual(2);
+
+    // Verify History table fits at 1280x800 without clipping ProofBadge or Action button.
+    await sharedPage.setViewportSize({ width: 1280, height: 800 });
+    await assertNoHorizontalOverflow(sharedPage, '#history @ 1280x800');
+    const histFit = await sharedPage.evaluate(() => {
+      const wrap = document.querySelector('section[aria-label="Tableau des calculs persistés"] .table-wrap');
+      const table = wrap?.querySelector('table');
+      return {
+        wrapWidth: wrap?.clientWidth ?? 0,
+        tableScrollWidth: table?.scrollWidth ?? 0,
+      };
+    });
+    expect(histFit.tableScrollWidth, 'History table overflows horizontally at 1280px').toBeLessThanOrEqual(
+      histFit.wrapWidth + 2,
+    );
+    await sharedPage.setViewportSize({ width: 1440, height: 900 });
 
     // Assert native SVG LatencyChart renders with role="img", <title>, and both CPU & GPU bars.
     const chartSvg = sharedPage.locator('svg.chart-svg[role="img"]');

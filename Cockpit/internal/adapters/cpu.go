@@ -113,7 +113,7 @@ func (r *Runner) planCPU(n uint64, rawAlgo string) domain.CPUPlanDTO {
 			EstimatedRAMBytes: estRAM,
 			Feasible:          false,
 			Reason:            err.Error(),
-			Warnings:          []string{},
+			Warnings:          []string{err.Error()},
 		}
 	}
 	plan := domain.CPUPlanDTO{

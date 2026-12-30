@@ -1,8 +1,8 @@
 import { useEffect, type ReactElement } from 'react';
 import type { JobDTO } from '../types/api';
 import type { SSETargetProgressPayload } from '../types/sse';
-import { formatDurationMs, formatUint64Grouped } from '../lib/bigint';
-import { isStreamingProgressTarget } from '../lib/validators';
+import { formatDurationMs } from '../lib/bigint';
+import { formatJobInputSpec, isStreamingProgressTarget } from '../lib/validators';
 import { StatusBadge } from './StatusBadge';
 
 export interface JobsDrawerProps {
@@ -56,7 +56,9 @@ export function JobsDrawer({
         <div className="card-header">
           <div>
             <h2 className="card-title">Jobs actifs et récents</h2>
-            <p className="card-subtitle tabular-nums">{jobs.length} jobs suivis en direct</p>
+            <p className="card-subtitle tabular-nums">
+              {jobs.length} {jobs.length <= 1 ? 'job suivi en direct' : 'jobs suivis en direct'}
+            </p>
           </div>
           <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
             Fermer
@@ -77,12 +79,12 @@ export function JobsDrawer({
                   </div>
 
                   <div className="flex-between gap-2 text-xs text-secondary tabular-nums">
-                    <span>
+                    <span className="truncate" title={job.job_kind === 'build' ? 'Build local (0 CU)' : formatJobInputSpec(job, 'label')}>
                       {job.job_kind === 'build'
                         ? 'Build local (0 CU)'
-                        : `N = ${formatUint64Grouped(job.n)}`}
+                        : formatJobInputSpec(job, 'label')}
                     </span>
-                    <span>{formatDurationMs(job.elapsed_ms)}</span>
+                    <span className="nowrap">{formatDurationMs(job.elapsed_ms)}</span>
                   </div>
 
                   {job.targets.map((target) => {

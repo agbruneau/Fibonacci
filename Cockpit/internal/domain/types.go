@@ -82,6 +82,7 @@ type BinaryInfoDTO struct {
 type EngineDiscoveryDTO struct {
 	Name     string          `json:"name"`
 	Present  bool            `json:"present"`
+	Ready    bool            `json:"ready"`
 	Binaries []BinaryInfoDTO `json:"binaries"`
 }
 

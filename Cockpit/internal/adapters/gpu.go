@@ -198,17 +198,28 @@ func (r *Runner) planGPU(ctx context.Context, n uint64, engine, compact, seq str
 		if chain == nil {
 			chain = []int{}
 		}
+		feasible := raw.OK && proc.ExitCode == 0
+		reason := strings.TrimSpace(raw.Reason)
+		warnings := []string{}
+		if !feasible {
+			if reason == "" {
+				structured := ExtractStructuredErrorCode(proc.Stdout, proc.Stderr)
+				code := NormalizeFailureCode(domain.EngineGPU, proc.ExitCode, ctx.Err(), structured, proc.Stderr, errString(proc.Err), domain.ErrCodeRuntimeIO)
+				reason = firstNonEmpty(strings.TrimSpace(proc.Stderr), errString(proc.Err), fmt.Sprintf("fibtitan plan failed (%s)", code))
+			}
+			warnings = append(warnings, reason)
+		}
 		return domain.GPUPlanDTO{
-			OK:            raw.OK && proc.ExitCode == 0,
+			OK:            feasible,
 			Engine:        firstNonEmpty(raw.Engine, engine),
 			Regime:        raw.Regime,
 			LeafLimbs:     raw.LeafLimbs,
 			PeakRAMBytes:  raw.PeakRAMBytes,
 			PeakDiskBytes: raw.PeakDiskBytes,
 			ToomChain:     chain,
-			Feasible:      raw.OK && proc.ExitCode == 0,
-			Reason:        raw.Reason,
-			Warnings:      []string{},
+			Feasible:      feasible,
+			Reason:        reason,
+			Warnings:      warnings,
 		}
 	}
 
@@ -289,6 +300,7 @@ type preparedGPURun struct {
 	certID         string
 	fibcID         string
 	cleanupFn      func()
+	ensureWSLDirs  []string
 	cleanupWSLDirs []string
 }
 
@@ -423,10 +435,7 @@ func (r *Runner) executeGPU(
 		return res
 	}
 
-	var leafLimbs uint64
-	if spec.LeafLimbs != "" && spec.LeafLimbs != "0" {
-		leafLimbs, _ = domain.ParseIndex(spec.LeafLimbs)
-	}
+	leafLimbs := parseOptionalLeafLimbs(spec.LeafLimbs)
 	resumeID := firstNonEmpty(spec.ResumeCheckpointID, spec.Resume)
 	useWSL := shouldRouteGPUToWSL(engine, maxN, leafLimbs, resumeID) && r.goos == "windows"
 	if useWSL && !r.hasWSL() {
@@ -447,23 +456,7 @@ func (r *Runner) executeGPU(
 		return res
 	}
 
-	args := BuildFibTitanArgs(req, spec, subcmd, positional, engine, prep.paths)
-	mode := ProcessModeLocal
-	if useWSL {
-		mode = ProcessModeWSLSupervised
-	}
-
-	procRes := r.execFn(ctx, ProcessSpec{
-		Bin:            prep.bin,
-		Args:           args,
-		Mode:           mode,
-		CleanupWSLDirs: prep.cleanupWSLDirs,
-		CaptureStdout:  true,
-		WSLBinary:      r.wslBin(),
-		OnStdoutLine:   makeStreamLogger(cb.OnLog, "stdout"),
-		OnStderrLine:   buildWorkerProgressStderrHandler(jobID, spec.TargetID, cb),
-	})
-
+	procRes := r.runGPUProcess(ctx, jobID, req, spec, subcmd, positional, engine, useWSL, prep, cb)
 	res.Logs = procRes.Logs
 	res.ElapsedMS = elapsedMS(start)
 	if procRes.Err != nil || procRes.ExitCode != 0 {
@@ -479,9 +472,57 @@ func (r *Runner) executeGPU(
 		res.FIBCArtifactID = prep.fibcID
 	}
 	if subcmd == "list" {
-		return r.finalizeGPUListResult(res, jobID, procRes.Stdout)
+		return r.finalizeGPUListResult(res, gpuListCertPrefix(jobID, engine, req.Targets), procRes.Stdout)
 	}
 	return finalizeGPUCalcResult(res, prep.certID, procRes.Stdout)
+}
+
+func (r *Runner) runGPUProcess(
+	ctx context.Context,
+	jobID string,
+	req domain.CreateJobRequestDTO,
+	spec domain.TargetSpecDTO,
+	subcmd, positional, engine string,
+	useWSL bool,
+	prep preparedGPURun,
+	cb ExecutionCallbacks,
+) ProcessResult {
+	mode := ProcessModeLocal
+	if useWSL {
+		mode = ProcessModeWSLSupervised
+	}
+	return r.execFn(ctx, ProcessSpec{
+		Bin:            prep.bin,
+		Args:           BuildFibTitanArgs(req, spec, subcmd, positional, engine, prep.paths),
+		Mode:           mode,
+		EnsureWSLDirs:  prep.ensureWSLDirs,
+		CleanupWSLDirs: prep.cleanupWSLDirs,
+		CaptureStdout:  true,
+		WSLBinary:      r.wslBin(),
+		OnStdoutLine:   makeStreamLogger(cb.OnLog, "stdout"),
+		OnStderrLine:   buildWorkerProgressStderrHandler(jobID, spec.TargetID, cb),
+	})
+}
+
+func parseOptionalLeafLimbs(raw string) uint64 {
+	if raw == "" || raw == "0" {
+		return 0
+	}
+	v, _ := domain.ParseIndex(raw)
+	return v
+}
+
+func gpuListCertPrefix(jobID, engine string, targets []domain.TargetSpecDTO) string {
+	gpuCount := 0
+	for i := range targets {
+		if domain.EngineForTargetID(targets[i].TargetID) == domain.EngineGPU {
+			gpuCount++
+		}
+	}
+	if gpuCount > 1 {
+		return jobID + "_" + engine
+	}
+	return jobID
 }
 
 func buildWorkerProgressStderrHandler(jobID, targetID string, cb ExecutionCallbacks) func(string) {
@@ -565,7 +606,7 @@ func (r *Runner) prepareGPURun(
 	var prep preparedGPURun
 	var err error
 	if useWSL {
-		prep.bin, prep.paths, prep.cleanupWSLDirs, err = r.prepareWSLGPURun(jobID, spec, resumeID)
+		prep.bin, prep.paths, prep.ensureWSLDirs, prep.cleanupWSLDirs, err = r.prepareWSLGPURun(jobID, spec, resumeID)
 		prep.cleanupFn = func() {}
 	} else {
 		prep.bin, prep.paths, prep.cleanupFn, err = r.prepareLocalGPURun(jobID, spec, resumeID)
@@ -577,24 +618,26 @@ func (r *Runner) prepareGPURun(
 	return prep, err
 }
 
-func (r *Runner) prepareWSLGPURun(jobID string, spec domain.TargetSpecDTO, resumeID string) (bin string, paths FibTitanRunPaths, cleanupDirs []string, err error) {
+func (r *Runner) prepareWSLGPURun(jobID string, spec domain.TargetSpecDTO, resumeID string) (bin string, paths FibTitanRunPaths, ensureDirs, cleanupDirs []string, err error) {
 	bin, paths.WorkerDir, err = r.fibTitanWSLBin()
 	if err != nil {
-		return "", paths, nil, err
+		return "", paths, nil, nil, err
 	}
 	// D1 / CRIT-01: strictly native ext4 /var/tmp/fibcockpit/... (never /mnt/c).
 	wslSpill, sErr := artifacts.WSLSpillDir(jobID)
 	if sErr != nil {
-		return "", paths, nil, sErr
+		return "", paths, nil, nil, sErr
 	}
 	paths.SpillDir = wslSpill
+	ensureDirs = append(ensureDirs, wslSpill)
 	cleanupDirs = append(cleanupDirs, wslSpill)
 	if spec.CheckpointPolicy != "" && spec.CheckpointPolicy != "off" {
 		wslCP, cErr := artifacts.WSLCheckpointDir(jobID)
 		if cErr != nil {
-			return "", paths, nil, cErr
+			return "", paths, nil, nil, cErr
 		}
 		paths.CheckpointDir = wslCP
+		ensureDirs = append(ensureDirs, wslCP)
 		if !spec.KeepCheckpoints {
 			cleanupDirs = append(cleanupDirs, wslCP)
 		}
@@ -602,11 +645,11 @@ func (r *Runner) prepareWSLGPURun(jobID string, spec domain.TargetSpecDTO, resum
 	if resumeID != "" {
 		wslRes, rErr := artifacts.WSLCheckpointDir(resumeID)
 		if rErr != nil {
-			return "", paths, nil, rErr
+			return "", paths, nil, nil, rErr
 		}
 		paths.ResumeDir = wslRes
 	}
-	return bin, paths, cleanupDirs, nil
+	return bin, paths, ensureDirs, cleanupDirs, nil
 }
 
 func (r *Runner) prepareLocalGPURun(jobID string, spec domain.TargetSpecDTO, resumeID string) (bin string, paths FibTitanRunPaths, cleanupFn func(), err error) {

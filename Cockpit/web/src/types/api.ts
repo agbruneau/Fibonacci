@@ -97,6 +97,7 @@ export interface BinaryInfoDTO {
 export interface EngineDiscoveryDTO {
   name: string;
   present: boolean;
+  ready?: boolean;
   binaries: BinaryInfoDTO[];
 }
 

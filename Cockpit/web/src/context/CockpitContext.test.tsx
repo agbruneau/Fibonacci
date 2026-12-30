@@ -157,4 +157,96 @@ describe('CockpitContext live SSE and error branches', () => {
     expect(api.colabStop).toHaveBeenCalledTimes(2);
     expect(api.cancelJob).toHaveBeenCalledTimes(1);
   });
+
+  it('prevents stale HTTP 202 queued response from regressing a fast job completed via SSE', async () => {
+    const user = userEvent.setup();
+    const fastJobId = 'job_fast_sse_race';
+    const completedFastJob = {
+      ...mockComputeJob,
+      job_id: fastJobId,
+      status: 'completed' as const,
+      elapsed_ms: '18',
+      finished_at: '2026-12-30T16:00:00Z',
+    };
+    const queuedFastJob = {
+      ...mockComputeJob,
+      job_id: fastJobId,
+      status: 'queued' as const,
+      elapsed_ms: '0',
+    };
+
+    const encoder = new TextEncoder();
+    let emitFastCompletion: (() => void) | null = null;
+    const fetchMock = vi.fn(async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode(`id: 1\nevent: snapshot\ndata: ${JSON.stringify({ jobs: [] })}\n\n`),
+          );
+          emitFastCompletion = () => {
+            controller.enqueue(
+              encoder.encode(`id: 2\nevent: job.updated\ndata: ${JSON.stringify(completedFastJob)}\n\n`),
+            );
+          };
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      });
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
+
+    const api = createMockApiClient({
+      listJobs: vi.fn().mockResolvedValue({ jobs: [] }),
+      createJob: vi.fn().mockImplementation(async () => {
+        // Simulate SSE delivering completed BEFORE HTTP 202 queued resolves.
+        emitFastCompletion?.();
+        await new Promise((r) => setTimeout(r, 25));
+        return queuedFastJob;
+      }),
+    });
+
+    function StatusProbe(): ReactElement {
+      const ctx = useCockpit();
+      const target = ctx.jobs.find((j) => j.job_id === fastJobId);
+      return (
+        <div>
+          <span data-testid="fast-status">{target?.status ?? 'none'}</span>
+          <button
+            type="button"
+            onClick={() => void ctx.submitJob({ n: '10', targets: [{ target_id: 'cpu:fibcalc' }] })}
+          >
+            launch-fast
+          </button>
+        </div>
+      );
+    }
+
+    const { unmount } = render(
+      <CockpitProvider apiClient={api} navigate={vi.fn()} enableSSE>
+        <StatusProbe />
+      </CockpitProvider>,
+    );
+
+    await waitFor(() => {
+      expect(emitFastCompletion).not.toBeNull();
+    });
+
+    await user.click(screen.getByRole('button', { name: 'launch-fast' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('fast-status')).toHaveTextContent('completed');
+    });
+
+    // Wait past createJob resolution and verify status did not regress to queued.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    expect(screen.getByTestId('fast-status')).toHaveTextContent('completed');
+
+    unmount();
+    vi.unstubAllGlobals();
+  });
 });

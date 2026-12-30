@@ -232,18 +232,54 @@ func ValidateCreateJobRequest(req *CreateJobRequestDTO) error {
 	if len(req.Targets) == 0 {
 		return errors.New("targets must contain at least one target")
 	}
+	if len(req.Targets) > MaxJobTargets {
+		return fmt.Errorf("targets must contain at most %d targets", MaxJobTargets)
+	}
 	if err := validateJobGlobalOptions(req); err != nil {
 		return err
 	}
 	if err := validateJobInputMode(req); err != nil {
 		return err
 	}
-	for i := range req.Targets {
-		if err := validateTargetSpec(&req.Targets[i], req.List != "" || req.Range != "", req.TimeoutSec); err != nil {
-			return fmt.Errorf("targets[%d] (%s): %w", i, req.Targets[i].TargetID, err)
+	return validateUniqueTargets(req.Targets, req.List != "" || req.Range != "", req.TimeoutSec)
+}
+
+func validateUniqueTargets(targets []TargetSpecDTO, isListOrRange bool, timeoutSec int) error {
+	seenTargets := make(map[string]bool, len(targets))
+	seenGPUEngines := make(map[string]bool, len(targets))
+	for i := range targets {
+		if err := validateTargetSpec(&targets[i], isListOrRange, timeoutSec); err != nil {
+			return fmt.Errorf("targets[%d] (%s): %w", i, targets[i].TargetID, err)
+		}
+		if seenTargets[targets[i].TargetID] {
+			return fmt.Errorf("targets[%d] (%s): duplicate target_id", i, targets[i].TargetID)
+		}
+		seenTargets[targets[i].TargetID] = true
+		if EngineForTargetID(targets[i].TargetID) == EngineGPU {
+			eng := resolvedGPUEngineKey(targets[i])
+			if seenGPUEngines[eng] {
+				return fmt.Errorf("targets[%d] (%s): duplicate resolved gpu_engine %q", i, targets[i].TargetID, eng)
+			}
+			seenGPUEngines[eng] = true
 		}
 	}
 	return nil
+}
+
+func resolvedGPUEngineKey(spec TargetSpecDTO) string {
+	if spec.GPUEngine != "" {
+		return spec.GPUEngine
+	}
+	switch spec.TargetID {
+	case TargetGPUInproc:
+		return "inproc"
+	case TargetGPUCPU:
+		return "cpu"
+	case TargetGPUCUDA:
+		return "cuda"
+	default:
+		return "auto"
+	}
 }
 
 func validateJobGlobalOptions(req *CreateJobRequestDTO) error {
@@ -668,6 +704,63 @@ func hasControlChar(s string) bool {
 		}
 	}
 	return false
+}
+
+// ValidateVerifyRequest validates and normalizes POST /api/v1/verify inputs.
+func ValidateVerifyRequest(req *VerifyRequestDTO) error {
+	if req == nil {
+		return errors.New("nil request")
+	}
+	if err := ValidateArtifactScope(req.Scope); err != nil {
+		return err
+	}
+	if err := ValidateArtifactID(req.ID); err != nil {
+		return err
+	}
+	verifier, err := normalizeVerifier(req.Verifier)
+	if err != nil {
+		return err
+	}
+	req.Verifier = verifier
+
+	if req.ChallengePrimes != 0 && (req.ChallengePrimes < MinChallengePrimes || req.ChallengePrimes > MaxChallengePrimes) {
+		return fmt.Errorf("challenge_primes must be in [%d, %d]", MinChallengePrimes, MaxChallengePrimes)
+	}
+	return validateVerifyMerkleOptions(req)
+}
+
+func normalizeVerifier(raw string) (string, error) {
+	verifier := strings.ToLower(strings.TrimSpace(raw))
+	if verifier == "" {
+		return "fibtitan", nil
+	}
+	if verifier != "fibtitan" && verifier != "fibcalc" {
+		return "", fmt.Errorf("unsupported verifier %q (allowed: fibtitan, fibcalc)", raw)
+	}
+	return verifier, nil
+}
+
+func validateVerifyMerkleOptions(req *VerifyRequestDTO) error {
+	if req.MerkleRoot != "" && !IsValidHex64(req.MerkleRoot) {
+		return errors.New("merkle_root must be 64 hex characters")
+	}
+	if req.MerkleChunk != "" {
+		mc, err := ValidateMerkleChunk(req.MerkleChunk)
+		if err != nil {
+			return err
+		}
+		req.MerkleChunk = mc
+	}
+	if req.VerifyMerkleChunk == nil {
+		return nil
+	}
+	if req.Verifier == "fibcalc" {
+		return errors.New("verify_merkle_chunk is only supported by fibtitan verifier")
+	}
+	if req.MerkleChunk == "0" {
+		return errors.New("verify_merkle_chunk cannot be combined with merkle_chunk=0")
+	}
+	return nil
 }
 
 // ValidateColabSessionUpRequest validates POST /api/v1/colab/sessions/up inputs.

@@ -105,7 +105,8 @@ func TestStoreRecordQueryReloadRotateAndCSV(t *testing.T) {
 		t.Errorf("limit filter failed: total=%d len=%d", res.Total, len(res.Jobs))
 	}
 
-	// CSV export preserves full 64-bit string precision and sequence (including lucas fallback).
+	// CSV export preserves full 64-bit string precision, pair (Fibonacci + Lucas) fields, and neutralizes formula injection (CWE-1236).
+	lucasOK := true
 	jLucas := domain.JobDTO{
 		JobID:    "job_lucas",
 		JobKind:  domain.JobKindCompute,
@@ -116,13 +117,48 @@ func TestStoreRecordQueryReloadRotateAndCSV(t *testing.T) {
 			{TargetID: domain.TargetGPUInproc, Engine: "inproc", Sequence: domain.SequenceLucas, Status: domain.JobStatusCompleted, LucasSci: "2.728039e+19", LUCCSHA256: "ddd", ProofStatus: domain.ProofCertConsistent},
 		},
 	}
-	csvData, csvErr := store.FormatCSV(append(all.Jobs, jLucas))
+	jPair := domain.JobDTO{
+		JobID:    "job_pair",
+		JobKind:  domain.JobKindCompute,
+		Sequence: domain.SequencePair,
+		N:        94,
+		Status:   domain.JobStatusCompleted,
+		Error:    "=CMD|' /C calc'!A0",
+		Targets: []domain.TargetResultDTO{
+			{
+				TargetID:        domain.TargetCPUFibCalc,
+				Engine:          "fibcalc-fast",
+				Sequence:        domain.SequencePair,
+				Status:          domain.JobStatusCompleted,
+				Sci:             "1.974027e+19",
+				FIBCSHA256:      "fib94hash",
+				LucasSci:        "4.414059e+19",
+				LUCCSHA256:      "luc94hash",
+				LucasIdentityOK: &lucasOK,
+				ProofStatus:     domain.ProofCertConsistent,
+			},
+		},
+	}
+	jFormulaSpace := domain.JobDTO{
+		JobID:   "job_formula",
+		JobKind: domain.JobKindCompute,
+		Status:  domain.JobStatusFailed,
+		Error:   "  +SUM(A1:A2)",
+	}
+	csvData, csvErr := store.FormatCSV(append(all.Jobs, jLucas, jPair, jFormulaSpace))
 	if csvErr != nil {
 		t.Fatalf("FormatCSV: %v", csvErr)
 	}
 	csvText := string(csvData)
-	if !strings.Contains(csvText, "2500000000000000000") || !strings.Contains(csvText, "3.542248e+20") || !strings.Contains(csvText, "lucas") || !strings.Contains(csvText, "2.728039e+19") || !strings.Contains(csvText, "ddd") {
-		t.Errorf("CSV missing expected values:\n%s", csvText)
+	for _, want := range []string{
+		"lucas_sci,lucc_sha256,lucas_identity_ok",
+		"2500000000000000000", "3.542248e+20", "lucas", "2.728039e+19", "ddd",
+		"1.974027e+19", "fib94hash", "4.414059e+19", "luc94hash", ",true,",
+		"'=CMD|", "'  +SUM(A1:A2)",
+	} {
+		if !strings.Contains(csvText, want) {
+			t.Errorf("CSV missing %q:\n%s", want, csvText)
+		}
 	}
 
 	// Close and reload with a corrupt line appended to verify resilient boot.

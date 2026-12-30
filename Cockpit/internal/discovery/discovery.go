@@ -70,16 +70,22 @@ if best_path:
 // CommandRunner executes a command directly without a shell and streams output.
 type CommandRunner func(ctx context.Context, bin string, args []string, extraEnv []string, onLog func(stream, line string)) error
 
+// SupervisedCommandRunner executes a local or WSL2 build command under OS/WSL
+// process-group supervision so cancellations leave zero orphaned compilers.
+type SupervisedCommandRunner func(ctx context.Context, useWSL bool, wslBin, bin string, args, extraEnv []string, onLog func(stream, line string)) error
+
 // ProbeRunner executes a quick probe command and returns trimmed stdout.
 type ProbeRunner func(ctx context.Context, bin string, args []string) (string, error)
 
 // Service discovers monorepo engine binaries and runs allowlisted local builds.
 type Service struct {
-	repoRoot   string
-	goos       string
-	lookPathFn func(string) (string, error)
-	runCmdFn   CommandRunner
-	probeFn    ProbeRunner
+	repoRoot     string
+	goos         string
+	goarch       string
+	lookPathFn   func(string) (string, error)
+	runCmdFn     CommandRunner
+	supervisedFn SupervisedCommandRunner
+	probeFn      ProbeRunner
 }
 
 // New creates a discovery Service rooted at the Fib monorepo directory.
@@ -91,10 +97,18 @@ func New(repoRoot string) *Service {
 	return &Service{
 		repoRoot:   repoRoot,
 		goos:       runtime.GOOS,
+		goarch:     runtime.GOARCH,
 		lookPathFn: exec.LookPath,
 		runCmdFn:   defaultCommandRunner,
 		probeFn:    defaultProbeRunner,
 	}
+}
+
+// WithSupervisedRunner installs an OS/WSL supervised build executor (e.g. wired
+// to adapters.RunProcess from cmd/cockpit without coupling discovery to adapters).
+func (s *Service) WithSupervisedRunner(fn SupervisedCommandRunner) *Service {
+	s.supervisedFn = fn
+	return s
 }
 
 // WithOverrides allows deterministic unit testing without invoking real WSL or compilers.
@@ -273,40 +287,58 @@ func (s *Service) discoverCPU() domain.EngineDiscoveryDTO {
 			winPath = winFallback
 		}
 	}
+	present := dirExists(cpuDir)
+	bins := []domain.BinaryInfoDTO{
+		statBinary("fibcalc-win", "windows", winPath),
+		statBinary("fibcalc-wsl", "wsl", filepath.Join(cpuDir, "build", "fibcalc")),
+	}
 	return domain.EngineDiscoveryDTO{
-		Name:    domain.EngineCPU,
-		Present: dirExists(cpuDir),
-		Binaries: []domain.BinaryInfoDTO{
-			statBinary("fibcalc-win", "windows", winPath),
-			statBinary("fibcalc-wsl", "wsl", filepath.Join(cpuDir, "build", "fibcalc")),
-		},
+		Name:     domain.EngineCPU,
+		Present:  present,
+		Ready:    present && anyBinaryExists(bins),
+		Binaries: bins,
 	}
 }
 
 func (s *Service) discoverGPU() domain.EngineDiscoveryDTO {
 	gpuDir := filepath.Join(s.repoRoot, "GPU")
+	present := dirExists(gpuDir)
+	bins := []domain.BinaryInfoDTO{
+		statBinary("fibtitan-win", "windows", filepath.Join(gpuDir, "build", "fibtitan.exe")),
+		statBinary("fibtitan-wsl", "wsl", filepath.Join(gpuDir, "build", "fibtitan")),
+		statBinary("fibtitan-cpu", "wsl", filepath.Join(gpuDir, "build", "fibtitan-cpu")),
+		statBinary("fibtitan-cuda", "wsl", filepath.Join(gpuDir, "build", "fibtitan-cuda")),
+	}
 	return domain.EngineDiscoveryDTO{
-		Name:    domain.EngineGPU,
-		Present: dirExists(gpuDir),
-		Binaries: []domain.BinaryInfoDTO{
-			statBinary("fibtitan-win", "windows", filepath.Join(gpuDir, "build", "fibtitan.exe")),
-			statBinary("fibtitan-wsl", "wsl", filepath.Join(gpuDir, "build", "fibtitan")),
-			statBinary("fibtitan-cpu", "wsl", filepath.Join(gpuDir, "build", "fibtitan-cpu")),
-			statBinary("fibtitan-cuda", "wsl", filepath.Join(gpuDir, "build", "fibtitan-cuda")),
-		},
+		Name:     domain.EngineGPU,
+		Present:  present,
+		Ready:    present && anyBinaryExists(bins),
+		Binaries: bins,
 	}
 }
 
 func (s *Service) discoverColab() domain.EngineDiscoveryDTO {
 	colabDir := filepath.Join(s.repoRoot, "Colab")
-	return domain.EngineDiscoveryDTO{
-		Name:    domain.EngineColab,
-		Present: dirExists(colabDir),
-		Binaries: []domain.BinaryInfoDTO{
-			statBinary("fibcolab-win", "windows", filepath.Join(colabDir, "build", "fibcolab.exe")),
-			statBinary("fibcolab-wsl", "wsl", filepath.Join(colabDir, "build", "fibcolab")),
-		},
+	present := dirExists(colabDir)
+	bins := []domain.BinaryInfoDTO{
+		statBinary("fibcolab-win", "windows", filepath.Join(colabDir, "build", "fibcolab.exe")),
+		statBinary("fibcolab-wsl", "wsl", filepath.Join(colabDir, "build", "fibcolab")),
 	}
+	return domain.EngineDiscoveryDTO{
+		Name:     domain.EngineColab,
+		Present:  present,
+		Ready:    present && anyBinaryExists(bins),
+		Binaries: bins,
+	}
+}
+
+func anyBinaryExists(bins []domain.BinaryInfoDTO) bool {
+	for i := range bins {
+		if bins[i].Exists {
+			return true
+		}
+	}
+	return false
 }
 
 func statBinary(id, platform, absPath string) domain.BinaryInfoDTO {
@@ -359,6 +391,19 @@ func (s *Service) Build(ctx context.Context, target string, onLog func(stream, l
 	}
 }
 
+func (s *Service) execBuild(ctx context.Context, useWSL bool, wslBin, bin string, args, extraEnv []string, onLog func(stream, line string)) error {
+	if s.supervisedFn != nil {
+		return s.supervisedFn(ctx, useWSL, wslBin, bin, args, extraEnv, onLog)
+	}
+	if useWSL {
+		wslArgs := make([]string, 0, len(args)+2)
+		wslArgs = append(wslArgs, "-e", bin)
+		wslArgs = append(wslArgs, args...)
+		return s.runCmdFn(ctx, wslBin, wslArgs, extraEnv, onLog)
+	}
+	return s.runCmdFn(ctx, bin, args, extraEnv, onLog)
+}
+
 func (s *Service) buildWindowsGo(ctx context.Context, moduleDir, binName, pkg string, extraFlags []string, onLog func(stream, line string)) error {
 	goBin, err := s.lookPathFn("go")
 	if err != nil {
@@ -374,8 +419,8 @@ func (s *Service) buildWindowsGo(ctx context.Context, moduleDir, binName, pkg st
 	args = append(args, "build", "-C", modPath)
 	args = append(args, extraFlags...)
 	args = append(args, "-trimpath", "-o", outPath, pkg)
-	env := []string{"GOTOOLCHAIN=local", "GOOS=windows", "GOARCH=amd64"}
-	return s.runCmdFn(ctx, goBin, args, env, onLog)
+	env := []string{"GOTOOLCHAIN=local", "GOOS=windows", "GOARCH=" + s.goarch}
+	return s.execBuild(ctx, false, "", goBin, args, env, onLog)
 }
 
 func (s *Service) buildWSLGo(ctx context.Context, moduleDir, binName, pkg string, extraFlags []string, onLog func(stream, line string)) error {
@@ -394,8 +439,8 @@ func (s *Service) buildWSLGo(ctx context.Context, moduleDir, binName, pkg string
 		args = append(args, "build", "-C", modPath)
 		args = append(args, extraFlags...)
 		args = append(args, "-trimpath", "-o", outPath, pkg)
-		env := []string{"GOTOOLCHAIN=local", "GOOS=linux", "GOARCH=amd64"}
-		return s.runCmdFn(ctx, wslGo, args, env, onLog)
+		env := []string{"GOTOOLCHAIN=local", "GOOS=linux", "GOARCH=" + s.goarch}
+		return s.execBuild(ctx, false, "", wslGo, args, env, onLog)
 	}
 
 	wslBin, err := s.lookPathFn("wsl.exe")
@@ -408,11 +453,11 @@ func (s *Service) buildWSLGo(ctx context.Context, moduleDir, binName, pkg string
 	}
 	wslOutPath := wslModPath + "/build/" + binName
 
-	args := make([]string, 0, 14+len(extraFlags))
-	args = append(args, "-e", "/usr/bin/env", "GOTOOLCHAIN=local", "GOOS=linux", "GOARCH=amd64", wslGo, "build", "-C", wslModPath)
-	args = append(args, extraFlags...)
-	args = append(args, "-trimpath", "-o", wslOutPath, pkg)
-	return s.runCmdFn(ctx, wslBin, args, nil, onLog)
+	envArgs := make([]string, 0, 12+len(extraFlags))
+	envArgs = append(envArgs, "GOTOOLCHAIN=local", "GOOS=linux", "GOARCH="+s.goarch, wslGo, "build", "-C", wslModPath)
+	envArgs = append(envArgs, extraFlags...)
+	envArgs = append(envArgs, "-trimpath", "-o", wslOutPath, pkg)
+	return s.execBuild(ctx, true, wslBin, "/usr/bin/env", envArgs, nil, onLog)
 }
 
 func (s *Service) buildWSLMake(ctx context.Context, relDir string, onLog func(stream, line string)) error {
@@ -422,7 +467,7 @@ func (s *Service) buildWSLMake(ctx context.Context, relDir string, onLog func(st
 		if err != nil {
 			return fmt.Errorf("discovery: make not found: %w", err)
 		}
-		return s.runCmdFn(ctx, makeBin, []string{"-C", targetDir}, nil, onLog)
+		return s.execBuild(ctx, false, "", makeBin, []string{"-C", targetDir}, nil, onLog)
 	}
 	wslBin, err := s.lookPathFn("wsl.exe")
 	if err != nil {
@@ -432,7 +477,7 @@ func (s *Service) buildWSLMake(ctx context.Context, relDir string, onLog func(st
 	if err != nil {
 		return fmt.Errorf("discovery: translate %s: %w", targetDir, err)
 	}
-	return s.runCmdFn(ctx, wslBin, []string{"-e", "/usr/bin/make", "-C", wslDir}, nil, onLog)
+	return s.execBuild(ctx, true, wslBin, "/usr/bin/make", []string{"-C", wslDir}, nil, onLog)
 }
 
 // SanitizeDiscoveryEnv filters baseEnv using a denylist only so toolchain
@@ -472,6 +517,57 @@ func defaultProbeRunner(ctx context.Context, bin string, args []string) (string,
 	return strings.TrimSpace(string(out)), nil
 }
 
+const maxBuildLogLineBytes = 4096
+
+// DrainBoundedLines reads arbitrarily long lines from r without deadlocking
+// pipes (unlike bufio.Scanner's 64 KiB token limit), truncating lines longer
+// than 4096 bytes before passing them to onLine.
+func DrainBoundedLines(r io.Reader, onLine func(line string)) {
+	br := bufio.NewReaderSize(r, 8192)
+	var lineBuf []byte
+	truncated := false
+	for {
+		chunk, err := br.ReadSlice('\n')
+		hasNL := len(chunk) > 0 && chunk[len(chunk)-1] == '\n'
+		if hasNL {
+			chunk = chunk[:len(chunk)-1]
+		}
+		lineBuf, truncated = appendBoundedChunk(lineBuf, truncated, chunk)
+		done := err != nil && !errors.Is(err, bufio.ErrBufferFull)
+		if hasNL || done {
+			emitBoundedLine(lineBuf, truncated, onLine)
+			lineBuf = lineBuf[:0]
+			truncated = false
+		}
+		if done {
+			return
+		}
+	}
+}
+
+func appendBoundedChunk(buf []byte, truncated bool, chunk []byte) ([]byte, bool) {
+	if truncated || len(chunk) == 0 {
+		return buf, truncated
+	}
+	rem := maxBuildLogLineBytes - len(buf)
+	if len(chunk) <= rem {
+		return append(buf, chunk...), false
+	}
+	return append(buf, chunk[:rem]...), true
+}
+
+func emitBoundedLine(lineBuf []byte, truncated bool, onLine func(line string)) {
+	if onLine == nil || (len(lineBuf) == 0 && !truncated) {
+		return
+	}
+	trimmed := string(bytes.TrimRight(lineBuf, "\r"))
+	if truncated {
+		onLine(trimmed + "...[truncated]")
+		return
+	}
+	onLine(trimmed)
+}
+
 func defaultCommandRunner(ctx context.Context, bin string, args, extraEnv []string, onLog func(stream, line string)) error {
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Env = append(SanitizeDiscoveryEnv(os.Environ()), extraEnv...)
@@ -491,14 +587,11 @@ func defaultCommandRunner(ctx context.Context, bin string, args, extraEnv []stri
 	done := make(chan struct{}, 2)
 	scanStream := func(r io.Reader, name string) {
 		defer func() { done <- struct{}{} }()
-		sc := bufio.NewScanner(r)
-		sc.Buffer(make([]byte, 0, 4096), 64*1024)
-		for sc.Scan() {
-			line := string(bytes.TrimRight(sc.Bytes(), "\r"))
+		DrainBoundedLines(r, func(line string) {
 			if onLog != nil {
 				onLog(name, line)
 			}
-		}
+		})
 	}
 	go scanStream(stdoutPipe, "stdout")
 	go scanStream(stderrPipe, "stderr")

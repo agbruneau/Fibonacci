@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactElement } from 'react';
+import { useId, useMemo, useState, type ReactElement } from 'react';
 import { copyToClipboard } from '../lib/export';
 
 export interface LogEntry {
@@ -17,6 +17,8 @@ export function LogViewer({ logs, title = 'Journal temps réel (SSE)', onAnnounc
   const [selectedTarget, setSelectedTarget] = useState<string>('all');
   const [query, setQuery] = useState<string>('');
   const [copied, setCopied] = useState<boolean>(false);
+  const targetSelectId = useId();
+  const searchInputId = useId();
 
   const targets = useMemo(() => {
     const unique = new Set<string>();
@@ -59,11 +61,12 @@ export function LogViewer({ logs, title = 'Journal temps réel (SSE)', onAnnounc
       </div>
 
       <div className="log-toolbar">
-        <label className="sr-only" htmlFor="log-target-filter">
-          Filtrer par cible
+        <label className="sr-only" htmlFor={targetSelectId}>
+          Filtrer les journaux par cible
         </label>
         <select
-          id="log-target-filter"
+          id={targetSelectId}
+          aria-label="Filtrer les journaux par cible"
           className="select"
           value={selectedTarget}
           onChange={(e) => setSelectedTarget(e.target.value)}
@@ -77,11 +80,11 @@ export function LogViewer({ logs, title = 'Journal temps réel (SSE)', onAnnounc
         </select>
 
         <div className="log-toolbar-search">
-          <label className="sr-only" htmlFor="log-search-input">
+          <label className="sr-only" htmlFor={searchInputId}>
             Rechercher dans les journaux
           </label>
           <input
-            id="log-search-input"
+            id={searchInputId}
             type="search"
             className="input"
             value={query}

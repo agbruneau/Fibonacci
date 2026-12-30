@@ -4,7 +4,7 @@ import { IndexInput } from '../components/IndexInput';
 import { LogViewer } from '../components/LogViewer';
 import { StatusBadge } from '../components/StatusBadge';
 import { collectJobLogs, useCockpit } from '../context/CockpitContext';
-import { formatUint64Grouped, parseIndexBigInt } from '../lib/bigint';
+import { formatUint64Grouped, parseIndexBigInt, parseUint64 } from '../lib/bigint';
 import {
   COLAB_PROFILES,
   MAX_SSH_TIMEOUT_SEC,
@@ -160,22 +160,22 @@ export function ColabView(): ReactElement {
       const colabMode =
         actionMode === 'cross-verify'
           ? 'cross-verify'
-          : actionMode === 'run-cpu'
-            ? 'cpu'
-            : actionMode === 'probe'
-              ? 'probe'
+          : actionMode === 'probe'
+            ? 'probe'
+            : actionMode === 'run-cpu' || profile === 'CPU'
+              ? 'cpu'
               : 'gpu';
+      const targetId =
+        colabMode === 'probe'
+          ? 'colab:probe'
+          : colabMode === 'cpu'
+            ? 'colab:cpu'
+            : colabMode === 'cross-verify'
+              ? 'colab:cross-verify'
+              : 'colab:gpu';
       const res = await api.runPlan({
         n: parsedN.canonical,
-        targets: [
-          actionMode === 'probe'
-            ? 'colab:probe'
-            : actionMode === 'run-cpu'
-              ? 'colab:cpu'
-              : actionMode === 'cross-verify'
-                ? 'colab:cross-verify'
-                : 'colab:gpu',
-        ],
+        targets: [targetId],
         gpu_profile: profile,
         colab_mode: colabMode,
       });
@@ -304,11 +304,19 @@ export function ColabView(): ReactElement {
       currency: 'CU',
       provider: 'colab',
     };
-    if (plan?.colab?.derived_timeout_sec !== undefined) {
-      summary.derivedTimeoutSec = plan.colab.derived_timeout_sec;
+    const matchingPlan = plan?.colab?.gpu_profile === profile ? plan.colab : undefined;
+    if (
+      matchingPlan?.derived_timeout_sec !== undefined &&
+      Number(matchingPlan.derived_timeout_sec) > 0
+    ) {
+      summary.derivedTimeoutSec = matchingPlan.derived_timeout_sec;
     }
-    if (parsedBurnRate !== undefined) {
+    if (parsedBurnRate !== undefined && Number.isFinite(parsedBurnRate) && parsedBurnRate > 0) {
       summary.burnRateCuHour = parsedBurnRate;
+    } else if (matchingPlan?.burn_rate_cu_hour && matchingPlan.burn_rate_cu_hour > 0) {
+      summary.burnRateCuHour = matchingPlan.burn_rate_cu_hour;
+    } else if (selectedSpec.measured) {
+      summary.burnRateCuHour = selectedSpec.suggestedBurnRate;
     }
     if (colabStatus) {
       summary.balanceCu = colabStatus.usage_balance_cu;
@@ -501,7 +509,9 @@ export function ColabView(): ReactElement {
           <div className="drawer-job-card">
             <div className="flex-between gap-2">
               <strong>
-                Plan {plan.colab.gpu_profile} · Mode {plan.colab.mode} · Régime {plan.colab.regime}
+                Plan {plan.colab.gpu_profile} · Mode{' '}
+                {plan.colab.gpu_profile === 'CPU' && plan.colab.mode === 'gpu' ? 'cpu' : plan.colab.mode} · Régime{' '}
+                {plan.colab.regime}
               </strong>
               <StatusBadge
                 status={plan.colab.feasible ? 'ok' : 'warning'}
@@ -515,7 +525,11 @@ export function ColabView(): ReactElement {
               </div>
               <div className="kv-item">
                 <dt className="kv-key">Timeout dérivé</dt>
-                <dd className="kv-val mono">{formatUint64Grouped(plan.colab.derived_timeout_sec)} s</dd>
+                <dd className="kv-val mono">
+                  {parseUint64(plan.colab.derived_timeout_sec) > 0n
+                    ? `${formatUint64Grouped(plan.colab.derived_timeout_sec)} s`
+                    : 'Indisponible'}
+                </dd>
               </div>
               <div className="kv-item">
                 <dt className="kv-key">Taux horaire estimé</dt>
@@ -532,7 +546,7 @@ export function ColabView(): ReactElement {
       </section>
 
       <section className="card" aria-label="Exécution Colab opt-in CU">
-        <div className="card-header">
+        <div className="card-header card-header-wrap">
           <div>
             <div className="flex-row gap-2 flex-wrap">
               <h2 className="card-title">

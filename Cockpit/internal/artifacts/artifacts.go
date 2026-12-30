@@ -30,6 +30,8 @@ const (
 	MaxCheckpointManifestBytes = 8192
 	// DefaultTicketTTL is the validity window of a single-use download ticket.
 	DefaultTicketTTL = 30 * time.Second
+	// MaxActiveTickets bounds concurrently live download tickets in memory.
+	MaxActiveTickets = 1024
 	// WSLSpillBaseDir is the native ext4 root used for WSL2 spill (never /mnt/c).
 	WSLSpillBaseDir = "/var/tmp/fibcockpit/spill"
 	// WSLCheckpointBaseDir is the native ext4 root used for WSL2 checkpoints.
@@ -60,6 +62,7 @@ var (
 	ErrInvalidID     = errors.New("artifacts: invalid artifact id")
 	ErrNotFound      = errors.New("artifacts: artifact not found")
 	ErrInvalidTicket = errors.New("artifacts: invalid or expired download ticket")
+	ErrTicketLimit   = errors.New("artifacts: too many active download tickets")
 	ErrReadOnlyScope = errors.New("artifacts: scope is read-only")
 )
 
@@ -81,10 +84,11 @@ type Manager struct {
 	leasesRoot      *os.Root
 	contractsRoot   *os.Root
 
-	mu      sync.Mutex
-	tickets map[string]ticketEntry
-	nowFn   func() time.Time
-	ttl     time.Duration
+	mu         sync.Mutex
+	tickets    map[string]ticketEntry
+	maxTickets int
+	nowFn      func() time.Time
+	ttl        time.Duration
 }
 
 // Open initializes all confined artifact directories under dataDir (creating them
@@ -100,10 +104,11 @@ func Open(dataDir, repoRoot string) (*Manager, error) {
 	}
 
 	m := &Manager{
-		dataDir: absData,
-		tickets: make(map[string]ticketEntry),
-		nowFn:   time.Now,
-		ttl:     DefaultTicketTTL,
+		dataDir:    absData,
+		tickets:    make(map[string]ticketEntry),
+		maxTickets: MaxActiveTickets,
+		nowFn:      time.Now,
+		ttl:        DefaultTicketTTL,
 	}
 
 	if err := m.openWritableRoots(); err != nil {
@@ -186,6 +191,16 @@ func (m *Manager) SetClock(nowFn func() time.Time, ttl time.Duration) {
 	if ttl > 0 {
 		m.ttl = ttl
 	}
+}
+
+// SetMaxTickets overrides the active ticket cap (useful in unit tests).
+func (m *Manager) SetMaxTickets(limit int) {
+	if limit <= 0 {
+		return
+	}
+	m.mu.Lock()
+	m.maxTickets = limit
+	m.mu.Unlock()
 }
 
 // DataDir returns the absolute Cockpit data directory.
@@ -291,43 +306,52 @@ func writeAtomicInRoot(root *os.Root, id string, data []byte) error {
 	return nil
 }
 
-// ResolvePath verifies that scope/id exists inside its confined os.Root and returns
-// its absolute local path for black-box engine CLI invocations.
+func statRegularInRoot(root *os.Root, scope, id string) (os.FileInfo, error) {
+	if err := domain.ValidateArtifactID(id); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidID, err)
+	}
+	info, statErr := root.Lstat(id)
+	if statErr != nil {
+		return nil, wrapRootLookupErr(scope, id, statErr)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("%w: %s/%s symlink rejected", ErrInvalidID, scope, id)
+	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("%w: %s/%s is a directory", ErrNotFound, scope, id)
+	}
+	return info, nil
+}
+
+// ResolvePath verifies that scope/id exists as a regular non-symlink file inside
+// its confined os.Root and returns its absolute local path for engine CLI calls.
 func (m *Manager) ResolvePath(scope, id string) (string, error) {
 	root, baseDir, err := m.scopeRootAndDir(scope)
 	if err != nil {
 		return "", err
 	}
-	if err := domain.ValidateArtifactID(id); err != nil {
-		return "", fmt.Errorf("%w: %w", ErrInvalidID, err)
-	}
-	info, statErr := root.Stat(id)
-	if statErr != nil {
-		return "", wrapRootLookupErr(scope, id, statErr)
-	}
-	if info.IsDir() {
-		return "", fmt.Errorf("%w: %s/%s is a directory", ErrNotFound, scope, id)
+	if _, err := statRegularInRoot(root, scope, id); err != nil {
+		return "", err
 	}
 	return filepath.Join(baseDir, id), nil
 }
 
-// OpenArtifact opens an existing artifact inside its confined os.Root for streaming.
+// OpenArtifact opens an existing regular non-symlink artifact inside its confined os.Root.
 func (m *Manager) OpenArtifact(scope, id string) (*os.File, os.FileInfo, error) {
 	root, _, err := m.scopeRootAndDir(scope)
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := domain.ValidateArtifactID(id); err != nil {
-		return nil, nil, fmt.Errorf("%w: %w", ErrInvalidID, err)
+	info, err := statRegularInRoot(root, scope, id)
+	if err != nil {
+		return nil, nil, err
 	}
 	f, openErr := root.Open(id)
 	if openErr != nil {
 		return nil, nil, wrapRootLookupErr(scope, id, openErr)
 	}
-	info, statErr := f.Stat()
-	if statErr != nil || info.IsDir() {
-		_ = f.Close()
-		return nil, nil, fmt.Errorf("%w: %s/%s", ErrNotFound, scope, id)
+	if fInfo, statErr := f.Stat(); statErr == nil {
+		info = fInfo
 	}
 	return f, info, nil
 }
@@ -601,40 +625,9 @@ func listRootArtifacts(root *os.Root, scope string, contractsOnly bool) ([]domai
 	}
 	items := make([]domain.ArtifactItemDTO, 0, len(entries))
 	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
+		if item, ok := buildArtifactItem(root, scope, entry.Name(), contractsOnly); ok {
+			items = append(items, item)
 		}
-		name := entry.Name()
-		if domain.ValidateArtifactID(name) != nil {
-			continue
-		}
-		kind := classifyArtifactKind(name)
-		if contractsOnly && kind == "other" {
-			continue
-		}
-		info, infoErr := entry.Info()
-		if infoErr != nil {
-			continue
-		}
-		sizeBytes := uint64(0)
-		if sz := info.Size(); sz > 0 {
-			sizeBytes = uint64(sz)
-		}
-		item := domain.ArtifactItemDTO{
-			Scope:     scope,
-			ID:        name,
-			SizeBytes: sizeBytes,
-			ModTime:   info.ModTime().UTC().Format(time.RFC3339),
-			Kind:      kind,
-		}
-		if kind == "cert" && sizeBytes <= MaxCertPreviewBytes {
-			if raw, rErr := root.ReadFile(name); rErr == nil {
-				if parsed, pErr := domain.ParseNativeTitanCertificate(raw); pErr == nil {
-					item.Preview = parsed.ToDTO()
-				}
-			}
-		}
-		items = append(items, item)
 	}
 	sort.Slice(items, func(i, j int) bool {
 		if items[i].ModTime != items[j].ModTime {
@@ -643,6 +636,39 @@ func listRootArtifacts(root *os.Root, scope string, contractsOnly bool) ([]domai
 		return items[i].ID < items[j].ID
 	})
 	return items, nil
+}
+
+func buildArtifactItem(root *os.Root, scope, name string, contractsOnly bool) (domain.ArtifactItemDTO, bool) {
+	if domain.ValidateArtifactID(name) != nil {
+		return domain.ArtifactItemDTO{}, false
+	}
+	info, lErr := root.Lstat(name)
+	if lErr != nil || info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
+		return domain.ArtifactItemDTO{}, false
+	}
+	kind := classifyArtifactKind(name)
+	if contractsOnly && kind == "other" {
+		return domain.ArtifactItemDTO{}, false
+	}
+	sizeBytes := uint64(0)
+	if sz := info.Size(); sz > 0 {
+		sizeBytes = uint64(sz)
+	}
+	item := domain.ArtifactItemDTO{
+		Scope:     scope,
+		ID:        name,
+		SizeBytes: sizeBytes,
+		ModTime:   info.ModTime().UTC().Format(time.RFC3339),
+		Kind:      kind,
+	}
+	if kind == "cert" && sizeBytes <= MaxCertPreviewBytes {
+		if raw, rErr := root.ReadFile(name); rErr == nil {
+			if parsed, pErr := domain.ParseNativeTitanCertificate(raw); pErr == nil {
+				item.Preview = parsed.ToDTO()
+			}
+		}
+	}
+	return item, true
 }
 
 func classifyArtifactKind(name string) string {
@@ -690,6 +716,10 @@ func (m *Manager) IssueTicket(scope, id string) (domain.DownloadTicketDTO, error
 	m.mu.Lock()
 	now := m.nowFn()
 	m.pruneExpiredLocked(now)
+	if len(m.tickets) >= m.maxTickets {
+		m.mu.Unlock()
+		return domain.DownloadTicketDTO{}, ErrTicketLimit
+	}
 	exp := now.Add(m.ttl)
 	m.tickets[tok] = ticketEntry{
 		scope:     scope,

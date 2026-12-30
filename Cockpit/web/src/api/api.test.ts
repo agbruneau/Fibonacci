@@ -92,6 +92,38 @@ describe('api/client', () => {
     expect(await client.getHealth()).toEqual({});
     await expect(client.getHistoryCsv()).rejects.toMatchObject({ status: 403 });
   });
+
+  it('deduplicates concurrent in-flight getDoctor and getDiscovery requests (single-flight)', async () => {
+    let doctorCalls = 0;
+    let discoveryCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/doctor')) {
+        doctorCalls += 1;
+        await new Promise((r) => setTimeout(r, 15));
+        return makeJsonResponse({ checked_at: '2026-12-30T00:00:00Z', warnings: [] });
+      }
+      if (url.endsWith('/api/v1/discovery')) {
+        discoveryCalls += 1;
+        await new Promise((r) => setTimeout(r, 15));
+        return makeJsonResponse({ repo_root: '/', wsl_available: false, go_available: true, wsl_go_path: '' });
+      }
+      return makeJsonResponse({});
+    });
+
+    const client = new CockpitApiClient({
+      getToken: () => 'tok',
+      fetchImpl: fetchMock as typeof fetch,
+    });
+
+    await Promise.all([client.getDoctor(), client.getDoctor(), client.getDiscovery(), client.getDiscovery()]);
+    expect(doctorCalls).toBe(1);
+    expect(discoveryCalls).toBe(1);
+
+    // Subsequent call after settlement fires a fresh request.
+    await client.getDoctor();
+    expect(doctorCalls).toBe(2);
+  });
 });
 
 describe('api/sse (fetch streaming)', () => {

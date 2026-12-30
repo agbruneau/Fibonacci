@@ -35,6 +35,7 @@ export const mockDiscovery: DiscoveryDTO = {
     cpu: {
       name: 'CPU',
       present: true,
+      ready: true,
       binaries: [
         {
           id: 'fibcalc-win',
@@ -57,6 +58,7 @@ export const mockDiscovery: DiscoveryDTO = {
     gpu: {
       name: 'GPU',
       present: true,
+      ready: true,
       binaries: [
         {
           id: 'fibtitan.exe',
@@ -71,6 +73,7 @@ export const mockDiscovery: DiscoveryDTO = {
     colab: {
       name: 'Colab',
       present: true,
+      ready: true,
       binaries: [
         {
           id: 'fibcolab.exe',

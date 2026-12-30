@@ -3,8 +3,9 @@ import { LatencyChart, type LatencyBarItem } from '../components/LatencyChart';
 import { ProofBadge } from '../components/ProofBadge';
 import { StatusBadge } from '../components/StatusBadge';
 import { useCockpit } from '../context/CockpitContext';
-import { formatDurationMs, formatUint64Grouped, parseUint64 } from '../lib/bigint';
+import { formatDurationMs, parseIndexBigInt, parseUint64 } from '../lib/bigint';
 import { jobsToCsv, triggerTextDownload } from '../lib/export';
+import { formatJobInputSpec } from '../lib/validators';
 import type { HistoryQuery, JobDTO } from '../types/api';
 
 type SortKey = 'date_desc' | 'n_desc' | 'elapsed_asc' | 'elapsed_desc';
@@ -59,7 +60,30 @@ export function HistoryView(): ReactElement {
     return query;
   }, [engineFilter, statusFilter, minN, maxN]);
 
+  const rangeFilterError = useMemo(() => {
+    const rawMin = minN.trim();
+    const rawMax = maxN.trim();
+    if (!rawMin && !rawMax) {
+      return null;
+    }
+    const parsedMin = rawMin ? parseIndexBigInt(rawMin) : null;
+    if (parsedMin && !parsedMin.ok) {
+      return `Indice minimal invalide : ${parsedMin.error}`;
+    }
+    const parsedMax = rawMax ? parseIndexBigInt(rawMax) : null;
+    if (parsedMax && !parsedMax.ok) {
+      return `Indice maximal invalide : ${parsedMax.error}`;
+    }
+    if (parsedMin?.ok && parsedMax?.ok && parsedMin.value > parsedMax.value) {
+      return 'Indice N minimal supérieur à l’indice N maximal.';
+    }
+    return null;
+  }, [minN, maxN]);
+
   const fetchHistory = useCallback(async () => {
+    if (rangeFilterError) {
+      return;
+    }
     setLoading(true);
     try {
       const res = await api.getHistory(buildQuery());
@@ -70,7 +94,7 @@ export function HistoryView(): ReactElement {
     } finally {
       setLoading(false);
     }
-  }, [api, buildQuery, reportError]);
+  }, [api, buildQuery, rangeFilterError, reportError]);
 
   useEffect(() => {
     void fetchHistory();
@@ -103,7 +127,7 @@ export function HistoryView(): ReactElement {
           .filter((t) => t.status === 'completed')
           .map((t) => ({
             id: `${j.job_id}:${t.target_id}`,
-            label: `${t.target_id} (N=${j.n})`,
+            label: `${t.target_id} (${formatJobInputSpec(j, 'short')})`,
             engineGroup: classifyTargetEngine(t.target_id),
             elapsedMs: t.elapsed_ms,
           })),
@@ -233,15 +257,16 @@ export function HistoryView(): ReactElement {
           </div>
         </div>
 
-        <div className="flex-row gap-2">
+        <div className="flex-row gap-2 flex-wrap">
           <button
             type="button"
             className="btn btn-primary btn-sm"
             onClick={() => void fetchHistory()}
-            disabled={loading}
+            disabled={loading || rangeFilterError !== null}
           >
             {loading ? 'Chargement…' : 'Appliquer les filtres'}
           </button>
+          {rangeFilterError && <span className="field-error">{rangeFilterError}</span>}
         </div>
       </section>
 
@@ -265,10 +290,8 @@ export function HistoryView(): ReactElement {
             <table className="data-table history-table">
               <thead>
                 <tr>
-                  <th>Date</th>
-                  <th>Job</th>
-                  <th>Séquence</th>
-                  <th>Indice N</th>
+                  <th>Job / Date</th>
+                  <th>Entrée / Séq.</th>
                   <th>Cibles</th>
                   <th>Statut</th>
                   <th>Durée</th>
@@ -281,37 +304,50 @@ export function HistoryView(): ReactElement {
                 {sortedJobs.map((job) => {
                   const firstTarget = job.targets[0];
                   const seq = job.sequence ?? firstTarget?.sequence ?? 'fib';
-                  const sciLabel =
-                    firstTarget?.sci && firstTarget?.lucas_sci
-                      ? `F:${firstTarget.sci} / L:${firstTarget.lucas_sci}`
-                      : firstTarget?.sci || firstTarget?.lucas_sci || '—';
+                  const inputSpec = formatJobInputSpec(job, 'plain');
                   return (
                     <tr key={job.job_id}>
-                      <td className="mono text-xs nowrap tabular-nums">{formatHistoryTimestamp(job.created_at)}</td>
-                      <td className="mono text-xs nowrap">
-                        <span className="history-job-id" title={job.job_id}>
-                          {job.job_id}
-                        </span>
-                      </td>
-                      <td className="nowrap">
-                        <div className="flex-row gap-1 flex-wrap">
-                          <span className="badge badge-info mono">{seq}</span>
-                          {firstTarget?.lucas_identity_ok !== undefined && (
-                            <StatusBadge
-                              status={firstTarget.lucas_identity_ok ? 'ok' : 'failed'}
-                              label={firstTarget.lucas_identity_ok ? 'Pell Identity OK' : 'Pell Identity FAIL'}
-                            />
-                          )}
+                      <td className="mono text-xs tabular-nums">
+                        <div className="flex-col">
+                          <span className="history-job-id" title={job.job_id}>
+                            {job.job_id}
+                          </span>
+                          <span className="text-muted nowrap">{formatHistoryTimestamp(job.created_at)}</span>
                         </div>
                       </td>
-                      <td className="mono tabular-nums nowrap">{formatUint64Grouped(job.n)}</td>
+                      <td>
+                        <div className="flex-col gap-1">
+                          <span className="mono tabular-nums history-spec" title={inputSpec}>
+                            {inputSpec}
+                          </span>
+                          <div className="flex-row gap-1 flex-wrap">
+                            <span className="badge badge-info mono">{seq}</span>
+                            {firstTarget?.lucas_identity_ok !== undefined && (
+                              <StatusBadge
+                                status={firstTarget.lucas_identity_ok ? 'ok' : 'failed'}
+                                label={firstTarget.lucas_identity_ok ? 'Pell Identity OK' : 'Pell Identity FAIL'}
+                              />
+                            )}
+                          </div>
+                        </div>
+                      </td>
                       <td className="mono text-xs">{job.targets.map((t) => t.target_id).join(', ')}</td>
                       <td className="nowrap">
                         <StatusBadge status={job.status} />
                       </td>
                       <td className="mono tabular-nums nowrap">{formatDurationMs(job.elapsed_ms)}</td>
-                      <td className="mono text-xs nowrap">{sciLabel}</td>
-                      <td className="nowrap">
+                      <td className="mono text-xs tabular-nums">
+                        <div className="flex-col">
+                          {firstTarget?.sci && (
+                            <span>{firstTarget.lucas_sci ? `F:${firstTarget.sci}` : firstTarget.sci}</span>
+                          )}
+                          {firstTarget?.lucas_sci && (
+                            <span>{firstTarget.sci ? `L:${firstTarget.lucas_sci}` : firstTarget.lucas_sci}</span>
+                          )}
+                          {!firstTarget?.sci && !firstTarget?.lucas_sci && <span>—</span>}
+                        </div>
+                      </td>
+                      <td>
                         <ProofBadge status={firstTarget?.proof_status} />
                       </td>
                       <td>

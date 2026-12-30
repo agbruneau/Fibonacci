@@ -106,7 +106,7 @@ func parseStrictUnsignedDigits(s string) (uint64, error) {
 	return acc, nil
 }
 
-// ParseList parses a comma-separated list of Fibonacci indices ("n1,n2,...").
+// ParseList parses a comma-separated list of distinct Fibonacci indices ("n1,n2,...").
 func ParseList(raw string) ([]uint64, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -114,11 +114,16 @@ func ParseList(raw string) ([]uint64, error) {
 	}
 	parts := strings.Split(s, ",")
 	out := make([]uint64, 0, len(parts))
+	seen := make(map[uint64]bool, len(parts))
 	for _, p := range parts {
 		n, err := ParseIndex(strings.TrimSpace(p))
 		if err != nil {
 			return nil, fmt.Errorf("invalid list element %q: %w", p, err)
 		}
+		if seen[n] {
+			return nil, fmt.Errorf("duplicate index %d in list", n)
+		}
+		seen[n] = true
 		out = append(out, n)
 	}
 	return out, nil

@@ -31,9 +31,18 @@
 
   .card-header > :not(:first-child) {
     flex-shrink: 0;
+    max-inline-size: 100%;
   }
 
-  @media (max-width: 520px) {
+  .card-header-wrap {
+    flex-wrap: wrap;
+  }
+
+  .card-header-wrap > :first-child {
+    flex: 1 1 min(18rem, 100%);
+  }
+
+  @media (max-width: 720px) {
     .card-header {
       flex-wrap: wrap;
     }
@@ -45,7 +54,15 @@
     color: var(--text-primary);
     display: inline-flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: var(--space-2);
+    max-inline-size: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  .card-title code {
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 
   .card-subtitle {
@@ -86,9 +103,17 @@
     display: none;
   }
 
+  .btn.nav-desktop-toggle {
+    display: inline-flex;
+  }
+
   @media (max-width: 860px) {
     .btn.nav-mobile-toggle {
       display: inline-flex;
+    }
+
+    .btn.nav-desktop-toggle {
+      display: none;
     }
   }
 
@@ -273,6 +298,8 @@
     display: flex;
     flex-direction: column;
     gap: 0.35rem;
+    min-inline-size: 0;
+    max-inline-size: 100%;
   }
 
   .field-label {
@@ -300,6 +327,8 @@
   .select,
   .textarea {
     inline-size: 100%;
+    min-inline-size: 0;
+    max-inline-size: 100%;
     min-block-size: 2.375rem;
     padding: 0.45rem 0.75rem;
     border-radius: var(--radius-md);
@@ -307,6 +336,10 @@
     background-color: var(--bg-surface);
     color: var(--text-primary);
     font-size: var(--text-sm);
+  }
+
+  .select {
+    text-overflow: ellipsis;
   }
 
   .input:hover:not(:disabled),

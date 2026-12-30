@@ -27,11 +27,31 @@ export interface ColabConfirmModalProps {
 const DEFAULT_SSH_TEARDOWN_NOTICE =
   "RAPPEL : FibColab purge /dev/shm et le spill distant, mais n'appelle aucune API cloud fournisseur. Arrêtez ou résiliez manuellement votre VM SSH externe dans votre console fournisseur pour stopper la facturation horaire USD.";
 
+function formatDerivedTimeout(
+  summary: ColabConfirmSummary,
+  isUsd: boolean,
+  maxCeiling: number,
+): string {
+  const raw = summary.derivedTimeoutSec;
+  if (raw !== undefined && raw !== '') {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return `${raw} s`;
+    }
+  }
+  const rate = isUsd ? summary.hourlyRateUsd : summary.burnRateCuHour;
+  if (rate !== undefined && Number.isFinite(rate) && rate > 0 && maxCeiling > 0) {
+    const fallbackSec = Math.max(60, Math.floor((maxCeiling / rate) * 3600));
+    return `~${fallbackSec} s (estimé)`;
+  }
+  return 'Indisponible (plan requis)';
+}
+
 /**
  * Native <dialog> confirmation gate (SEC-CKP-08 / SEC-P2-02):
  * - Unified CU (Google Colab) and USD (SSH VM) cost barrier
  * - showModal() + closedby="closerequest" (Esc closes; backdrop click cannot dismiss/confirm)
- * - aria-labelledby + <h1> + <form method="dialog">
+ * - aria-labelledby + <h2> + <form method="dialog">
  * - autoFocus on safe "Annuler" button
  * - Resets dialog.returnValue = '' on close
  * - ZERO redundant role="dialog" or aria-modal attributes
@@ -99,11 +119,11 @@ export function ColabConfirmModal({
         <form method="dialog" className="modal-card">
           <div className="modal-header">
             <AlertIcon className="text-accent" />
-            <h1 id={titleId} className="modal-title">
+            <h2 id={titleId} className="modal-title">
               {isUsd
                 ? 'Confirmation de dépense VM SSH (USD)'
                 : 'Confirmation de dépense Google Colab (CU)'}
-            </h1>
+            </h2>
           </div>
 
           <p className="text-sm text-secondary">
@@ -142,9 +162,7 @@ export function ColabConfirmModal({
             <div className="telemetry-cell">
               <span className="telemetry-label">Timeout dérivé</span>
               <span className="telemetry-value">
-                {summary.derivedTimeoutSec !== undefined && summary.derivedTimeoutSec !== ''
-                  ? `${summary.derivedTimeoutSec} s`
-                  : 'Automatique'}
+                {formatDerivedTimeout(summary, isUsd, maxCeiling)}
               </span>
             </div>
             {isUsd ? (

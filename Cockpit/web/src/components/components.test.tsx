@@ -71,7 +71,7 @@ describe('UI Components', () => {
     );
 
     expect(screen.getByText('2 / 2 lignes')).toBeInTheDocument();
-    await user.selectOptions(screen.getByLabelText('Filtrer par cible'), 'gpu:cuda');
+    await user.selectOptions(screen.getByLabelText('Filtrer les journaux par cible'), 'gpu:cuda');
     expect(screen.getByText('1 / 2 lignes')).toBeInTheDocument();
     await user.type(screen.getByPlaceholderText(/Filtrer stdout/i), 'ntt');
     expect(screen.getByText('phase=ntt step=1/2')).toBeInTheDocument();
@@ -106,6 +106,8 @@ describe('UI Components', () => {
     expect(dialog?.getAttribute('closedby')).toBe('closerequest');
     expect(dialog?.getAttribute('role')).toBeNull();
     expect(dialog?.getAttribute('aria-modal')).toBeNull();
+    expect(dialog?.querySelector('h1')).toBeNull();
+    expect(dialog?.querySelector('h2')).not.toBeNull();
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Annuler' }));
     expect(screen.getByText(/10\.0 %/)).toBeInTheDocument();
 
@@ -124,11 +126,28 @@ describe('UI Components', () => {
     rerender(
       <ColabConfirmModal
         open
-        summary={{ actionLabel: 'colab:probe', gpuTier: 'L4', estimatedMaxCu: 1 }}
+        summary={{
+          actionLabel: 'colab:probe',
+          gpuTier: 'L4',
+          estimatedMaxCu: 2,
+          derivedTimeoutSec: '0',
+          burnRateCuHour: 4.0,
+        }}
         onConfirm={onConfirm}
         onCancel={onCancel}
       />,
     );
+    expect(screen.getByText('~1800 s (estimé)')).toBeInTheDocument();
+
+    rerender(
+      <ColabConfirmModal
+        open
+        summary={{ actionLabel: 'colab:probe', gpuTier: 'L4', estimatedMaxCu: 1, derivedTimeoutSec: '0' }}
+        onConfirm={onConfirm}
+        onCancel={onCancel}
+      />,
+    );
+    expect(screen.getByText('Indisponible (plan requis)')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /Confirmer la dépense/i }));
     expect(onConfirm).toHaveBeenCalledTimes(1);
@@ -184,10 +203,23 @@ describe('UI Components', () => {
       ],
     };
 
+    const listJob = {
+      ...mockComputeJob,
+      job_id: 'job_list_1',
+      n: '0',
+      list: '10,100',
+    };
+    const rangeJob = {
+      ...mockComputeJob,
+      job_id: 'job_range_1',
+      n: '0',
+      range: '0..10',
+    };
+
     render(
       <JobsDrawer
         open
-        jobs={[runningJob]}
+        jobs={[runningJob, listJob, rangeJob]}
         progressMap={{
           [`${runningJob.job_id}:gpu:cuda`]: {
             job_id: runningJob.job_id,
@@ -205,11 +237,13 @@ describe('UI Components', () => {
       />,
     );
 
+    expect(screen.getByText('Liste : 10,100')).toBeInTheDocument();
+    expect(screen.getByText('Plage : 0..10')).toBeInTheDocument();
     expect(screen.getByText(/ntt \(40 %\)/i)).toBeInTheDocument();
     expect(screen.getByText(/En cours \(indéterminé\)/i)).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Inspecter' }));
+    await user.click(screen.getAllByRole('button', { name: 'Inspecter' })[0]!);
     expect(onSelect).toHaveBeenCalledWith(runningJob.job_id);
-    await user.click(screen.getByRole('button', { name: 'Annuler' }));
+    await user.click(screen.getAllByRole('button', { name: 'Annuler' })[0]!);
     expect(onCancel).toHaveBeenCalledWith(runningJob.job_id);
     await user.keyboard('{Escape}');
     expect(onClose).toHaveBeenCalledTimes(1);

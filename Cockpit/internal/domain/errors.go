@@ -85,6 +85,8 @@ const (
 	R0MaxIndex                uint64  = 93
 	R1AutoMaxIndex            uint64  = 50_000_000
 	MaxGPUListExpansion       int     = 64
+	MaxJobTargets             int     = 8
+	MaxListQueryLimit         int     = 1000
 	DefaultMerkleChunk        string  = "16M"
 	DefaultPrecision          int     = 7
 	MinPrecision              int     = 1

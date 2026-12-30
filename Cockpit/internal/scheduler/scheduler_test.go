@@ -610,3 +610,98 @@ func TestShutdownColabTouchedRaceInvokesOrphanStop(t *testing.T) {
 		t.Fatalf("expected Shutdown to invoke ColabStop(orphans) despite colabTouched race, got %d", exec.orphanStops.Load())
 	}
 }
+
+func TestSchedulerHeavyListRangeLockBuildTimeoutAndPrunePastActive(t *testing.T) {
+	t.Parallel()
+
+	// 1. #36 #10: heavyLocalSem serializes heavy -list and -range jobs (> 50M).
+	var activeHeavy atomic.Int32
+	var maxHeavy atomic.Int32
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	exec := &fakeExecutor{
+		fn: func(ctx context.Context, _ string, _ domain.CreateJobRequestDTO, spec domain.TargetSpecDTO, _ adapters.ExecutionCallbacks) domain.TargetResultDTO {
+			cur := activeHeavy.Add(1)
+			for {
+				prev := maxHeavy.Load()
+				if cur <= prev || maxHeavy.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			defer activeHeavy.Add(-1)
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			select {
+			case <-release:
+				return domain.TargetResultDTO{TargetID: spec.TargetID, Engine: "cpu", Status: domain.JobStatusCompleted, ErrorCode: domain.ErrCodeOK}
+			case <-ctx.Done():
+				return domain.TargetResultDTO{TargetID: spec.TargetID, Engine: "cpu", Status: domain.JobStatusCanceled, ErrorCode: domain.ErrCodeCanceled}
+			}
+		},
+	}
+
+	// 2. #36 #15: BuildTimeout terminates runaway build with ERR_TIMEOUT.
+	slowBuilder := &fakeBuilder{
+		fn: func(ctx context.Context, _ string, _ func(string, string)) error {
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+
+	s := scheduler.New(scheduler.Config{
+		Executor:     exec,
+		Builder:      slowBuilder,
+		MaxTracked:   3,
+		BuildTimeout: 60 * time.Millisecond,
+	})
+	t.Cleanup(func() { _ = s.Shutdown(context.Background()) })
+
+	jList, err := s.SubmitCompute(domain.CreateJobRequestDTO{List: "10, 60M", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jRange, err := s.SubmitCompute(domain.CreateJobRequestDTO{Range: "60M..60000001", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	time.Sleep(35 * time.Millisecond)
+	if maxHeavy.Load() != 1 {
+		t.Fatalf("heavyLocalSem bypassed in list/range mode: maxHeavy=%d", maxHeavy.Load())
+	}
+
+	// #36 #15: build on an idle engine (GPU) hits BuildTimeout -> Failed with ERR_TIMEOUT.
+	bld, err := s.SubmitBuild(domain.BuildGPUWin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneBld := waitJobTerminal(t, s, bld.JobID)
+	if doneBld.Status != domain.JobStatusFailed || doneBld.Targets[0].ErrorCode != domain.ErrCodeTimeout {
+		t.Fatalf("expected build timeout Failed/ERR_TIMEOUT, got %+v", doneBld)
+	}
+
+	// #36 #16: pruneTrackedLocked evicts completed jobs even when order[0] (jList) is still running.
+	bld2, err := s.SubmitBuild(domain.BuildGPUWSL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = waitJobTerminal(t, s, bld2.JobID)
+	bld3, err := s.SubmitBuild(domain.BuildColabWin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = waitJobTerminal(t, s, bld3.JobID)
+	if tracked := len(s.List("all", 20)); tracked > 3 {
+		t.Errorf("pruneTrackedLocked stuck behind active order[0]: tracked=%d > MaxTracked=3", tracked)
+	}
+
+	close(release)
+	if d := waitJobTerminal(t, s, jList.JobID); d.Status != domain.JobStatusCompleted {
+		t.Errorf("jList = %+v", d)
+	}
+	if d := waitJobTerminal(t, s, jRange.JobID); d.Status != domain.JobStatusCompleted {
+		t.Errorf("jRange = %+v", d)
+	}
+}

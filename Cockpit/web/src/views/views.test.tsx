@@ -382,7 +382,17 @@ describe('7 Cockpit Views — Comprehensive Functional & Security Workflows', ()
           ...mockPlanResponse,
           colab: { ...mockPlanResponse.colab!, requires_burn_rate: true, reason: 'Estimé T4' },
         })
-        .mockRejectedValueOnce(new Error('colab plan fail')),
+        .mockRejectedValueOnce(new Error('colab plan fail'))
+        .mockResolvedValueOnce({
+          ...mockPlanResponse,
+          colab: {
+            ...mockPlanResponse.colab!,
+            gpu_profile: 'CPU',
+            mode: 'cpu',
+            regime: 'CPU',
+            derived_timeout_sec: '0',
+          },
+        }),
     });
 
     render(<App apiClient={api} initialRoute="colab" enableSSE={false} />);
@@ -400,6 +410,18 @@ describe('7 Cockpit Views — Comprehensive Functional & Security Workflows', ()
     await waitFor(() => {
       expect(screen.getByRole('alert')).toHaveTextContent(/colab plan fail/i);
     });
+
+    // Selecting CPU profile must request colab_mode='cpu' and display 'Plan CPU · Mode cpu' (never 'Mode gpu').
+    await user.click(screen.getByRole('radio', { name: /CPU uniquement/i }));
+    await user.click(screen.getByRole('button', { name: /Planifier hors-ligne/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Plan CPU · Mode cpu/i)).toBeInTheDocument();
+      expect(screen.getByText(/^Indisponible$/i)).toBeInTheDocument();
+    });
+    expect(api.runPlan).toHaveBeenLastCalledWith(
+      expect.objectContaining({ gpu_profile: 'CPU', colab_mode: 'cpu', targets: ['colab:cpu'] }),
+    );
+    await user.click(screen.getByRole('radio', { name: /T4/i }));
 
     await user.click(screen.getByRole('tab', { name: /probe/i }));
     await user.click(screen.getByRole('tab', { name: /run CPU/i }));
@@ -515,7 +537,6 @@ describe('7 Cockpit Views — Comprehensive Functional & Security Workflows', ()
       expect(screen.getAllByText('job_gpu.cert.json').length).toBeGreaterThanOrEqual(1);
     });
 
-    await user.selectOptions(screen.getByLabelText('Vérificateur'), 'fibcalc');
     await user.selectOptions(screen.getByLabelText('--merkle-chunk'), '16M');
     const primes = screen.getByLabelText('Challenge primes');
     await user.clear(primes);
@@ -527,17 +548,34 @@ describe('7 Cockpit Views — Comprehensive Functional & Security Workflows', ()
     await user.click(screen.getAllByRole('button', { name: 'Inspecter' })[0]!);
     expect(screen.getByText(/low_limbs \(2\)/i)).toBeInTheDocument();
 
+    // With fibtitan, verify_merkle_chunk is sent.
     await user.click(screen.getAllByRole('button', { name: 'Vérifier' })[0]!);
     await waitFor(() => {
       expect(api.verifyArtifact).toHaveBeenCalledWith(
         expect.objectContaining({
-          verifier: 'fibcalc',
+          verifier: 'fibtitan',
           merkle_root: 'c'.repeat(64),
           verify_merkle_chunk: '0',
           require_ed25519: true,
         }),
       );
     });
+
+    // With fibcalc, --verify-merkle-chunk is disabled and omitted (backend rejects it with 400).
+    await user.selectOptions(screen.getByLabelText('Vérificateur'), 'fibcalc');
+    expect(screen.getByLabelText(/--verify-merkle-chunk/i)).toBeDisabled();
+    await user.click(screen.getAllByRole('button', { name: 'Vérifier' })[0]!);
+    await waitFor(() => {
+      expect(api.verifyArtifact).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          verifier: 'fibcalc',
+          merkle_root: 'c'.repeat(64),
+          require_ed25519: true,
+        }),
+      );
+    });
+    const lastVerifyArg = vi.mocked(api.verifyArtifact).mock.calls.at(-1)?.[0];
+    expect(lastVerifyArg?.verify_merkle_chunk).toBeUndefined();
 
     await user.selectOptions(screen.getByLabelText('Certificat gauche'), 'job_gpu.cert.json');
     await user.selectOptions(screen.getByLabelText('Certificat droit'), 'job_cpu.cert.json');
@@ -561,7 +599,8 @@ describe('7 Cockpit Views — Comprehensive Functional & Security Workflows', ()
     const job2 = {
       ...mockComputeJob,
       job_id: 'job_cpu_2',
-      n: '5000000000',
+      n: '0',
+      list: '10,100,1000',
       elapsed_ms: '1200',
       created_at: '2026-12-24T13:00:00Z',
       targets: [{ ...mockComputeJob.targets[1]! }],
@@ -569,7 +608,8 @@ describe('7 Cockpit Views — Comprehensive Functional & Security Workflows', ()
     const job3 = {
       ...mockComputeJob,
       job_id: 'job_colab_3',
-      n: '100000',
+      n: '0',
+      range: '0..10',
       elapsed_ms: '2500',
       created_at: '2026-12-24T11:00:00Z',
       targets: [{ ...mockComputeJob.targets[0]!, target_id: 'colab:gpu' }],
@@ -592,7 +632,17 @@ describe('7 Cockpit Views — Comprehensive Functional & Security Workflows', ()
 
     await waitFor(() => {
       expect(screen.getByRole('img', { name: /Comparatif des latences/i })).toBeInTheDocument();
+      expect(screen.getByText('10,100,1000')).toBeInTheDocument();
+      expect(screen.getByText('0..10')).toBeInTheDocument();
     });
+
+    // Guard min_n > max_n disables apply button with inline error.
+    await user.type(screen.getByLabelText(/Indice N minimal/i), '500');
+    await user.type(screen.getByLabelText(/Indice N maximal/i), '100');
+    expect(screen.getByText(/minimal supérieur/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Appliquer les filtres/i })).toBeDisabled();
+    await user.clear(screen.getByLabelText(/Indice N minimal/i));
+    await user.clear(screen.getByLabelText(/Indice N maximal/i));
 
     await user.selectOptions(screen.getByLabelText('Moteur'), 'gpu');
     await user.selectOptions(screen.getByLabelText('Statut'), 'completed');

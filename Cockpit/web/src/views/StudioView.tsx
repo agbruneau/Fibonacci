@@ -7,8 +7,10 @@ import { StatusBadge } from '../components/StatusBadge';
 import { collectJobLogs, useCockpit } from '../context/CockpitContext';
 import { formatBytes, formatDurationMs, formatUint64Grouped, parseIndexBigInt } from '../lib/bigint';
 import {
+  COLAB_PROFILES,
   MAX_SSH_TIMEOUT_SEC,
   MERKLE_CHUNK_OPTIONS,
+  formatJobInputSpec,
   isColabTarget,
   isStreamingProgressTarget,
   validateColabBudget,
@@ -369,11 +371,21 @@ export function StudioView(): ReactElement {
         currency: 'CU',
         provider: 'colab',
       };
-      if (plan?.colab?.derived_timeout_sec !== undefined) {
+      if (
+        plan?.colab?.derived_timeout_sec !== undefined &&
+        Number(plan.colab.derived_timeout_sec) > 0
+      ) {
         summary.derivedTimeoutSec = plan.colab.derived_timeout_sec;
       }
       if (colabBurnRate.trim() && Number.isFinite(Number(colabBurnRate))) {
         summary.burnRateCuHour = Number(colabBurnRate);
+      } else if (plan?.colab?.burn_rate_cu_hour && plan.colab.burn_rate_cu_hour > 0) {
+        summary.burnRateCuHour = plan.colab.burn_rate_cu_hour;
+      } else {
+        const tierSpec = COLAB_PROFILES.find((p) => p.gpuTier === colabTier && p.measured);
+        if (tierSpec) {
+          summary.burnRateCuHour = tierSpec.suggestedBurnRate;
+        }
       }
       if (colabStatus) {
         summary.balanceCu = colabStatus.usage_balance_cu;
@@ -879,7 +891,7 @@ export function StudioView(): ReactElement {
                 <span className="badge badge-info mono">{activeJob.sequence ?? 'fib'}</span>
               </h2>
               <p className="card-subtitle tabular-nums">
-                N = {formatUint64Grouped(activeJob.n)} · Merkle {activeJob.merkle_chunk} · Durée{' '}
+                {formatJobInputSpec(activeJob, 'label')} · Merkle {activeJob.merkle_chunk} · Durée{' '}
                 {formatDurationMs(activeJob.elapsed_ms)}
               </p>
             </div>

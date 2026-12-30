@@ -69,24 +69,57 @@ func setSecurityHeaders(h http.Header) {
 }
 
 func (s *Server) isAllowedHost(hostHeader string) bool {
-	if strings.TrimSpace(hostHeader) == "" {
+	if hostHeader == "" || strings.TrimSpace(hostHeader) != hostHeader {
 		return false
 	}
-	var host, port string
-	if h, p, err := net.SplitHostPort(hostHeader); err == nil {
-		host = h
-		port = p
-	} else {
-		host = strings.TrimPrefix(strings.TrimSuffix(hostHeader, "]"), "[")
-	}
-	low := strings.ToLower(host)
-	if low != "127.0.0.1" && low != "localhost" && low != "::1" {
+	host, port, hasPort, ok := parseStrictLoopbackHostHeader(hostHeader)
+	if !ok {
 		return false
 	}
-	if s.cfg.ExpectedPort != "" && s.cfg.ExpectedPort != "0" && port != "" && port != s.cfg.ExpectedPort {
+	if host != "127.0.0.1" && host != "localhost" && host != "::1" {
 		return false
+	}
+	if s.cfg.ExpectedPort != "" && s.cfg.ExpectedPort != "0" {
+		if !hasPort {
+			return s.cfg.ExpectedPort == "80"
+		}
+		return port == s.cfg.ExpectedPort
 	}
 	return true
+}
+
+func parseStrictLoopbackHostHeader(hostHeader string) (host, port string, hasPort, ok bool) {
+	if h, p, err := net.SplitHostPort(hostHeader); err == nil {
+		if strings.HasPrefix(hostHeader, "[") && h != "::1" {
+			return "", "", false, false
+		}
+		if p == "" || !isValidTCPPort(p) {
+			return "", "", false, false
+		}
+		return strings.ToLower(h), p, true, true
+	}
+	switch strings.ToLower(hostHeader) {
+	case "127.0.0.1", "localhost":
+		return strings.ToLower(hostHeader), "", false, true
+	case "[::1]":
+		return "::1", "", false, true
+	default:
+		return "", "", false, false
+	}
+}
+
+func isValidTCPPort(p string) bool {
+	if p == "" || len(p) > 5 {
+		return false
+	}
+	n := 0
+	for i := range len(p) {
+		if p[i] < '0' || p[i] > '9' {
+			return false
+		}
+		n = n*10 + int(p[i]-'0')
+	}
+	return n >= 1 && n <= 65535
 }
 
 func isMutatingMethod(method string) bool {
@@ -109,7 +142,9 @@ func (s *Server) checkCrossOrigin(r *http.Request) error {
 	}
 	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
 		u, err := url.Parse(origin)
-		if err != nil || u.Scheme != "http" || !strings.EqualFold(u.Host, r.Host) {
+		if err != nil || u.Scheme != "http" || !strings.EqualFold(u.Host, r.Host) ||
+			u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" ||
+			strings.ContainsAny(origin, "?#") {
 			return errForbiddenOrigin("Origin header does not match loopback Host")
 		}
 	}

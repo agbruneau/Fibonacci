@@ -81,7 +81,12 @@ export function VerifyView(): ReactElement {
       if (merkleRoot.trim()) {
         req.merkle_root = merkleRoot.trim();
       }
-      if (verifyMerkleChunkIdx.trim() && /^[0-9]+$/.test(verifyMerkleChunkIdx.trim())) {
+      if (
+        verifier === 'fibtitan' &&
+        merkleChunk !== '0' &&
+        verifyMerkleChunkIdx.trim() &&
+        /^[0-9]+$/.test(verifyMerkleChunkIdx.trim())
+      ) {
         req.verify_merkle_chunk = verifyMerkleChunkIdx.trim();
       }
       const res = await api.verifyArtifact(req);
@@ -261,7 +266,12 @@ export function VerifyView(): ReactElement {
               className="input mono tabular-nums"
               value={verifyMerkleChunkIdx}
               onChange={(e) => setVerifyMerkleChunkIdx(e.target.value)}
-              placeholder="Optionnel (entier ≥ 0)"
+              disabled={verifier === 'fibcalc' || merkleChunk === '0'}
+              placeholder={
+                verifier === 'fibcalc' || merkleChunk === '0'
+                  ? 'Réservé à fibtitan (--merkle-chunk > 0)'
+                  : 'Optionnel (entier ≥ 0)'
+              }
             />
           </div>
           <div className="field">
@@ -282,7 +292,7 @@ export function VerifyView(): ReactElement {
           <div className="empty-state">Aucun artefact dans la portée « {activeScope} ».</div>
         ) : (
           <div className="table-wrap">
-            <table className="data-table">
+            <table className="data-table verify-table">
               <thead>
                 <tr>
                   <th>Identifiant</th>
@@ -295,14 +305,16 @@ export function VerifyView(): ReactElement {
               <tbody>
                 {currentItems.map((item) => (
                   <tr key={`${item.scope}:${item.id}`}>
-                    <td className="mono text-xs">{item.id}</td>
+                    <td className="mono text-xs verify-id-cell" title={item.id}>
+                      {item.id}
+                    </td>
                     <td>
                       <span className="badge badge-muted mono">{item.kind}</span>
                     </td>
-                    <td className="mono tabular-nums">{formatBytes(item.size_bytes)}</td>
-                    <td className="mono text-xs">{item.mod_time}</td>
+                    <td className="mono tabular-nums nowrap">{formatBytes(item.size_bytes)}</td>
+                    <td className="mono text-xs verify-mod-cell">{item.mod_time}</td>
                     <td>
-                      <div className="flex-row gap-2 flex-wrap">
+                      <div className="verify-actions">
                         <button
                           type="button"
                           className="btn btn-ghost btn-sm"
