@@ -5,11 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.0.0] - 2026-12-30
+
+### Réécriture intégrale native `[]uint64` sans état global métier ([ADR-0019](docs/adr/0019-native-uint64-stateless-rewrite.md))
+
+Refonte complète de `FibCalc` autour d'une représentation unifiée `[]uint64` (limbs 64 bits LE constants même sur 32 bits), en **7 packages de production + 2 packages de test** et **7 arêtes d'import internes exactes** ([`internal/arch_test.go`](internal/arch_test.go)), sans état global métier ni dépendance tierce UI/système.
+
+#### Ajouté
+
+- **Noyau arithmétique unifié `internal/arith`** : type `Nat = []uint64`, `*arith.Engine` propriétaire des ressources (budget lock-free `workersInUse`, `scratchPools` à recherche binaire `int`, cache LRU de plans NTT `64 MiB` / `18` entrées, `FermatPlan` et `LocalFFTCache` sur pile `[14]`), Palier 1 Schoolbook + `basicSqr` + Karatsuba symétrique, Palier 2 Fermat FFT récursive (6 fichiers dérivés BSD-3-Clause), Palier 3 NTT 4-step `5-smooth` + Garner direct `[]uint64`, **31 noyaux assembleur `amd64`** (dont `addMulVVWBMI2` et 20 noyaux NTT/Garner BMI2/ADX) et **30 noyaux `arm64`** (`10 + 20`, `0 unsafe`, `0 zmm`).
+- **Feuille codec `internal/fibc`** : codecs canoniques `"FIBC"` v1 et `"LUCC"` v1 directement sur `[]uint64`, `StreamWriter` `256 KiB`, Boundary, Merkle RFC 6962 en une passe via `os.OpenRoot`, `ReduceModPrimes` (Montgomery 2-way + `bits.Div64`) et notation scientifique (1)$ (`sci61` + Stage 1 zéro-alloc + Stage 2 privé `sci_fallback.go`).
+- **Oracle et attestation `internal/cert`** : oracle modulaire pur, Binet 832 bits (`getBinetConstants` `sync.OnceValue`), `TitanCert v1/v1.1/v1.2`, Ed25519 `FIBTITAN-SIG-V1`, `Build` fail-closed sans écriture disque sur échec de témoin, `Verify` / `VerifyFile` (1 passe Merkle) / `Compare`.
+- **Moteur de calcul `internal/fib`** : `*fib.Runner` avec Takahashi `fast` (préfixe `uint64` `<= 93`/`92`, `takahashiCombinePairFinal` en place), `matrix` (`signedNat`, `FibSym`, Strassen-Winograd, `LocalFFTCache`), `StreamRange` / `StreamIndices`, arène `~2,66x`, budget mémoire en 2 régimes et `GCController` (`runtime/metrics`).
+- **Interface `internal/cli` & porte `internal/invariants_test.go`** : 37 flags, 21 `FIBCALC_*`, preflight OS sans `gopsutil` ni `unsafe`, `writeAtomicFile` unique en 1 passe crypto, 11 invariants autonomes + 11 témoins négatifs et contrôle `ZeroAVX512ZMM` via `go tool objdump -gnu` (`>= 20` symboles module).
+
+#### Supprimé (rupture)
+
+- **Modules et fonctionnalités retirés** : suppression de la TUI (`-tui`, `-tui-theme`, `charmbracelet/*`), de la calibration sur disque (`-calibrate`, `-auto-calibrate`, `-calibration-profile`, `-profile-max-age`), de la complétion shell (`-completion`), de `-algo fft`, du backend `-tags gmp` (`github.com/ncw/gmp`) et de `github.com/shirou/gopsutil`. Les drapeaux retirés et `-algo fft` échouent explicitement avec le code de sortie `4`.
+- **Élimination des états globaux et de la dette sécurité** : `0 func init()` métier, `0 unsafe`, `0 //go:linkname`, `0 //nolint`, `0 #nosec`, `0 runtime.ReadMemStats` et `0` singleton/pool global (hors allowlist nominative à 2 sites : `gcGlobalMu` et `getBinetConstants`).
+
+#### Vérification (J7, 2026-12-30)
+
+- **Parité différentielle & oracles ADR-0017** : `117/117` cas (`13 x 3 x 3`) et croisement bidirectionnel `TitanCert` verts ; `1B` (`0,695 s` pré-PGO, `c084099bdc04...`, `gc=0`), `10B` (`7,374 s` pré-PGO, `725499faec5b...`, `gc=0`), `50B` Direct (`50,71 s`, `20,229 GiB`), `100B` Direct (`104,38 s`, `40,511 GiB`, `a958718e6c54...`) et `100B` Compact `-memory-limit 44G` (`130,52 s`, `28,335 GiB <= 32 GiB`).
+- **Protocole ABBA froid-vs-froid (enchstat -ignore pkg, `n=8`)** : `BenchmarkFibonacci` geomean `-6,37 %` `sec/op` / `-12,92 %` `allocs/op` ; `BenchmarkNTT` geomean `-22,97 %` `sec/op` / `-94,57 %` `allocs/op` (`78,00 / 32,00 / 40,50 < 100` sur `32K_words`) ; `default.pgo` frais (`253 372` octets) à `-2,59 %` geomean vs `-pgo=off`.
+- **Portes qualité & matrice** : `check.ps1`, `check.sh` (`0 zmm` sur `1 076` symboles, couverture `91,1 % >= 90,0 %`, `golangci-lint v2.15.0`, `gosec -tags purego`, `govulncheck v1.7.0`), `make fuzz-smoke` (10 fuzzers x 30s) et 6 cibles de compilation verts.
 ## [Unreleased]
 
 ### Protocole cryptographique `TitanCert v1/v1.1` compatible `GPU/` et comparaison `F(10B)` (2026-12-23)
 
-Portage complet du protocole cryptographique de [`GPU/`](../GPU/README.md) (`FibTitan`) dans `CPU/` avec **zéro nouvelle dépendance tierce**, **`0` `unsafe`**, **`0` `//nolint` en production** et **zéro surcoût** lorsque les drapeaux crypto sont inactifs. Porte le graphe vérifié par `internal/arch_test.go` à **24 paquets (`22` prod) et 49 arêtes exactes**.
+Portage complet du protocole cryptographique de `GPU/` (`FibTitan`) dans `CPU/` avec **zéro nouvelle dépendance tierce**, **`0` `unsafe`**, **`0` `//nolint` en production** et **zéro surcoût** lorsque les drapeaux crypto sont inactifs. Porte le graphe vérifié par `internal/arch_test.go` à **24 paquets (`22` prod) et 49 arêtes exactes**.
 
 #### Ajouté
 
@@ -1233,7 +1257,7 @@ baseline is regenerated on demand via `make bench-baseline`.
   package-level knobs are untouched. Targeted 10M benchmarks neutral
   (p>0.05).
 - **TUI keymap** (`7b97d48`) — the help label of the `r` key said "Reset"
-  while `footer.go` and `docs/TUI_GUIDE.md` say "Restart"; label aligned on
+  while `footer.go` and the former TUI guide (retired in v6.0.0) say "Restart"; label aligned on
   "Restart".
 
 #### Added
@@ -1559,7 +1583,7 @@ been purged ; the ADR series is the surviving source of truth.
 - Dependency injection: `app.New()` accepts `WithFactory()` option for custom `CalculatorFactory`
 - Removed `MultiplicationStrategy` deprecated type alias from `strategy.go`
 - Removed server, REPL, and observability layers to simplify the codebase
-- Documentation restructure: badge coverage updated to 87.5%; README condensed (~38 KB → ≤ 22 KB) with deep-links to `docs/PERFORMANCE.md`, `docs/BUILD.md`, `docs/TUI_GUIDE.md`
+- Documentation restructure: badge coverage updated to 87.5%; README condensed (~38 KB → ≤ 22 KB) with deep-links to `docs/PERFORMANCE.md`, `docs/BUILD.md`, and the former TUI guide (retired in v6.0.0)
 - Benchmark reporting unified on AMD Ryzen 9 5900X reference; Intel Core Ultra 9 numbers retained as comparison annex (audit P2-19)
 - Dependency graph (`docs/architecture/dependency-graph.mermaid`) now includes `progress`, `memory`, `threshold` nodes (audit P2-22)
 - Makefile hygiene: POSIX-only targets, `go mod tidy`, removed dead cross-compile targets (audit P2-23 to P2-26)
@@ -1577,7 +1601,7 @@ been purged ; the ADR series is the surviving source of truth.
 - `docs/PERFORMANCE.md`: removed the `FIBCALC_GC_CONTROL` reference, which at the time named a variable the code did not read (audit P1-12). **Superseded within this same 4.0.0 entry**: the later APP-08/09/14 wave added the `GC_CONTROL` env override (see "config — env `LAST_DIGITS`/`GC_CONTROL`" above). `FIBCALC_GC_CONTROL` is implemented today by the `GC_CONTROL` entry of `internal/config/env.go:envOverrides` and documented in `.env.example` and `docs/PERFORMANCE.md`.
 - `CONTRIBUTING.md` vs `docs/TESTING.md` mockgen divergence: `TESTING.md` is now the single source of truth (audit P2-17)
 - Formatting: applied `gofmt -s` and `goimports` across the tree (audit P1-09)
-- **Documentation realignment (audit A-04/A-21/A-23)**: `Claude.md` rewritten to reflect post-refactoring reality (CI exists; R1.1–R1.5 resolved; removed dead `ultrareview.md`/`ultrareviewplan.md` references; `parallel` is alive; pointers now to `audit.md`/`AuditPlanning.md`). `README.md`: linter count 22→24, `sysmon`→`metrics/system`, added `FIBCALC_PROFILE_MAX_AGE`. `docs/CALIBRATION.md`: added `Confidence` field, Strategy-pattern note, `MicroBenchTimeout` var correction, env var documented. `.env.example`: added `FIBCALC_PROFILE_MAX_AGE`
+- **Documentation realignment (audit A-04/A-21/A-23)**: `Claude.md` rewritten to reflect post-refactoring reality (CI exists; R1.1–R1.5 resolved; removed dead `ultrareview.md`/`ultrareviewplan.md` references; `parallel` is alive; pointers now to `audit.md`/`AuditPlanning.md`). `README.md`: linter count 22→24, `sysmon`→`metrics/system`, added `FIBCALC_PROFILE_MAX_AGE`. Former calibration guide (retired in v6.0.0): added `Confidence` field, Strategy-pattern note, `MicroBenchTimeout` var correction, env var documented. `.env.example`: added `FIBCALC_PROFILE_MAX_AGE`
 - **config (A-08)**: `Validate()` now rejects `LastDigits < 0` (was silently ignored, falling back to O(memory) full computation), negative `StrassenThreshold`, out-of-set `GCControl`/`Completion`
 - **config (A-09)**: malformed explicitly-set env overrides (e.g. `FIBCALC_N=abc`) now return a structured `ConfigError` instead of being silently swallowed (phantom default)
 - **calibration (A-11)**: `SaveProfile` is now atomic (temp file + `os.Rename`) — no truncated/corrupt profile under concurrent writers or crash

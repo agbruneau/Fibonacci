@@ -1,6 +1,3 @@
-# If you prefer the allow list template instead of the deny list, see community template:
-# https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
-#
 # Binaries for programs and plugins
 *.exe
 *.exe~
@@ -21,12 +18,6 @@ dist/
 # Code coverage profiles and other test artifacts
 *.out
 *.prof
-# A-13, root-caused 2026-09-07: this glob used to be `coverage.*`, unanchored,
-# so it also matched .github/workflows/coverage.yml and left that workflow
-# untracked — it never ran. The fix then was a `!` negation for that one path;
-# the fix now is the leading slash, which confines the pattern to the repo root
-# where the generated profiles actually land. No workflow file can be swallowed
-# by it again, named coverage.yml or otherwise.
 /coverage.*
 *.coverprofile
 profile.cov
@@ -35,12 +26,7 @@ rapid-*.fail
 
 # Go profile-guided optimization files
 *.pgo
-# P1-22: keep the canonical PGO profile checked in — `go build -pgo=auto`
-# picks it up implicitly when building ./cmd/fibcalc.
 !cmd/fibcalc/default.pgo
-
-# Dependency directories (remove the comment below to include it)
-# vendor/
 
 # Go workspace file
 go.work
@@ -74,12 +60,11 @@ Thumbs.db
 *.pair
 *.cert.json
 
-# Cryptographic keys and local calibration profiles
+# Cryptographic keys
 *.key
 *.pem
 *.seed
 *.pub
-.fibcalc_calibration.json
 
 # Temporary files
 *.bak
@@ -91,11 +76,6 @@ Thumbs.db
 __pycache__/
 *.pyc
 
-# Ruflo/MCP tooling memory graph — local tooling artifact, not project source.
-# Was accidentally committed by an external tooling auto-commit (e74e2ec);
-# untracked via `git rm --cached` (file kept on disk + in history, reversible).
-ruvector.db
-
 # Documentation artifacts
 doc/
 godoc.log
@@ -103,7 +83,7 @@ godoc.log
 # Benchmarking artifacts
 lru_benchmark.png
 
-# Development logs and test binaries (P1-20)
+# Development logs and test binaries
 *_err.txt
 *_out.txt
 *.test.exe
@@ -113,9 +93,7 @@ test_err.txt
 test_out.txt
 e2e_rich_out.txt
 
-# Audit-loop work artifacts (2026-06): benchmark/lint/coverage snapshots
-# produced at the repo root by audit iterations — never to be committed.
-# (Archived baselines live in docs/audits/ and use dashes, not underscores.)
+# Audit-loop work artifacts
 bench_*.txt
 /bench-gmp.txt
 benchstat_*.txt

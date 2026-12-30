@@ -1,49 +1,19 @@
 #!/usr/bin/env pwsh
-# check.ps1 - Local pre-commit gate for FibCPU (Windows hosts).
-#
-# Runs a Windows-native gate compatible with Windows PowerShell 5.1 and
-# PowerShell 7+. One deliberate difference from check.sh remains:
-#   - there is no step 3b: the `-tags gmp` build/vet/test that check.sh runs
-#     when the libgmp headers are present has no counterpart here.
-#
-# The race detector (-race) is REQUIRED by default (PRE-13): step 3 probes for
-# CGO_ENABLED=1 and a C compiler (gcc/clang) and fails hard if unavailable,
-# unless the caller passes -AllowNoRace explicitly.
+# check.ps1 - Local pre-commit gate for FibCPU (Windows hosts, PS 5.1 strict).
 #
 # Steps (stop at first hard failure):
 #   1. go build ./...
+#   1b. Zero AVX-512 zmm instruction check on fibcalc module symbols (amd64)
+#       via `go tool objdump -gnu` + double negative witness (PROTO-04 + stdlib)
 #   2. go vet ./...
 #   3. go test -race -shuffle=on -count=1 -coverprofile <temp> ./...
-#      (coverage floor derived from this run; temp profile cleaned in finally)
-#   4. golangci-lint run ./...  (HARD -- see below)
-#   5. coverage floor (>= 90% on the module total)
-#   6. govulncheck ./...  (HARD -- audit DEP-01 / SEC-01)
+#   4. golangci-lint run ./...
+#   5. go run $GOSEC -tags purego ./...
+#   6. coverage floor (>= 90.0% on the module total, invariant culture)
+#   7. govulncheck ./...
 #
-# -shuffle=on randomizes test order within each package (audit TST-03). A
-# failure that appears only under shuffling is a real finding: the test depends
-# on hidden shared state. -count=1 disables the result cache.
-#
-# Lint behaviour (changed by audit GATE-01, 2026-09-03): golangci-lint is now
-# part of the HARD gate. A missing binary or config error is a hard failure.
-#
-# Tool versions live in scripts/tools.env and are invoked with
-# `go run <pkg>@<version>` (audit PRO-02), closing the GATE-01 failure class.
-#
-# The expected state is zero findings. Tolerated cases live in TWO places:
-#   1. .golangci.yml:
-#      - linters.exclusions.rules (revive stutter, three named gocyclo overages
-#        for fourierRecursiveUnified / Model.Update / AppConfig.Validate, and
-#        _test.go relaxations including noctx);
-#      - linters.settings.gosec.excludes (G104 only, duplicate of errcheck;
-#        G115 is active globally);
-#   2. in-source annotations audited by TestRepoInvariants/NoUnjustifiedNolint:
-#      0 //nolint directives (prod + tests) plus targeted #nosec G115 / G304
-#      annotations with documented bounds/rationale.
-# Anything golangci-lint still reports outside those two sets is a real finding.
-#
-# -CoverageOnly: skip to a no-race test run + the coverage floor (parity with
-# scripts/check.sh --coverage-only).
-# -AllowNoRace: opt-out allowing execution without CGO/gcc (reported in summary).
+# -CoverageOnly: skip to a no-race test run + the coverage floor.
+# -AllowNoRace: opt-out allowing execution without CGO/gcc.
 
 param(
     [switch]$CoverageOnly,
@@ -129,7 +99,9 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $RepoRoot
 
 $CoverageFloor = 90.0
+$MinModuleSymbols = 20
 $CoverageFile = Join-Path ([System.IO.Path]::GetTempPath()) ("fibcpu-coverage-" + [System.Guid]::NewGuid().ToString("N") + ".out")
+$ZmmBinFile = Join-Path ([System.IO.Path]::GetTempPath()) ("fibcalc-zmm-" + [System.Guid]::NewGuid().ToString("N") + ".exe")
 
 # Pinned tool versions -- same file check.sh and the Makefile read.
 $ToolsEnv = @{}
@@ -138,8 +110,8 @@ foreach ($line in Get-Content (Join-Path $PSScriptRoot 'tools.env')) {
         $ToolsEnv[$Matches[1]] = $Matches[2]
     }
 }
-foreach ($required in @('GOLANGCI_LINT', 'GOVULNCHECK')) {
-    if (-not $ToolsEnv.ContainsKey($required)) {
+foreach ($required in @('GOLANGCI_LINT', 'GOVULNCHECK', 'GOSEC')) {
+    if (-not $ToolsEnv.ContainsKey($required) -or [string]::IsNullOrWhiteSpace($ToolsEnv[$required])) {
         Write-Host "FAIL: $required missing from scripts/tools.env" -ForegroundColor Red
         exit 1
     }
@@ -165,6 +137,83 @@ function Invoke-HardStep {
     Write-Host "OK: $Name" -ForegroundColor Green
 }
 
+function Get-ObjdumpZMMStats {
+    param([string[]]$Lines)
+    $symCount = 0
+    $hits = 0
+    foreach ($line in $Lines) {
+        if ($line -match '^TEXT\s+') {
+            $symCount++
+            continue
+        }
+        $inst = $line -replace '^\s*\S+:\d+\s+0x[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+', ''
+        if ($inst -cmatch '\b(?:zmm|Z)(?:[0-9]|[12][0-9]|3[01])\b') {
+            $hits++
+        }
+    }
+    return [PSCustomObject]@{
+        SymCount = $symCount
+        ZMMHits  = $hits
+    }
+}
+
+function Test-ZeroAVX512ZMM {
+    Write-Step "zero AVX-512 zmm check on fibcalc (module symbols)"
+    $arch = (& go env GOARCH).Trim()
+    if ($arch -ne 'amd64') {
+        Write-Host "SKIP: zero-zmm check (GOARCH: $arch)" -ForegroundColor Yellow
+        return "SKIP (GOARCH: $arch)"
+    }
+
+    $synthetic = @(
+        'TEXT github.com/agbruneau/Fib/CPU/internal/arith.proto04Witness(SB) C:/synthetic.go',
+        '  synthetic.go:1	0x1000	62f1fd4858c1	VADDPD Z1, Z0, Z0 // vaddpd %zmm1,%zmm0,%zmm0',
+        '  synthetic.go:2	0x1006	62f1fe486f08	VMOVDQU64 0(AX), Z1 // vmovdqu64 (%rax),%zmm1',
+        '  synthetic.go:3	0x100c	4801c3	ADDQ AX, BX // add %rax,%rbx'
+    )
+    $protoStats = Get-ObjdumpZMMStats -Lines $synthetic
+    if ($protoStats.SymCount -ne 1 -or $protoStats.ZMMHits -ne 2) {
+        Write-Host "FAIL: PROTO-04 negative witness failed (syms=$($protoStats.SymCount), hits=$($protoStats.ZMMHits))" -ForegroundColor Red
+        exit 1
+    }
+
+    & go build -o $ZmmBinFile ./cmd/fibcalc
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "FAIL: go build ./cmd/fibcalc for zero-zmm check (exit $LASTEXITCODE)" -ForegroundColor Red
+        exit 1
+    }
+
+    $witnessOut = & go tool objdump -gnu -s 'AVX512|avx512|ieeeCLMUL' $ZmmBinFile
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "FAIL: go tool objdump stdlib witness failed (exit $LASTEXITCODE)" -ForegroundColor Red
+        exit 1
+    }
+    $witnessStats = Get-ObjdumpZMMStats -Lines @($witnessOut)
+    if ($witnessStats.SymCount -lt 1 -or $witnessStats.ZMMHits -lt 1) {
+        Write-Host "FAIL: stdlib AVX512 negative witness failed (syms=$($witnessStats.SymCount), hits=$($witnessStats.ZMMHits))" -ForegroundColor Red
+        exit 1
+    }
+
+    $modOut = & go tool objdump -gnu -s '^(github\.com/agbruneau/Fib/CPU/|main\.)' $ZmmBinFile
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "FAIL: go tool objdump module scan failed (exit $LASTEXITCODE)" -ForegroundColor Red
+        exit 1
+    }
+    $modStats = Get-ObjdumpZMMStats -Lines @($modOut)
+    if ($modStats.SymCount -lt $MinModuleSymbols) {
+        Write-Host "FAIL: expected >= $MinModuleSymbols module symbols in fibcalc disassembly, got $($modStats.SymCount)" -ForegroundColor Red
+        exit 1
+    }
+    if ($modStats.ZMMHits -ne 0) {
+        Write-Host "FAIL: found $($modStats.ZMMHits) AVX-512 zmm instructions in fibcalc module symbols" -ForegroundColor Red
+        exit 1
+    }
+
+    $msg = "PASS (0 zmm across $($modStats.SymCount) module symbols, double witness OK)"
+    Write-Host "OK: $msg" -ForegroundColor Green
+    return $msg
+}
+
 function Test-CoverageFloor {
     Write-Step "coverage floor (>= $CoverageFloor%)"
     $coverFunc = go tool cover -func $CoverageFile
@@ -185,8 +234,6 @@ function Test-CoverageFloor {
         exit 1
     }
 
-    # Parse with InvariantCulture: `go tool cover` always emits a '.' decimal
-    # separator, so do not let a comma-decimal locale (e.g. fr-CA) skew the compare.
     $total = [double]::Parse($match.Groups[1].Value, [System.Globalization.CultureInfo]::InvariantCulture)
     Write-Host ("Total coverage: {0}%" -f $match.Groups[1].Value)
     if ($total -lt $CoverageFloor) {
@@ -206,11 +253,13 @@ try {
     # 1. Build
     Invoke-HardStep -Name "go build ./..." -Action { go build ./... }
 
+    # 1b. Zero AVX-512 zmm check
+    $zmmStatus = Test-ZeroAVX512ZMM
+
     # 2. Vet
     Invoke-HardStep -Name "go vet ./..." -Action { go vet ./... }
 
-    # 3. Tests + coverage -- single run, one temp profile (cleaned in finally)
-    # Note: pass the flag value as a separate argument (no '=').
+    # 3. Tests + coverage
     $cgoEnabled = (go env CGO_ENABLED) -eq '1'
     $cc = Get-Command gcc -ErrorAction SilentlyContinue
     if ($null -eq $cc) { $cc = Get-Command clang -ErrorAction SilentlyContinue }
@@ -234,24 +283,26 @@ try {
     }
     Invoke-HardStep -Name $testLabel -Action { go test @raceArgs -shuffle=on -count=1 -coverprofile $CoverageFile ./... }
 
-    # 4. Lint (HARD -- GATE-01).
+    # 4. Lint
     Write-Step "golangci-lint run ./... ($($ToolsEnv['GOLANGCI_LINT']))"
     go run $ToolsEnv['GOLANGCI_LINT'] run ./...
     if ($LASTEXITCODE -ne 0) {
         Write-Host "FAIL: golangci-lint exited $LASTEXITCODE." -ForegroundColor Red
         if ($LASTEXITCODE -ne 1) {
             Write-Host "      Exit != 1 means the linter could not run (config mismatch, or" -ForegroundColor Red
-            Write-Host "      the pinned version cannot build), not that your code has" -ForegroundColor Red
-            Write-Host "      findings. Check GOLANGCI_LINT in scripts/tools.env." -ForegroundColor Red
+            Write-Host "      the pinned version cannot build). Check GOLANGCI_LINT in scripts/tools.env." -ForegroundColor Red
         }
         exit 1
     }
     Write-Host "OK: golangci-lint" -ForegroundColor Green
 
-    # 5. Coverage floor (>= 90% on the module total) -- derived from the temp profile
+    # 5. Security scan (gosec standalone with -tags purego)
+    Invoke-HardStep -Name "gosec -tags purego ./... ($($ToolsEnv['GOSEC']))" -Action { go run $ToolsEnv['GOSEC'] -tags purego ./... }
+
+    # 6. Coverage floor (>= 90.0%)
     Test-CoverageFloor
 
-    # 6. Vulnerability scan (HARD -- audit DEP-01 / SEC-01).
+    # 7. Vulnerability scan
     Write-Step "govulncheck ./... ($($ToolsEnv['GOVULNCHECK']))"
     go run $ToolsEnv['GOVULNCHECK'] ./...
     if ($LASTEXITCODE -ne 0) {
@@ -264,16 +315,19 @@ try {
     Write-Host ""
     Write-Host "================ summary ================"
     Write-Host "race detector:           $raceStatus"
+    Write-Host "zero AVX-512 zmm:        $zmmStatus"
     Write-Host "build/vet/test/coverage: PASS"
     Write-Host "lint:                    PASS"
+    Write-Host "gosec (-tags purego):    PASS"
     Write-Host "govulncheck:             PASS"
     Write-Host "========================================"
-
-    # Every step above is hard (GATE-01): reaching here means all of them passed.
     Write-Host "Overall: PASS" -ForegroundColor Green
     exit 0
 } finally {
     if (Test-Path $CoverageFile) {
         Remove-Item -Force $CoverageFile -ErrorAction SilentlyContinue
+    }
+    if (Test-Path $ZmmBinFile) {
+        Remove-Item -Force $ZmmBinFile -ErrorAction SilentlyContinue
     }
 }

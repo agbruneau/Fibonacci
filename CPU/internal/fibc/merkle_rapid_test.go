@@ -155,7 +155,7 @@ func TestMerkleBuilderRapid(t *testing.T) {
 					ChunkBytes:  chunkBytes,
 					Siblings:    siblings,
 				}
-				if err := verifyMerkleInclusionUnchecked(chunkData, proof, root); err != nil {
+				if err := verifyMerkleProofUnchecked(chunkData, proof, root); err != nil {
 					rt.Fatalf("valid proof rejected for idx=%d total=%d: %v", idx, total, err)
 				}
 			},
@@ -178,32 +178,27 @@ func TestMerkleBuilderRapid(t *testing.T) {
 					Siblings:    siblings,
 				}
 
-				// 1. Tampered chunk byte must fail closed.
 				tamperedChunk := slices.Clone(chunkData)
 				tamperedChunk[0] ^= 0x01
-				if err := verifyMerkleInclusionUnchecked(tamperedChunk, proof, root); !errors.Is(err, ErrInvalidMerkleProof) {
+				if err := verifyMerkleProofUnchecked(tamperedChunk, proof, root); !errors.Is(err, ErrInvalidMerkleProof) {
 					rt.Fatalf("tampered chunk accepted (idx=%d): err=%v", idx, err)
 				}
 
-				// 2. Truncated sibling path must fail closed (when tree has > 1 chunk).
 				if len(siblings) > 0 {
 					truncProof := proof
 					truncProof.Siblings = slices.Clone(siblings[:len(siblings)-1])
-					if err := verifyMerkleInclusionUnchecked(chunkData, truncProof, root); !errors.Is(err, ErrInvalidMerkleProof) {
+					if err := verifyMerkleProofUnchecked(chunkData, truncProof, root); !errors.Is(err, ErrInvalidMerkleProof) {
 						rt.Fatalf("truncated sibling path accepted (idx=%d): err=%v", idx, err)
 					}
 
-					// 3. Tampered sibling hash must fail closed.
 					badSibProof := proof
 					badSibProof.Siblings = slices.Clone(siblings)
 					badSibProof.Siblings[0][0] ^= 0x80
-					if err := verifyMerkleInclusionUnchecked(chunkData, badSibProof, root); !errors.Is(err, ErrInvalidMerkleProof) {
+					if err := verifyMerkleProofUnchecked(chunkData, badSibProof, root); !errors.Is(err, ErrInvalidMerkleProof) {
 						rt.Fatalf("tampered sibling hash accepted (idx=%d): err=%v", idx, err)
 					}
 				}
 
-				// 4. Forged non-final short chunk proof (matching its own forged root)
-				// must fail closed on non-final length invariant (non-final length mutation #2).
 				if chunkSize >= 2 && total >= 2 {
 					shortLen := rapid.IntRange(1, chunkSize-1).Draw(rt, "shortLen")
 					shortChunk := make([]byte, shortLen)
@@ -221,7 +216,7 @@ func TestMerkleBuilderRapid(t *testing.T) {
 						ChunkBytes:  chunkBytes,
 						Siblings:    forgedSibs,
 					}
-					if err := verifyMerkleInclusionUnchecked(shortChunk, forgedProof, forgedRoot); !errors.Is(err, ErrInvalidMerkleProof) {
+					if err := verifyMerkleProofUnchecked(shortChunk, forgedProof, forgedRoot); !errors.Is(err, ErrInvalidMerkleProof) {
 						rt.Fatalf("non-final short chunk proof accepted (chunkSize=%d shortLen=%d): err=%v", chunkSize, shortLen, err)
 					}
 				}

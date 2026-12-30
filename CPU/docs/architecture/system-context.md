@@ -1,25 +1,22 @@
 # System Context — C4 Level 1
 
-FibCalc seen from the outside: the user, and the three external systems the binary touches (optional GMP, OS, file system).
+FibCalc seen from the outside: the user, the operating system, and the local filesystem.
 
 ```mermaid
 C4Context
     title System Context Diagram — FibCalc (C4 Level 1)
 
-    Person(user, "User", "Developer or researcher computing Fibonacci numbers")
+    Person(user, "User", "Developer or researcher computing Fibonacci/Lucas numbers and verifying TitanCert attestations")
 
-    System(fibcalc, "FibCalc", "High-performance pure-Go Fibonacci calculator (CLI -format none|bin|sci, -list/-range, and TUI modes)")
+    System(fibcalc, "FibCalc", "Stateless pure-Go/ASM []uint64 Fibonacci & Lucas calculator (CLI -format none|bin|sci, -list/-range, -verify)")
 
-    System_Ext(gmp, "GMP Library", "GNU Multiple Precision Arithmetic (optional, -tags gmp)")
-    System_Ext(os, "Operating System", "CPU/memory metrics (runtime/metrics, gopsutil), signal handling")
-    System_Ext(fs, "File System", "Calibration profiles (~/.fibcalc_calibration.json), atomic FIBC v1 / sci outputs (-o), pprof profiles")
+    System_Ext(os, "Operating System", "CPU topology, memory/disk preflight, runtime/metrics, QPC clock, SIGINT/SIGTERM")
+    System_Ext(fs, "File System", "Atomic FIBC/LUCC v1 streams (-o), TitanCert JSON (-cert-out), Ed25519 keys (-sign-key/-verify-pubkey), pprof profiles")
 
-    Rel(user, fibcalc, "Runs CLI commands / interacts with TUI")
-    Rel(fibcalc, gmp, "Uses for GMP-accelerated Takahashi fast doubling (optional)")
-    Rel(fibcalc, os, "Reads CPU/memory stats, handles signals")
-    Rel(fibcalc, fs, "Reads/writes calibration profiles and atomic FIBC v1 / sci / pprof files")
+    Rel(user, fibcalc, "Invokes CLI flags / scripts")
+    Rel(fibcalc, os, "Reads CPU/memory metrics and handles OS signals")
+    Rel(fibcalc, fs, "Reads keys/frames/certs and writes atomic outputs")
 ```
 
 ---
-[← Back to the architecture hub](./README.md)
-Narrative legend of this figure: [§1 Project Overview](../ARCH.md#1-project-overview).
+[← Back to the architecture hub](./README.md) · Narrative legend: [`ARCH.md` §1](../ARCH.md#1-project-overview).

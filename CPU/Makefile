@@ -31,38 +31,24 @@ BUILD_DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
 # Linker flags for version injection
 LDFLAGS=-ldflags="-s -w \
-	-X github.com/agbruneau/Fib/CPU/internal/app.Version=$(VERSION) \
-	-X github.com/agbruneau/Fib/CPU/internal/app.Commit=$(COMMIT) \
-	-X github.com/agbruneau/Fib/CPU/internal/app.BuildDate=$(BUILD_DATE)"
-# NOT named GOFLAGS: that is a Go environment variable, and make re-exports any
-# variable that also exists in the environment. The devcontainer, the Dockerfile
-# and the CI workflow all set GOFLAGS=-trimpath, so `make build` there handed
-# `go build` an environment GOFLAGS containing -ldflags and it refused to start:
-# "go: parsing $$GOFLAGS: unknown flag -X". Found by the first CI docker job.
+	-X main.Version=$(VERSION) \
+	-X main.Commit=$(COMMIT) \
+	-X main.BuildDate=$(BUILD_DATE)"
+# Never name a Make variable GOFLAGS because Go parses the GOFLAGS env var.
 BUILD_FLAGS=$(LDFLAGS)
 
-# Pinned developer tools (audit PRO-02). scripts/tools.env is KEY=value, which
-# is valid Make syntax, so the same file feeds this Makefile, scripts/check.sh,
-# scripts/check.ps1 and the CI workflow. Tools run via `go run <pkg>@<version>`
-# so they are always rebuilt with the current toolchain — see the file header
-# for why installed binaries and the go.mod `tool` directive were both rejected.
 include scripts/tools.env
 
-.PHONY: all build build-pgo build-all build-linux build-linux-arm64 build-windows build-windows-arm64 build-darwin clean test test-win test-short coverage coverage-check benchmark bench-baseline bench-versioned fuzz-smoke stats run run-fast run-calibrate help version install lint security vulncheck format check tidy deps upgrade pgo-profile pgo-check pgo-clean pgo-rebuild build-pgo-linux build-pgo-linux-arm64 build-pgo-windows build-pgo-windows-arm64 build-pgo-darwin build-pgo-all
+.PHONY: all build build-pgo build-all build-linux build-linux-arm64 build-windows build-windows-arm64 build-darwin clean test test-win test-short coverage coverage-check benchmark bench-baseline bench-versioned fuzz-smoke stats run run-fast help version install lint security vulncheck format check tidy deps upgrade pgo-profile pgo-check pgo-clean pgo-rebuild build-pgo-linux build-pgo-linux-arm64 build-pgo-windows build-pgo-windows-arm64 build-pgo-darwin build-pgo-all
 
 # Default target
 all: clean build test
 
-## build: Build the application for current platform (uses PGO if profile exists)
+## build: Build the application for current platform (auto-consumes default.pgo when present)
 build:
 	@echo "Building $(BINARY_NAME) version $(VERSION)..."
 	@mkdir -p $(BUILD_DIR)
-	@if [ -f $(PGO_PROFILE) ]; then \
-		echo "PGO profile found, building with PGO..."; \
-		$(GO) build $(BUILD_FLAGS) -trimpath -pgo=$(PGO_PROFILE) -o $(BUILD_DIR)/$(BINARY_NAME) $(CMD_DIR); \
-	else \
-		$(GO) build $(BUILD_FLAGS) -trimpath -o $(BUILD_DIR)/$(BINARY_NAME) $(CMD_DIR); \
-	fi
+	$(GO) build $(BUILD_FLAGS) -pgo=auto -trimpath -o $(BUILD_DIR)/$(BINARY_NAME) $(CMD_DIR)
 	@echo "Build complete: $(BUILD_DIR)/$(BINARY_NAME)"
 
 # POSIX-only (requires bash/date/tee)
@@ -70,7 +56,7 @@ build:
 pgo-profile:
 	@echo "Generating CPU profile for PGO..."
 	@mkdir -p $(BUILD_DIR)
-	$(GO) test -cpuprofile=$(PGO_RAW_PROFILE) -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp|FFTBased)' -benchtime=5s -count=3 -run='^$$' ./internal/fibonacci/
+	$(GO) test -cpuprofile=$(PGO_RAW_PROFILE) -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp)' -benchtime=5s -count=3 -run='^$$' ./internal/fib/
 	@if [ -f $(PGO_RAW_PROFILE) ]; then \
 		mv $(PGO_RAW_PROFILE) $(PGO_PROFILE); \
 		echo "Profile generated: $(PGO_PROFILE)"; \
@@ -92,39 +78,39 @@ pgo-check:
 build-pgo: pgo-check
 	@echo "Building $(BINARY_NAME) with PGO..."
 	@mkdir -p $(BUILD_DIR)
-	$(GO) build $(BUILD_FLAGS) -trimpath -pgo=$(PGO_PROFILE) -o $(BUILD_DIR)/$(BINARY_NAME) $(CMD_DIR)
+	$(GO) build $(BUILD_FLAGS) -pgo=auto -trimpath -o $(BUILD_DIR)/$(BINARY_NAME) $(CMD_DIR)
 	@echo "PGO Build complete: $(BUILD_DIR)/$(BINARY_NAME)"
 
 ## build-pgo-linux: Build for Linux (amd64) with PGO
 build-pgo-linux: pgo-check
 	@echo "Building for Linux (amd64) with PGO..."
 	@mkdir -p $(BUILD_DIR)
-	GOOS=linux GOARCH=amd64 $(GO) build $(BUILD_FLAGS) -trimpath -pgo=$(PGO_PROFILE) -o $(BUILD_DIR)/$(BINARY_UNIX) $(CMD_DIR)
+	GOOS=linux GOARCH=amd64 $(GO) build $(BUILD_FLAGS) -pgo=auto -trimpath -o $(BUILD_DIR)/$(BINARY_UNIX) $(CMD_DIR)
 
 ## build-pgo-linux-arm64: Build for Linux (arm64) with PGO
 build-pgo-linux-arm64: pgo-check
 	@echo "Building for Linux (arm64) with PGO..."
 	@mkdir -p $(BUILD_DIR)
-	GOOS=linux GOARCH=arm64 $(GO) build $(BUILD_FLAGS) -trimpath -pgo=$(PGO_PROFILE) -o $(BUILD_DIR)/$(BINARY_NAME)_linux_arm64 $(CMD_DIR)
+	GOOS=linux GOARCH=arm64 $(GO) build $(BUILD_FLAGS) -pgo=auto -trimpath -o $(BUILD_DIR)/$(BINARY_NAME)_linux_arm64 $(CMD_DIR)
 
 ## build-pgo-windows: Build for Windows (amd64) with PGO
 build-pgo-windows: pgo-check
 	@echo "Building for Windows (amd64) with PGO..."
 	@mkdir -p $(BUILD_DIR)
-	GOOS=windows GOARCH=amd64 $(GO) build $(BUILD_FLAGS) -trimpath -pgo=$(PGO_PROFILE) -o $(BUILD_DIR)/$(BINARY_WIN) $(CMD_DIR)
+	GOOS=windows GOARCH=amd64 $(GO) build $(BUILD_FLAGS) -pgo=auto -trimpath -o $(BUILD_DIR)/$(BINARY_WIN) $(CMD_DIR)
 
 ## build-pgo-windows-arm64: Build for Windows (arm64) with PGO
 build-pgo-windows-arm64: pgo-check
 	@echo "Building for Windows (arm64) with PGO..."
 	@mkdir -p $(BUILD_DIR)
-	GOOS=windows GOARCH=arm64 $(GO) build $(BUILD_FLAGS) -trimpath -pgo=$(PGO_PROFILE) -o $(BUILD_DIR)/$(BINARY_NAME)_windows_arm64.exe $(CMD_DIR)
+	GOOS=windows GOARCH=arm64 $(GO) build $(BUILD_FLAGS) -pgo=auto -trimpath -o $(BUILD_DIR)/$(BINARY_NAME)_windows_arm64.exe $(CMD_DIR)
 
 ## build-pgo-darwin: Build for macOS with PGO
 build-pgo-darwin: pgo-check
 	@echo "Building for macOS with PGO..."
 	@mkdir -p $(BUILD_DIR)
-	GOOS=darwin GOARCH=amd64 $(GO) build $(BUILD_FLAGS) -trimpath -pgo=$(PGO_PROFILE) -o $(BUILD_DIR)/$(BINARY_NAME)_darwin_amd64 $(CMD_DIR)
-	GOOS=darwin GOARCH=arm64 $(GO) build $(BUILD_FLAGS) -trimpath -pgo=$(PGO_PROFILE) -o $(BUILD_DIR)/$(BINARY_NAME)_darwin_arm64 $(CMD_DIR)
+	GOOS=darwin GOARCH=amd64 $(GO) build $(BUILD_FLAGS) -pgo=auto -trimpath -o $(BUILD_DIR)/$(BINARY_NAME)_darwin_amd64 $(CMD_DIR)
+	GOOS=darwin GOARCH=arm64 $(GO) build $(BUILD_FLAGS) -pgo=auto -trimpath -o $(BUILD_DIR)/$(BINARY_NAME)_darwin_arm64 $(CMD_DIR)
 
 ## build-pgo-all: Build for all platforms with PGO
 build-pgo-all: build-pgo-linux build-pgo-linux-arm64 build-pgo-windows build-pgo-windows-arm64 build-pgo-darwin
@@ -150,33 +136,33 @@ build-all: build-linux build-linux-arm64 build-windows build-windows-arm64 build
 build-linux:
 	@echo "Building for Linux (amd64)..."
 	@mkdir -p $(BUILD_DIR)
-	GOOS=linux GOARCH=amd64 $(GO) build $(BUILD_FLAGS) -trimpath -o $(BUILD_DIR)/$(BINARY_UNIX) $(CMD_DIR)
+	GOOS=linux GOARCH=amd64 $(GO) build $(BUILD_FLAGS) -pgo=auto -trimpath -o $(BUILD_DIR)/$(BINARY_UNIX) $(CMD_DIR)
 
 ## build-linux-arm64: Build for Linux (arm64)
 build-linux-arm64:
 	@echo "Building for Linux (arm64)..."
 	@mkdir -p $(BUILD_DIR)
-	GOOS=linux GOARCH=arm64 $(GO) build $(BUILD_FLAGS) -trimpath -o $(BUILD_DIR)/$(BINARY_NAME)_linux_arm64 $(CMD_DIR)
+	GOOS=linux GOARCH=arm64 $(GO) build $(BUILD_FLAGS) -pgo=auto -trimpath -o $(BUILD_DIR)/$(BINARY_NAME)_linux_arm64 $(CMD_DIR)
 
 ## build-windows: Build for Windows (amd64)
 build-windows:
 	@echo "Building for Windows (amd64)..."
 	@mkdir -p $(BUILD_DIR)
-	GOOS=windows GOARCH=amd64 $(GO) build $(BUILD_FLAGS) -trimpath -o $(BUILD_DIR)/$(BINARY_WIN) $(CMD_DIR)
+	GOOS=windows GOARCH=amd64 $(GO) build $(BUILD_FLAGS) -pgo=auto -trimpath -o $(BUILD_DIR)/$(BINARY_WIN) $(CMD_DIR)
 
 ## build-windows-arm64: Build for Windows (arm64)
 build-windows-arm64:
 	@echo "Building for Windows (arm64)..."
 	@mkdir -p $(BUILD_DIR)
-	GOOS=windows GOARCH=arm64 $(GO) build $(BUILD_FLAGS) -trimpath -o $(BUILD_DIR)/$(BINARY_NAME)_windows_arm64.exe $(CMD_DIR)
+	GOOS=windows GOARCH=arm64 $(GO) build $(BUILD_FLAGS) -pgo=auto -trimpath -o $(BUILD_DIR)/$(BINARY_NAME)_windows_arm64.exe $(CMD_DIR)
 
 ## build-darwin: Build for macOS (amd64 and arm64)
 build-darwin:
 	@echo "Building for macOS (amd64)..."
 	@mkdir -p $(BUILD_DIR)
-	GOOS=darwin GOARCH=amd64 $(GO) build $(BUILD_FLAGS) -trimpath -o $(BUILD_DIR)/$(BINARY_NAME)_darwin_amd64 $(CMD_DIR)
+	GOOS=darwin GOARCH=amd64 $(GO) build $(BUILD_FLAGS) -pgo=auto -trimpath -o $(BUILD_DIR)/$(BINARY_NAME)_darwin_amd64 $(CMD_DIR)
 	@echo "Building for macOS (arm64)..."
-	GOOS=darwin GOARCH=arm64 $(GO) build $(BUILD_FLAGS) -trimpath -o $(BUILD_DIR)/$(BINARY_NAME)_darwin_arm64 $(CMD_DIR)
+	GOOS=darwin GOARCH=arm64 $(GO) build $(BUILD_FLAGS) -pgo=auto -trimpath -o $(BUILD_DIR)/$(BINARY_NAME)_darwin_arm64 $(CMD_DIR)
 
 ## install: Install the binary to $GOPATH/bin
 install:
@@ -191,8 +177,6 @@ clean:
 	@$(GO) clean
 	@echo "Clean complete"
 
-# -shuffle=on -count=1 mirror the gate (audit TST-03): random order inside each
-# package, and no cached results.
 ## test: Run all tests
 test:
 	@echo "Running tests..."
@@ -215,35 +199,33 @@ coverage:
 	$(GO) tool cover -html=coverage.out -o coverage.html
 	@echo "Coverage report generated: coverage.html"
 
-# POSIX-only (requires awk)
-## coverage-check: Fail if total coverage drops below the floor (single source: scripts/check.sh step 5)
+## coverage-check: Fail if total coverage drops below the floor (single source: scripts/check.sh)
 coverage-check:
 	@bash scripts/check.sh --coverage-only
 
 ## benchmark: Run benchmarks
 benchmark:
 	@echo "Running benchmarks..."
-	$(GO) test -bench=. -benchmem ./internal/fibonacci/
+	$(GO) test -bench=. -benchmem ./internal/fib/
 
-# POSIX-only (shell loop). Seeds are replayed by every `go test`; this target is
-# the mutation run, which nothing scheduled before (audit TST-04). CI runs the
-# same targets weekly with a longer budget; 30s each is the local smoke test.
 ## fuzz-smoke: Run every fuzz target for 30s (mutation, not just seed replay)
 fuzz-smoke:
 	@for t in FuzzMul FuzzSqr FuzzNTTMulSqr; do \
-		echo "==> internal/bigfft $$t"; \
-		$(GO) test -run='^$$' -fuzz="^$$t$$" -fuzztime=30s ./internal/bigfft/ || exit 1; \
+		echo "==> internal/arith $$t"; \
+		$(GO) test -run='^$$' -fuzz="^$$t$$" -fuzztime=30s ./internal/arith/ || exit 1; \
 	done
-	@for t in FuzzFastDoublingConsistency FuzzFFTBasedConsistency FuzzFibonacciIdentities FuzzProgressMonotonicity; do \
-		echo "==> internal/fibonacci $$t"; \
-		$(GO) test -run='^$$' -fuzz="^$$t$$" -fuzztime=30s ./internal/fibonacci/ || exit 1; \
+	@for t in FuzzFastDoublingConsistency FuzzMatrixConsistency FuzzFibonacciIdentities FuzzProgressMonotonicity; do \
+		echo "==> internal/fib $$t"; \
+		$(GO) test -run='^$$' -fuzz="^$$t$$" -fuzztime=30s ./internal/fib/ || exit 1; \
 	done
+	@echo "==> internal/fibc FuzzInspectStream"; \
+	$(GO) test -run='^$$' -fuzz='^FuzzInspectStream$$' -fuzztime=30s ./internal/fibc/ || exit 1
+	@echo "==> internal/cert FuzzDecodeJSON"; \
+	$(GO) test -run='^$$' -fuzz='^FuzzDecodeJSON$$' -fuzztime=30s ./internal/cert/ || exit 1
+	@echo "==> internal/cli FuzzParseListSpec"; \
+	$(GO) test -run='^$$' -fuzz='^FuzzParseListSpec$$' -fuzztime=30s ./internal/cli/ || exit 1
 
-# POSIX-only (requires find/xargs/wc/awk)
 ## stats: Print package and LOC counts (canonical source for docs/ARCH.md)
-##
-## Replaces the hardcoded package/LOC numbers that drift on each refactor.
-## Run this before refreshing the documentation if the counts look stale.
 stats:
 	@echo "── Package count ──"
 	@printf "Total Go packages:   "; $(GO) list ./... | wc -l
@@ -261,47 +243,34 @@ stats:
 		| tail -1 \
 		| awk '{print "Test LOC:       "$$1}'
 
-# POSIX-only (requires bash/date/tee)
 ## bench-baseline: Refresh docs/audits/bench-baseline.txt regression baseline
-# Protocol (ADR-0015 D7, PERF-15): discard a 1x warm-up pass before recording
-# -benchtime=3x -count=8 across 100K/1M/10M so cold pool/arena initialization
-# does not inflate benchstat CIs and desensitize the 5% gate. Do not regenerate
-# the baseline without a cause: it is the reference the 5% perf gate compares to.
-##
-## Use benchstat locally to compare new runs against this baseline at the
-## documented 5% threshold (see docs/PERFORMANCE.md). Run this target on a
-## quiet machine before bumping the baseline.
 bench-baseline:
 	@echo "Refreshing docs/audits/bench-baseline.txt ..."
 	@mkdir -p docs/audits
-	@$(GO) test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp|FFTBased)/(100K|1M|10M)$$' \
-		-benchmem -run='^$$' -count=1 -benchtime=1x ./internal/fibonacci/ > /dev/null
+	@$(GO) test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp)/(100K|1M|10M)$$' \
+		-benchmem -run='^$$' -count=1 -benchtime=1x ./internal/fib/ > /dev/null
 	@tmp_raw=$$(mktemp) && tmp_out=$$(mktemp) && \
 		trap 'rm -f "$$tmp_raw" "$$tmp_out"' EXIT && \
-		$(GO) test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp|FFTBased)/(100K|1M|10M)$$' \
-			-benchmem -run='^$$' -count=8 -benchtime=3x ./internal/fibonacci/ > "$$tmp_raw" && \
+		$(GO) test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp)/(100K|1M|10M)$$' \
+			-benchmem -run='^$$' -count=8 -benchtime=3x ./internal/fib/ > "$$tmp_raw" && \
 		{ \
 			echo "# FibCPU regression baseline (ADR-0015 D7, PERF-15)"; \
 			echo "# date: $$(date -u +%Y-%m-%dT%H:%M:%SZ)"; \
 			echo "# go_version: $$($(GO) version)"; \
 			echo "# commit: $$(git rev-parse HEAD 2>/dev/null || echo unknown)"; \
-			echo "# command: $(GO) test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp|FFTBased)/(100K|1M|10M)$$' -benchmem -run='^$$' -count=8 -benchtime=3x ./internal/fibonacci/"; \
+			echo "# command: $(GO) test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp)/(100K|1M|10M)$$' -benchmem -run='^$$' -count=8 -benchtime=3x ./internal/fib/"; \
 			grep -E '^(goos:|goarch:|pkg:|cpu:|Benchmark)' "$$tmp_raw"; \
 		} > "$$tmp_out" && \
 		mv "$$tmp_out" docs/audits/bench-baseline.txt
 	@echo "Baseline written. Review the diff and commit."
 
-## bench-versioned: Comparable benchmark run with Go version and Git revision (see docs/PERFORMANCE.md)
-##
-## The -bench regex targets the three algorithmic subtests of
-## BenchmarkFibonacci (FastDoubling / MatrixExp / FFTBased), so a single
-## snapshot covers every algorithm (P3-03).
+## bench-versioned: Comparable benchmark run with Go version and Git revision
 bench-versioned:
 	@echo "Recording versioned benchmark snapshot to $(BUILD_DIR)/bench/"
 	@mkdir -p $(BUILD_DIR)/bench
 	@tmp_raw=$$(mktemp) && out_file="$(BUILD_DIR)/bench/snapshot-$$(date -u +%Y%m%d-%H%M%SZ 2>/dev/null || echo manual).txt" && \
 		trap 'rm -f "$$tmp_raw"' EXIT && \
-		$(GO) test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp|FFTBased)' -benchmem -count=3 -benchtime=2s ./internal/fibonacci/ > "$$tmp_raw" && \
+		$(GO) test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp)' -benchmem -count=3 -benchtime=2s ./internal/fib/ > "$$tmp_raw" && \
 		{ \
 			echo "=== FibCalc benchmark snapshot ==="; \
 			echo "Date (UTC): $$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"; \
@@ -309,7 +278,7 @@ bench-versioned:
 			echo "Git describe: $$(git describe --tags --always --dirty 2>/dev/null || echo unknown)"; \
 			echo "Go version: $$($(GO) version)"; \
 			echo ""; \
-			echo "Command: $(GO) test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp|FFTBased)' -benchmem -count=3 -benchtime=2s ./internal/fibonacci/"; \
+			echo "Command: $(GO) test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp)' -benchmem -count=3 -benchtime=2s ./internal/fib/"; \
 			echo ""; \
 			cat "$$tmp_raw"; \
 		} | tee "$$out_file"
@@ -323,10 +292,6 @@ run: build
 run-fast: build
 	$(BUILD_DIR)/$(BINARY_NAME) -n 1000 -algo fast -d
 
-## run-calibrate: Run calibration mode
-run-calibrate: build
-	$(BUILD_DIR)/$(BINARY_NAME) --calibrate
-
 ## lint: Run linter (golangci-lint)
 lint:
 	@echo "Running linter ($(GOLANGCI_LINT))..."
@@ -335,9 +300,9 @@ lint:
 ## security: Run security audit (gosec)
 security:
 	@echo "Running security audit ($(GOSEC))..."
-	@$(GO) run $(GOSEC) ./...
+	@$(GO) run $(GOSEC) -tags purego ./...
 
-## vulncheck: Scan dependencies for known vulnerabilities (gate step 6)
+## vulncheck: Scan dependencies for known vulnerabilities
 vulncheck:
 	@echo "Running vulnerability scan ($(GOVULNCHECK))..."
 	@$(GO) run $(GOVULNCHECK) ./...
@@ -363,10 +328,6 @@ deps:
 	@echo "Downloading dependencies..."
 	$(GO) mod download
 
-# Patch-level only (audit DEP-03). The book asks for deliberate upgrades; a
-# blanket `go get -u ./...` moves minor versions of every direct and indirect
-# dependency in one unreviewable step. For a minor or major bump, name the
-# module: `go get example.com/mod@v1.4.0 && make tidy && make check`.
 ## upgrade: Upgrade dependencies to their latest PATCH release
 upgrade:
 	@echo "Upgrading dependencies (patch level only)..."

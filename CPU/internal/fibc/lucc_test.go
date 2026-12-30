@@ -51,8 +51,9 @@ func TestLucasCanonicalVectorsRoundTrip(t *testing.T) {
 
 	for _, tc := range cases {
 		val := iterLucasBig(tc.n)
+		limbs := bigIntToLimbs(val)
 		var buf bytes.Buffer
-		if err := WriteLucasFrame(&buf, tc.n, val); err != nil {
+		if err := WriteLucasFrame(&buf, tc.n, limbs); err != nil {
 			t.Fatalf("WriteLucasFrame(%d): %v", tc.n, err)
 		}
 		if buf.Len() != tc.wantBytes {
@@ -71,12 +72,12 @@ func TestLucasCanonicalVectorsRoundTrip(t *testing.T) {
 			t.Fatalf("DecodeLucasHeader(%d) = %+v, err=%v", tc.n, decHdr, err)
 		}
 
-		gotN, gotVal, err := ReadLucasBigInt(bytes.NewReader(buf.Bytes()))
+		gotN, gotLimbs, err := ReadLucasLimbs(bytes.NewReader(buf.Bytes()))
 		if err != nil {
-			t.Fatalf("ReadLucasBigInt(%d): %v", tc.n, err)
+			t.Fatalf("ReadLucasLimbs(%d): %v", tc.n, err)
 		}
-		if gotN != tc.n || gotVal.Cmp(val) != 0 {
-			t.Fatalf("ReadLucasBigInt(%d) = (%d, %s), want %s", tc.n, gotN, gotVal, val)
+		if gotN != tc.n || limbsToBigTest(gotLimbs).Cmp(val) != 0 {
+			t.Fatalf("ReadLucasLimbs(%d) = (%d, %v), want %s", tc.n, gotN, gotLimbs, val)
 		}
 
 		summary, err := InspectSingleLucasFrame(bytes.NewReader(buf.Bytes()), primes)
@@ -86,7 +87,7 @@ func TestLucasCanonicalVectorsRoundTrip(t *testing.T) {
 		if summary.N != tc.n || summary.Bitlen != tc.wantBitlen || summary.Limbs != tc.wantLimbs {
 			t.Fatalf("summary(%d) = %+v", tc.n, summary)
 		}
-		low, top := ExtractBoundaryLimbsFromWords(val.Bits())
+		low, top := ExtractBoundaryLimbs(limbs)
 		if !slices.Equal(summary.LowLimbs, low) || !slices.Equal(summary.TopLimbs, top) {
 			t.Fatalf("boundary limbs mismatch for L(%d)", tc.n)
 		}
@@ -97,7 +98,7 @@ func TestLucasCanonicalVectorsRoundTrip(t *testing.T) {
 			}
 		}
 
-		shaDirect, merkleDirect, err := StreamLucasFrameAndHash(nil, tc.n, val.Bits(), 1<<20)
+		shaDirect, merkleDirect, err := StreamLucasFrameAndHash(nil, tc.n, limbs, 1<<20)
 		if err != nil {
 			t.Fatalf("StreamLucasFrameAndHash(%d): %v", tc.n, err)
 		}
@@ -132,8 +133,8 @@ func TestLucasStreamWriterAndConcatenatedStream(t *testing.T) {
 	var buf bytes.Buffer
 	sw := NewStreamWriter(&buf)
 	for _, n := range indices {
-		if err := sw.WriteLucasBigInt(n, iterLucasBig(n)); err != nil {
-			t.Fatalf("StreamWriter.WriteLucasBigInt(%d): %v", n, err)
+		if err := sw.WriteLucasLimbs(n, bigIntToLimbs(iterLucasBig(n))); err != nil {
+			t.Fatalf("StreamWriter.WriteLucasLimbs(%d): %v", n, err)
 		}
 	}
 	if err := sw.Flush(); err != nil {
@@ -142,11 +143,11 @@ func TestLucasStreamWriterAndConcatenatedStream(t *testing.T) {
 
 	r := bytes.NewReader(buf.Bytes())
 	for _, n := range indices {
-		gotN, gotVal, err := ReadLucasFrame(r)
+		gotN, gotLimbs, err := ReadLucasFrame(r)
 		if err != nil {
 			t.Fatalf("ReadLucasFrame(%d): %v", n, err)
 		}
-		if gotN != n || gotVal.Cmp(iterLucasBig(n)) != 0 {
+		if gotN != n || limbsToBigTest(gotLimbs).Cmp(iterLucasBig(n)) != 0 {
 			t.Fatalf("ReadLucasFrame(%d) mismatch", n)
 		}
 	}
@@ -168,16 +169,11 @@ func TestPairMixedStreamAndMerkle(t *testing.T) {
 	t.Parallel()
 
 	const n = uint64(94)
-	fibVal := new(big.Int)
-	a, b := big.NewInt(0), big.NewInt(1)
-	for range n {
-		a, b = b, new(big.Int).Add(a, b)
-	}
-	fibVal.Set(a)
+	fibVal := fastFibTest(n)
 	lucasVal := iterLucasBig(n)
 
 	var buf bytes.Buffer
-	fibSHA, fibMerkle, luccSHA, lucasMerkle, err := StreamPairFramesAndHash(&buf, n, fibVal.Bits(), lucasVal.Bits(), 1<<20)
+	fibSHA, fibMerkle, luccSHA, lucasMerkle, err := StreamPairFramesAndHash(&buf, n, bigIntToLimbs(fibVal), bigIntToLimbs(lucasVal), 1<<20)
 	if err != nil {
 		t.Fatalf("StreamPairFramesAndHash: %v", err)
 	}
@@ -197,10 +193,10 @@ func TestPairMixedStreamAndMerkle(t *testing.T) {
 		t.Fatalf("frame 1 must be LUCC: %+v", frames[1])
 	}
 	if frames[0].FIBC.FIBCSHA256 != fibSHA || frames[0].MerkleRootSHA256 != fibMerkle {
-		t.Fatalf("FIBC digest/merkle mismatch")
+		t.Fatal("FIBC digest/merkle mismatch")
 	}
 	if frames[1].LUCC.LUCCSHA256 != luccSHA || frames[1].MerkleRootSHA256 != lucasMerkle {
-		t.Fatalf("LUCC digest/merkle mismatch")
+		t.Fatal("LUCC digest/merkle mismatch")
 	}
 
 	countNoMerkle, err := InspectMixedFrameStream(bytes.NewReader(buf.Bytes()), nil, nil)
@@ -224,11 +220,11 @@ func TestLucasNegativeWitnesses(t *testing.T) {
 			t.Fatalf("expected ErrInvalidFormat for raw bitlen=0, got %v", err)
 		}
 		var buf bytes.Buffer
-		if err := WriteLucasBigInt(&buf, 0, big.NewInt(0)); !errors.Is(err, ErrInvalidFormat) {
+		if err := WriteLucasLimbs(&buf, 0, nil); !errors.Is(err, ErrInvalidFormat) {
 			t.Fatalf("expected ErrInvalidFormat for zero Lucas value, got %v", err)
 		}
-		if err := WriteLucasBigInt(&buf, 0, big.NewInt(-2)); !errors.Is(err, ErrInvalidFormat) {
-			t.Fatalf("expected ErrInvalidFormat for negative Lucas value, got %v", err)
+		if err := WriteLucasLimbs(&buf, 0, []uint64{0, 0}); !errors.Is(err, ErrInvalidFormat) {
+			t.Fatalf("expected ErrInvalidFormat for all-zero Lucas limbs, got %v", err)
 		}
 	})
 
@@ -250,10 +246,10 @@ func TestLucasNegativeWitnesses(t *testing.T) {
 	t.Run("BadVersionAndMagicConfusion", func(t *testing.T) {
 		t.Parallel()
 		var fibBuf bytes.Buffer
-		if err := WriteBigInt(&fibBuf, 10, big.NewInt(55)); err != nil {
-			t.Fatalf("WriteBigInt: %v", err)
+		if err := WriteLimbs(&fibBuf, 10, []uint64{55}); err != nil {
+			t.Fatalf("WriteLimbs: %v", err)
 		}
-		if _, _, err := ReadLucasBigInt(bytes.NewReader(fibBuf.Bytes())); !errors.Is(err, ErrInvalidFormat) {
+		if _, _, err := ReadLucasLimbs(bytes.NewReader(fibBuf.Bytes())); !errors.Is(err, ErrInvalidFormat) {
 			t.Fatalf("LUCC reader accepted FIBC frame: %v", err)
 		}
 		if _, err := InspectSingleLucasFrame(bytes.NewReader(fibBuf.Bytes()), nil); !errors.Is(err, ErrInvalidFormat) {
@@ -261,10 +257,10 @@ func TestLucasNegativeWitnesses(t *testing.T) {
 		}
 
 		var luccBuf bytes.Buffer
-		if err := WriteLucasBigInt(&luccBuf, 10, big.NewInt(123)); err != nil {
-			t.Fatalf("WriteLucasBigInt: %v", err)
+		if err := WriteLucasLimbs(&luccBuf, 10, []uint64{123}); err != nil {
+			t.Fatalf("WriteLucasLimbs: %v", err)
 		}
-		if _, _, err := ReadBigInt(bytes.NewReader(luccBuf.Bytes())); !errors.Is(err, ErrInvalidFormat) {
+		if _, _, err := ReadLimbs(bytes.NewReader(luccBuf.Bytes())); !errors.Is(err, ErrInvalidFormat) {
 			t.Fatalf("FIBC reader accepted LUCC frame: %v", err)
 		}
 		if _, err := InspectSingleFrame(bytes.NewReader(luccBuf.Bytes()), nil); !errors.Is(err, ErrInvalidFormat) {
@@ -287,33 +283,29 @@ func TestLucasNegativeWitnesses(t *testing.T) {
 	t.Run("LeadingZeroLimbTruncatedAndTrailing", func(t *testing.T) {
 		t.Parallel()
 		var luccBuf bytes.Buffer
-		if err := WriteLucasBigInt(&luccBuf, 93, iterLucasBig(93)); err != nil {
-			t.Fatalf("WriteLucasBigInt: %v", err)
+		if err := WriteLucasLimbs(&luccBuf, 93, bigIntToLimbs(iterLucasBig(93))); err != nil {
+			t.Fatalf("WriteLucasLimbs: %v", err)
 		}
 		raw := luccBuf.Bytes()
 
-		// Zero top limb (non-normalized)
 		zeroTop := append([]byte(nil), raw...)
 		binary.LittleEndian.PutUint64(zeroTop[len(zeroTop)-8:], 0)
 		if _, err := InspectSingleLucasFrame(bytes.NewReader(zeroTop), nil); !errors.Is(err, ErrInvalidFormat) {
 			t.Fatalf("expected ErrInvalidFormat for leading zero limb, got %v", err)
 		}
-		if _, _, err := ReadLucasBigInt(bytes.NewReader(zeroTop)); !errors.Is(err, ErrInvalidFormat) {
-			t.Fatalf("expected ErrInvalidFormat for ReadLucasBigInt leading zero limb, got %v", err)
+		if _, _, err := ReadLucasLimbs(bytes.NewReader(zeroTop)); !errors.Is(err, ErrInvalidFormat) {
+			t.Fatalf("expected ErrInvalidFormat for ReadLucasLimbs leading zero limb, got %v", err)
 		}
 
-		// Truncated payload
 		if _, err := InspectSingleLucasFrame(bytes.NewReader(raw[:len(raw)-3]), nil); !errors.Is(err, ErrInvalidFormat) {
 			t.Fatalf("expected ErrInvalidFormat for truncated payload, got %v", err)
 		}
-		// Truncated header in stream
 		if _, err := InspectLucasFrameStream(bytes.NewReader(raw[:10]), nil, nil); !errors.Is(err, ErrInvalidFormat) {
 			t.Fatalf("expected ErrInvalidFormat for truncated header, got %v", err)
 		}
 		if _, err := InspectMixedFrameStream(bytes.NewReader(raw[:10]), nil, nil); !errors.Is(err, ErrInvalidFormat) {
 			t.Fatalf("expected ErrInvalidFormat for mixed truncated header, got %v", err)
 		}
-		// Empty stream
 		if _, err := InspectLucasFrameStream(bytes.NewReader(nil), nil, nil); !errors.Is(err, ErrInvalidFormat) {
 			t.Fatalf("expected ErrInvalidFormat for empty LUCC stream, got %v", err)
 		}
@@ -321,13 +313,12 @@ func TestLucasNegativeWitnesses(t *testing.T) {
 			t.Fatalf("expected ErrInvalidFormat for empty mixed stream, got %v", err)
 		}
 
-		// Trailing bytes
 		trailing := append(append([]byte(nil), raw...), 0x00)
-		if _, err := InspectSingleLucasFrame(bytes.NewReader(trailing), nil); !errors.Is(err, ErrTrailingBytes) {
-			t.Fatalf("expected ErrTrailingBytes, got %v", err)
+		if _, err := InspectSingleLucasFrame(bytes.NewReader(trailing), nil); !errors.Is(err, ErrTrailingBytes) || !errors.Is(err, ErrInvalidFormat) {
+			t.Fatalf("expected ErrTrailingBytes & ErrInvalidFormat, got %v", err)
 		}
-		if _, _, err := ReadLucasBigInt(bytes.NewReader(trailing)); !errors.Is(err, ErrInvalidFormat) {
-			t.Fatalf("expected ErrInvalidFormat for ReadLucasBigInt trailing bytes, got %v", err)
+		if _, _, err := ReadLucasLimbs(bytes.NewReader(trailing)); !errors.Is(err, ErrTrailingBytes) {
+			t.Fatalf("expected ErrTrailingBytes for ReadLucasLimbs trailing bytes, got %v", err)
 		}
 	})
 
@@ -336,21 +327,15 @@ func TestLucasNegativeWitnesses(t *testing.T) {
 		if _, _, err := ReadLucasHeader(nil); !errors.Is(err, ErrInvalidFormat) {
 			t.Fatalf("expected error for nil ReadLucasHeader, got %v", err)
 		}
-		if err := WriteLucasBigInt(nil, 1, big.NewInt(1)); !errors.Is(err, ErrInvalidFormat) {
-			t.Fatalf("expected error for nil writer, got %v", err)
-		}
-		if err := WriteLucasWords(nil, 1, []big.Word{1}); !errors.Is(err, ErrInvalidFormat) {
-			t.Fatalf("expected error for nil writer in WriteLucasWords, got %v", err)
+		if err := WriteLucasLimbs(nil, 1, []uint64{1}); !errors.Is(err, ErrInvalidFormat) {
+			t.Fatalf("expected error for nil writer in WriteLucasLimbs, got %v", err)
 		}
 		var swNil *StreamWriter
-		if err := swNil.WriteLucasBigInt(1, big.NewInt(1)); !errors.Is(err, ErrInvalidFormat) {
-			t.Fatalf("expected error for nil StreamWriter, got %v", err)
+		if err := swNil.WriteLucasLimbs(1, []uint64{1}); !errors.Is(err, ErrInvalidFormat) {
+			t.Fatalf("expected error for nil StreamWriter.WriteLucasLimbs, got %v", err)
 		}
-		if err := swNil.WriteLucasWords(1, []big.Word{1}); !errors.Is(err, ErrInvalidFormat) {
-			t.Fatalf("expected error for nil StreamWriter.WriteLucasWords, got %v", err)
-		}
-		if _, _, err := ReadLucasBigInt(nil); !errors.Is(err, ErrInvalidFormat) {
-			t.Fatalf("expected error for nil ReadLucasBigInt, got %v", err)
+		if _, _, err := ReadLucasLimbs(nil); !errors.Is(err, ErrInvalidFormat) {
+			t.Fatalf("expected error for nil ReadLucasLimbs, got %v", err)
 		}
 		if _, _, err := ReadLucasFrame(nil); !errors.Is(err, ErrInvalidFormat) {
 			t.Fatalf("expected error for nil ReadLucasFrame, got %v", err)
@@ -364,7 +349,7 @@ func TestLucasNegativeWitnesses(t *testing.T) {
 		if _, err := InspectMixedFrameStream(nil, nil, nil); !errors.Is(err, ErrReadIO) {
 			t.Fatalf("expected ErrReadIO for nil InspectMixedFrameStream, got %v", err)
 		}
-		if _, _, err := StreamLucasFrameAndHash(nil, 1, []big.Word{1}, 123); err == nil {
+		if _, _, err := StreamLucasFrameAndHash(nil, 1, []uint64{1}, 123); err == nil {
 			t.Fatal("expected error for invalid merkle chunk size")
 		}
 	})
@@ -401,29 +386,26 @@ func TestLucasErrorAndIOPaths(t *testing.T) {
 		t.Fatalf("ReadLucasHeader io err: %v", err)
 	}
 	var fibBuf bytes.Buffer
-	_ = WriteBigInt(&fibBuf, 10, big.NewInt(55))
+	_ = WriteLimbs(&fibBuf, 10, []uint64{55})
 	if _, _, err := ReadLucasHeader(bytes.NewReader(fibBuf.Bytes())); !errors.Is(err, ErrInvalidFormat) {
 		t.Fatalf("ReadLucasHeader bad magic: %v", err)
 	}
 
-	if err := WriteLucasWords(failIO{err: ioBoom}, 1, []big.Word{1}); !errors.Is(err, ioBoom) {
-		t.Fatalf("WriteLucasWords io err: %v", err)
+	if err := WriteLucasLimbs(failIO{err: ioBoom}, 1, []uint64{1}); !errors.Is(err, ioBoom) {
+		t.Fatalf("WriteLucasLimbs io err: %v", err)
 	}
 	sw := NewStreamWriter(failIO{err: ioBoom})
-	if err := sw.WriteLucasBigInt(1, big.NewInt(0)); !errors.Is(err, ErrInvalidFormat) {
-		t.Fatalf("StreamWriter.WriteLucasBigInt(0): %v", err)
-	}
-	if err := sw.WriteLucasWords(1, nil); !errors.Is(err, ErrInvalidFormat) {
-		t.Fatalf("StreamWriter.WriteLucasWords(empty): %v", err)
+	if err := sw.WriteLucasLimbs(1, nil); !errors.Is(err, ErrInvalidFormat) {
+		t.Fatalf("StreamWriter.WriteLucasLimbs(empty): %v", err)
 	}
 
-	if _, _, err := ReadLucasBigInt(failIO{err: ioBoom}); !errors.Is(err, ErrReadIO) {
-		t.Fatalf("ReadLucasBigInt io err: %v", err)
+	if _, _, err := ReadLucasLimbs(failIO{err: ioBoom}); !errors.Is(err, ErrReadIO) {
+		t.Fatalf("ReadLucasLimbs io err: %v", err)
 	}
-	if _, _, err := StreamLucasFrameAndHash(failIO{err: ioBoom}, 1, []big.Word{1}, 0); !errors.Is(err, ioBoom) {
+	if _, _, err := StreamLucasFrameAndHash(failIO{err: ioBoom}, 1, []uint64{1}, 0); !errors.Is(err, ioBoom) {
 		t.Fatalf("StreamLucasFrameAndHash io err: %v", err)
 	}
-	if _, _, _, _, err := StreamPairFramesAndHash(failIO{err: ioBoom}, 0, nil, []big.Word{2}, 0); !errors.Is(err, ioBoom) {
+	if _, _, _, _, err := StreamPairFramesAndHash(failIO{err: ioBoom}, 0, nil, []uint64{2}, 0); !errors.Is(err, ioBoom) {
 		t.Fatalf("StreamPairFramesAndHash fib io err: %v", err)
 	}
 	if _, _, _, _, err := StreamPairFramesAndHash(nil, 0, nil, nil, 0); !errors.Is(err, ErrInvalidFormat) {
@@ -431,7 +413,7 @@ func TestLucasErrorAndIOPaths(t *testing.T) {
 	}
 
 	var luccBuf bytes.Buffer
-	_ = WriteLucasBigInt(&luccBuf, 10, big.NewInt(123))
+	_ = WriteLucasLimbs(&luccBuf, 10, []uint64{123})
 	luccRaw := luccBuf.Bytes()
 
 	if _, err := InspectSingleLucasFrame(bytes.NewReader(luccRaw), []uint64{1}); !errors.Is(err, ErrInvalidFormat) {

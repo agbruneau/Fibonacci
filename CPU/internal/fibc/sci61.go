@@ -46,26 +46,49 @@ type u128 struct {
 	lo uint64
 }
 
-var (
-	bf768Ten  = bf768{mant: [12]uint64{11: 0xa000000000000000}, exp: 4}
-	pow10U128 = buildPow10U128()
-)
+var bf768Ten = bf768{mant: [12]uint64{11: 0xa000000000000000}, exp: 4}
 
-func buildPow10U128() [MaxSciPrecision + 1]u128 {
-	var tbl [MaxSciPrecision + 1]u128
-	tbl[0] = u128{lo: 1}
-	for i := 1; i <= MaxSciPrecision; i++ {
-		prev := tbl[i-1]
-		hiLo, lo := bits.Mul64(prev.lo, 10)
-		_, hi := bits.Mul64(prev.hi, 10)
-		tbl[i] = u128{hi: hi + hiLo, lo: lo}
-	}
-	return tbl
+var pow10U128 = [MaxSciPrecision + 1]u128{
+	{hi: 0x0000000000000000, lo: 0x0000000000000001}, // 10^0
+	{hi: 0x0000000000000000, lo: 0x000000000000000a}, // 10^1
+	{hi: 0x0000000000000000, lo: 0x0000000000000064}, // 10^2
+	{hi: 0x0000000000000000, lo: 0x00000000000003e8}, // 10^3
+	{hi: 0x0000000000000000, lo: 0x0000000000002710}, // 10^4
+	{hi: 0x0000000000000000, lo: 0x00000000000186a0}, // 10^5
+	{hi: 0x0000000000000000, lo: 0x00000000000f4240}, // 10^6
+	{hi: 0x0000000000000000, lo: 0x0000000000989680}, // 10^7
+	{hi: 0x0000000000000000, lo: 0x0000000005f5e100}, // 10^8
+	{hi: 0x0000000000000000, lo: 0x000000003b9aca00}, // 10^9
+	{hi: 0x0000000000000000, lo: 0x00000002540be400}, // 10^10
+	{hi: 0x0000000000000000, lo: 0x000000174876e800}, // 10^11
+	{hi: 0x0000000000000000, lo: 0x000000e8d4a51000}, // 10^12
+	{hi: 0x0000000000000000, lo: 0x000009184e72a000}, // 10^13
+	{hi: 0x0000000000000000, lo: 0x00005af3107a4000}, // 10^14
+	{hi: 0x0000000000000000, lo: 0x00038d7ea4c68000}, // 10^15
+	{hi: 0x0000000000000000, lo: 0x002386f26fc10000}, // 10^16
+	{hi: 0x0000000000000000, lo: 0x016345785d8a0000}, // 10^17
+	{hi: 0x0000000000000000, lo: 0x0de0b6b3a7640000}, // 10^18
+	{hi: 0x0000000000000000, lo: 0x8ac7230489e80000}, // 10^19
+	{hi: 0x0000000000000005, lo: 0x6bc75e2d63100000}, // 10^20
+	{hi: 0x0000000000000036, lo: 0x35c9adc5dea00000}, // 10^21
+	{hi: 0x000000000000021e, lo: 0x19e0c9bab2400000}, // 10^22
+	{hi: 0x000000000000152d, lo: 0x02c7e14af6800000}, // 10^23
+	{hi: 0x000000000000d3c2, lo: 0x1bcecceda1000000}, // 10^24
+	{hi: 0x0000000000084595, lo: 0x161401484a000000}, // 10^25
+	{hi: 0x000000000052b7d2, lo: 0xdcc80cd2e4000000}, // 10^26
+	{hi: 0x00000000033b2e3c, lo: 0x9fd0803ce8000000}, // 10^27
+	{hi: 0x00000000204fce5e, lo: 0x3e25026110000000}, // 10^28
+	{hi: 0x00000001431e0fae, lo: 0x6d7217caa0000000}, // 10^29
+	{hi: 0x0000000c9f2c9cd0, lo: 0x4674edea40000000}, // 10^30
+	{hi: 0x0000007e37be2022, lo: 0xc0914b2680000000}, // 10^31
+	{hi: 0x000004ee2d6d415b, lo: 0x85acef8100000000}, // 10^32
+	{hi: 0x0000314dc6448d93, lo: 0x38c15b0a00000000}, // 10^33
+	{hi: 0x0001ed09bead87c0, lo: 0x378d8e6400000000}, // 10^34
 }
 
 // FormatScientific61 formats an unsigned integer described by its bit length and
 // highest 64-bit limbs into canonical scientific notation with precision
-// significant digits (IEEE 754 half-to-even, zero float64, wire-identical to GPU).
+// significant digits (IEEE 754 half-to-even, zero float64, zero math/big).
 func FormatScientific61(bitlen uint64, topLimbs []uint64, exactIn bool, precision int) (string, error) {
 	if precision < MinSciPrecision || precision > MaxSciPrecision {
 		return "", fmt.Errorf("%w: precision %d not in [%d,%d]", ErrInvalidPrecision, precision, MinSciPrecision, MaxSciPrecision)

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/big"
 )
 
 const (
@@ -113,30 +112,14 @@ func ReadLucasHeader(r io.Reader) (Header, [HeaderSize]byte, error) {
 	return hdr, raw, nil
 }
 
-// WriteLucasBigInt encodes (n, val) as a canonical LUCC v1 frame to w.
-func WriteLucasBigInt(w io.Writer, n uint64, val *big.Int) error {
+// WriteLucasLimbs encodes (n, limbs) as a canonical LUCC v1 frame to w.
+// Trailing zero limbs are trimmed defensively, and zero value is rejected.
+func WriteLucasLimbs(w io.Writer, n uint64, limbs []uint64) error {
 	if w == nil {
 		return fmt.Errorf("%w: nil writer", ErrInvalidFormat)
 	}
-	if val == nil || val.Sign() <= 0 {
-		return fmt.Errorf("%w: non-positive or nil Lucas value", ErrInvalidFormat)
-	}
-	return WriteLucasWords(w, n, val.Bits())
-}
-
-// WriteLucasFrame encodes (n, val) as a canonical LUCC v1 frame to w.
-func WriteLucasFrame(w io.Writer, n uint64, val *big.Int) error {
-	return WriteLucasBigInt(w, n, val)
-}
-
-// WriteLucasWords encodes (n, words) as a canonical LUCC v1 frame to w without
-// allocating a big.Int wrapper.
-func WriteLucasWords(w io.Writer, n uint64, words []big.Word) error {
-	if w == nil {
-		return fmt.Errorf("%w: nil writer", ErrInvalidFormat)
-	}
-	words = trimTrailingZeroWords(words)
-	bitlen := WordsBitLen(words)
+	limbs = trimLimbs(limbs)
+	bitlen := LimbsBitLen(limbs)
 	rawHdr, err := EncodeLucasHeader(n, bitlen)
 	if err != nil {
 		return err
@@ -144,64 +127,59 @@ func WriteLucasWords(w io.Writer, n uint64, words []big.Word) error {
 	if _, wErr := w.Write(rawHdr[:]); wErr != nil {
 		return wErr
 	}
-	return streamBigIntLimbs(w, words)
+	return writeLimbsPayload(w, limbs)
 }
 
-// WriteLucasBigInt writes a single LUCC v1 frame for (n, val) into the buffered stream.
-func (sw *StreamWriter) WriteLucasBigInt(n uint64, val *big.Int) error {
+// WriteLucasFrame encodes (n, limbs) as a canonical LUCC v1 frame to w.
+func WriteLucasFrame(w io.Writer, n uint64, limbs []uint64) error {
+	return WriteLucasLimbs(w, n, limbs)
+}
+
+// WriteLucasLimbs writes a single LUCC v1 frame for (n, limbs) into the
+// buffered stream with zero heap allocations per term.
+func (sw *StreamWriter) WriteLucasLimbs(n uint64, limbs []uint64) error {
 	if sw == nil || sw.bw == nil {
 		return fmt.Errorf("%w: nil writer", ErrInvalidFormat)
 	}
-	if val == nil || val.Sign() <= 0 {
-		return fmt.Errorf("%w: non-positive or nil Lucas value", ErrInvalidFormat)
-	}
-	return sw.WriteLucasWords(n, val.Bits())
-}
-
-// WriteLucasWords writes a single LUCC v1 frame for (n, words) into the buffered
-// stream with zero heap allocations per term.
-func (sw *StreamWriter) WriteLucasWords(n uint64, words []big.Word) error {
-	if sw == nil || sw.bw == nil {
-		return fmt.Errorf("%w: nil writer", ErrInvalidFormat)
-	}
-	words = trimTrailingZeroWords(words)
-	bitlen := WordsBitLen(words)
+	limbs = trimLimbs(limbs)
+	bitlen := LimbsBitLen(limbs)
 	rawHdr, err := EncodeLucasHeader(n, bitlen)
 	if err != nil {
 		return err
 	}
-	if _, err := sw.bw.Write(rawHdr[:]); err != nil {
+	copy(sw.buf[:HeaderSize], rawHdr[:])
+	if _, err := sw.bw.Write(sw.buf[:HeaderSize]); err != nil {
 		return err
 	}
-	return sw.writeWordsBuffered(words)
+	return sw.writeLimbsBuffered(limbs)
 }
 
-// ReadLucasBigInt decodes and validates a single canonical LUCC v1 frame into
-// (n, val), rejecting any unexpected trailing bytes.
-func ReadLucasBigInt(r io.Reader) (uint64, *big.Int, error) {
+// ReadLucasLimbs decodes and validates a single canonical LUCC v1 frame into
+// (n, limbs), rejecting any unexpected trailing bytes with ErrTrailingBytes.
+func ReadLucasLimbs(r io.Reader) (n uint64, limbs []uint64, err error) {
 	if r == nil {
 		return 0, nil, fmt.Errorf("%w: nil reader", ErrInvalidFormat)
 	}
-	n, val, err := readLucasFrame(r, false)
+	n, limbs, err = readLucasFrame(r, false)
 	if err != nil {
 		return 0, nil, err
 	}
 	if tErr := assertEOF(r); tErr != nil {
 		return 0, nil, tErr
 	}
-	return n, val, nil
+	return n, limbs, nil
 }
 
 // ReadLucasFrame decodes the next canonical LUCC v1 frame from a concatenated
 // stream. Returns io.EOF cleanly when no more frames remain at a frame boundary.
-func ReadLucasFrame(r io.Reader) (uint64, *big.Int, error) {
+func ReadLucasFrame(r io.Reader) (n uint64, limbs []uint64, err error) {
 	if r == nil {
 		return 0, nil, fmt.Errorf("%w: nil reader", ErrInvalidFormat)
 	}
 	return readLucasFrame(r, true)
 }
 
-func readLucasFrame(r io.Reader, allowCleanEOF bool) (uint64, *big.Int, error) {
+func readLucasFrame(r io.Reader, allowCleanEOF bool) (n uint64, limbs []uint64, err error) {
 	var raw [HeaderSize]byte
 	nRead, err := io.ReadFull(r, raw[:])
 	if err != nil {
@@ -219,40 +197,25 @@ func readLucasFrame(r io.Reader, allowCleanEOF bool) (uint64, *big.Int, error) {
 		return 0, nil, err
 	}
 
-	words, err := readWordsStreamed(r, hdr.Limbs, hdr.Bitlen)
+	limbs, err = readLimbsStreamed(r, hdr.Limbs, hdr.Bitlen)
 	if err != nil {
 		return 0, nil, err
 	}
-	return hdr.N, finalizeBigIntWords(words), nil
+	return hdr.N, limbs, nil
 }
 
 // LucasBoundarySHA256 computes the canonical FIBTITAN-LUCAS-BOUNDARY-V1 SHA-256
 // digest over metadata and boundary 64-bit limbs (little-endian), strictly
 // domain-separated from BoundarySHA256.
 func LucasBoundarySHA256(n, bitlen, limbs uint64, lowLimbs, topLimbs []uint64) string {
-	h := sha256.New()
-	_, _ = h.Write([]byte(LucasBoundaryDomain))
-	var raw [8]byte
-	writeHashU64(h, &raw, n)
-	writeHashU64(h, &raw, bitlen)
-	writeHashU64(h, &raw, limbs)
-	writeHashU64(h, &raw, uint64(len(lowLimbs)))
-	for _, w := range lowLimbs {
-		writeHashU64(h, &raw, w)
-	}
-	writeHashU64(h, &raw, uint64(len(topLimbs)))
-	for _, w := range topLimbs {
-		writeHashU64(h, &raw, w)
-	}
-	var sum [sha256.Size]byte
-	return hex.EncodeToString(h.Sum(sum[:0]))
+	return computeBoundaryDigest(LucasBoundaryDomain, n, bitlen, limbs, lowLimbs, topLimbs)
 }
 
-// StreamLucasFrameAndHash encodes (n, words) as a canonical LUCC v1 frame in a
+// StreamLucasFrameAndHash encodes (n, limbs) as a canonical LUCC v1 frame in a
 // single pass, computing its SHA-256 digest, optional RFC 6962 Merkle root
 // (when merkleChunkBytes > 0), and optionally writing the frame to w.
-func StreamLucasFrameAndHash(w io.Writer, n uint64, words []big.Word, merkleChunkBytes uint64) (luccSHA, merkleRoot string, err error) {
-	words = trimTrailingZeroWords(words)
+func StreamLucasFrameAndHash(w io.Writer, n uint64, limbs []uint64, merkleChunkBytes uint64) (luccSHA, merkleRoot string, err error) {
+	limbs = trimLimbs(limbs)
 	var mb *MerkleBuilder
 	if merkleChunkBytes > 0 {
 		mb, err = NewMerkleBuilder(merkleChunkBytes)
@@ -271,7 +234,7 @@ func StreamLucasFrameAndHash(w io.Writer, n uint64, words []big.Word, merkleChun
 		writers = append(writers, w)
 	}
 	dst := io.MultiWriter(writers...)
-	if wErr := WriteLucasWords(dst, n, words); wErr != nil {
+	if wErr := WriteLucasLimbs(dst, n, limbs); wErr != nil {
 		return "", "", wErr
 	}
 
@@ -293,14 +256,14 @@ func StreamLucasFrameAndHash(w io.Writer, n uint64, words []big.Word, merkleChun
 func StreamPairFramesAndHash(
 	w io.Writer,
 	n uint64,
-	fibWords, lucasWords []big.Word,
+	fibLimbs, lucasLimbs []uint64,
 	merkleChunkBytes uint64,
 ) (fibcSHA, fibMerkle, luccSHA, lucasMerkle string, err error) {
-	fibcSHA, fibMerkle, err = StreamFrameAndHash(w, n, fibWords, merkleChunkBytes)
+	fibcSHA, fibMerkle, err = StreamFrameAndHash(w, n, fibLimbs, merkleChunkBytes)
 	if err != nil {
 		return "", "", "", "", err
 	}
-	luccSHA, lucasMerkle, err = StreamLucasFrameAndHash(w, n, lucasWords, merkleChunkBytes)
+	luccSHA, lucasMerkle, err = StreamLucasFrameAndHash(w, n, lucasLimbs, merkleChunkBytes)
 	if err != nil {
 		return "", "", "", "", err
 	}
@@ -332,11 +295,8 @@ func InspectSingleLucasFrame(r io.Reader, primes []uint64) (*LucasFrameSummary, 
 		return nil, err
 	}
 
-	var extra [1]byte
-	if _, err := io.ReadFull(r, extra[:]); err == nil {
-		return nil, ErrTrailingBytes
-	} else if !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("%w: %w", ErrReadIO, err)
+	if tErr := assertEOF(r); tErr != nil {
+		return nil, tErr
 	}
 	return summary, nil
 }

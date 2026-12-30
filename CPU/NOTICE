@@ -7,37 +7,40 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 Third-party code: bigfft
 -------------------------------------------------------------------------------
 
-The package internal/bigfft contains code derived from bigfft by
+The package internal/arith contains code derived from bigfft by
 Rémy Oudompheng:
 
   Source:   https://github.com/remyoudompheng/bigfft
   Revision: 24d4a6f8daece64d3c9a7660d4ee0974c4e31021 (2023-01-29),
             Go module version v0.0.0-20230129092748-24d4a6f8daec
   License:  BSD-3-Clause, reproduced below and kept verbatim in
-            internal/bigfft/LICENSE
+            internal/arith/LICENSE
 
 Derived files, and the upstream file each one comes from:
 
-  internal/bigfft/fermat.go         <- fermat.go
-  internal/bigfft/fft.go            <- fft.go
-  internal/bigfft/fft_core.go       <- fft.go (fourier, fftmul)
-  internal/bigfft/fft_poly.go       <- fft.go (poly, polValues and methods)
-  internal/bigfft/fft_recursion.go  <- fft.go (the recursion inside fourier)
+  internal/arith/doc.go            <- package provenance and documentation
+  internal/arith/fermat.go         <- fermat.go
+  internal/arith/fft.go            <- fft.go
+  internal/arith/fft_core.go       <- fft.go (fourier, fftmul)
+  internal/arith/fft_poly.go       <- fft.go (poly, polValues and methods)
+  internal/arith/fft_recursion.go  <- fft.go (the recursion inside fourier)
 
 The upstream portions of these files remain under the BSD-3-Clause license
-below. The modifications to them, and every other Go file of internal/bigfft,
+below. The modifications to them, and every other Go file of internal/arith,
 are Copyright 2026 André-Guy Bruneau and licensed under the Apache License,
 Version 2.0. Each derived file opens with a header listing what it took from
-upstream and what was changed. Upstream's scan.go (removed from this
-repository, ADR-0009 R1) and upstream's test files are not included.
+upstream and what was changed. Upstream's scan.go and upstream's test files
+are not included.
 
-internal/bigfft/arith_amd64.{go,s} (build tag amd64 && !purego),
-internal/bigfft/arith_arm64.{go,s} (build tag arm64 && !purego), and
-internal/bigfft/arith_purego.go (build tag (!amd64 && !arm64) || purego) do not
-come from bigfft: they implement native baseline x86-64/ARM64 assembly and
-pure-Go math/bits vector arithmetic kernels (following the semantics of
-math/big's arith.go, Copyright The Go Authors, under the same BSD-3-Clause terms
-as the Go distribution, https://go.dev/LICENSE, for the portions followed).
+internal/arith/arith_amd64.s, internal/arith/kernels_amd64.go (build tag
+amd64 && !purego), internal/arith/arith_arm64.s,
+internal/arith/kernels_arm64.go (build tag arm64 && !purego),
+internal/arith/kernels_purego.go (build tag (!amd64 && !arm64) || purego),
+and internal/arith/arith_ref.go do not come from bigfft: they implement
+native baseline x86-64/ARM64 assembly and pure-Go math/bits vector
+arithmetic kernels (following the semantics of math/big's arith.go,
+Copyright The Go Authors, under the same BSD-3-Clause terms as the Go
+distribution, https://go.dev/LICENSE, for the portions followed).
 
 The upstream license text follows, unmodified:
 
@@ -59,8 +62,8 @@ this software without specific prior written permission.
 
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
 "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
-A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
 OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
 SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
 LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,

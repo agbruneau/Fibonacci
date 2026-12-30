@@ -1,47 +1,21 @@
 #!/usr/bin/env bash
 # check.sh - Local pre-commit gate for FibCPU (CGO / Linux / macOS hosts).
 #
-# Runs the canonical pre-commit checks in sequence, stopping at the first hard
-# failure. Tests run WITH the race detector (-race), which requires a C
-# toolchain (CGO). On Windows hosts use scripts/check.ps1 instead.
-#
 # Steps:
 #   1. go build ./...
-#   1b. 0 AVX-512 zmm instruction check on fibcalc (x86_64 + PROTO-04 negative witness)
+#   1b. Zero AVX-512 zmm instruction check on fibcalc module symbols (amd64)
+#       via `go tool objdump -gnu` + double negative witness (PROTO-04 + stdlib)
 #   2. go vet ./...
 #   3. go test -race -shuffle=on -count=1 -coverprofile=<temp> ./...
-#      (coverage floor derived from this run; temp profile cleaned via trap EXIT)
-#   3b. gmp build tag: build+vet+test -tags gmp (hard when libgmp present, else skipped)
-#   4. golangci-lint run ./...  (HARD — see below)
-#   5. coverage floor (>= 90% on the module total)
-#   6. govulncheck ./...  (HARD — audit DEP-01 / SEC-01)
-#
-# -shuffle=on randomizes test order within each package (audit TST-03). A
-# failure that appears only under shuffling is a real finding: it means a test
-# depends on hidden shared state. -count=1 disables the test result cache.
-#
-# --coverage-only: skip to a no-race test run + the coverage floor (used by
-# `make coverage-check` so the floor has a single source of truth).
-#
-# Lint behaviour (changed by audit GATE-01, 2026-09-03): golangci-lint is part
-# of the HARD gate. Tool versions live in scripts/tools.env and are invoked with
-# `go run <pkg>@<version>` (audit PRO-02), closing the GATE-01 failure class.
-#
-# The expected state is zero findings. Tolerated cases live in TWO places:
-#   1. .golangci.yml:
-#      - linters.exclusions.rules (revive stutter, three named gocyclo overages
-#        for fourierRecursiveUnified / Model.Update / AppConfig.Validate, and
-#        _test.go relaxations including noctx);
-#      - linters.settings.gosec.excludes (G104 only, duplicate of errcheck;
-#        G115 is active globally);
-#   2. in-source annotations audited by TestRepoInvariants/NoUnjustifiedNolint:
-#      0 //nolint directives (prod + tests) plus targeted #nosec G115 / G304
-#      annotations with documented bounds/rationale.
-# Anything golangci-lint still reports outside those two sets is a real finding.
+#   4. golangci-lint run ./...
+#   5. go run "${GOSEC}" -tags purego ./...
+#   6. coverage floor (>= 90.0% on the module total)
+#   7. govulncheck ./...
 
 set -euo pipefail
 
 COVERAGE_FLOOR=90.0
+MIN_MODULE_SYMBOLS=20
 
 # Run from repo root regardless of the caller's cwd.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -56,7 +30,7 @@ ensure_go_toolchain() {
         case "$v" in
             go1.*)
                 local rest="${v#go1.}"
-                local min="${rest%%.*}"
+                local min="${rest%%[^0-9]*}"
                 [ -n "$min" ] && [ "$min" -ge 26 ] 2>/dev/null
                 ;;
             go[2-9].*)
@@ -118,11 +92,19 @@ fi
 # shellcheck source=tools.env
 . "${SCRIPT_DIR}/tools.env"
 
+for required in GOLANGCI_LINT GOVULNCHECK GOSEC; do
+    if [ -z "${!required:-}" ]; then
+        echo "FAIL: ${required} missing from scripts/tools.env" >&2
+        exit 1
+    fi
+done
+
 COVERAGE_FILE="$(mktemp "${TMPDIR:-/tmp}/fibcpu-coverage.XXXXXX.out")"
 ZMM_BIN_FILE=""
 ZMM_DISASM_FILE=""
+ZMM_WITNESS_FILE=""
 cleanup() {
-    rm -f "${COVERAGE_FILE}" "${ZMM_BIN_FILE}" "${ZMM_DISASM_FILE}"
+    rm -f "${COVERAGE_FILE}" "${ZMM_BIN_FILE}" "${ZMM_DISASM_FILE}" "${ZMM_WITNESS_FILE}"
 }
 trap cleanup EXIT
 
@@ -147,8 +129,6 @@ check_coverage_floor() {
 }
 
 # --coverage-only: single-source entry point for `make coverage-check`
-# (BUILD-03) — regenerate the profile (no -race: works on no-CGO hosts too)
-# and apply the same floor as the full gate, nothing else.
 if [ "${1:-}" = "--coverage-only" ]; then
     step "go test -shuffle=on -count=1 -coverprofile=<temp> ./... (coverage-only mode)"
     go test -shuffle=on -count=1 -coverprofile="${COVERAGE_FILE}" ./... >/dev/null
@@ -161,36 +141,48 @@ step "go build ./..."
 go build ./...
 echo "OK: go build"
 
-# 1b. Zero AVX-512 zmm check on fibcalc module symbols (x86_64) + PROTO-04 negative witness
+# 1b. Zero AVX-512 zmm check on fibcalc module symbols (amd64) + double negative witness
 step "zero AVX-512 zmm check on fibcalc (module symbols)"
-ZMM_STATUS="SKIP (non-x86_64 host)"
-HOST_ARCH="$(uname -m)"
-if [ "${HOST_ARCH}" = "x86_64" ] || [ "${HOST_ARCH}" = "amd64" ]; then
-    if ! command -v objdump >/dev/null 2>&1; then
-        echo "FAIL: objdump is required on x86_64 for the zero-zmm check"
-        exit 1
-    fi
-    extract_module_disasm() {
-        LC_ALL=C awk '/^[0-9a-fA-F]+ <.*>:$/ { in_mod = (index($0, "<github.com/agbruneau/Fib/CPU/") > 0) } in_mod { print }'
+ZMM_STATUS="SKIP (non-amd64 host)"
+TARGET_ARCH="$(go env GOARCH)"
+if [ "${TARGET_ARCH}" = "amd64" ]; then
+    strip_objdump_prefix() {
+        LC_ALL=C sed -E '/^TEXT[[:space:]]+/d; s/^[[:space:]]*[^[:space:]:]+:[0-9]+[[:space:]]+0x[0-9a-fA-F]+[[:space:]]+[0-9a-fA-F]+[[:space:]]+//'
     }
     count_zmm_hits() {
-        grep -cE '(^|[^[:alnum:]_])zmm[0-9]+([^[:alnum:]_]|$)' || true
+        strip_objdump_prefix | LC_ALL=C grep -cE '(^|[^[:alnum:]_])(zmm|Z)([0-9]|[12][0-9]|3[01])([^[:alnum:]_]|$)' || true
     }
-    # PROTO-04 negative witness: verify that the exact module filter rejects a synthetic zmm instruction.
-    witness_hits="$(printf '0000000000001000 <github.com/agbruneau/Fib/CPU/internal/bigfft.proto04Witness>:\n  1000: 62 f1 fd 48 58 c1    vaddpd %%zmm1,%%zmm0,%%zmm0\n' | extract_module_disasm | count_zmm_hits)"
-    if [ "${witness_hits}" -ne 1 ]; then
-        echo "FAIL: zero-zmm filter failed PROTO-04 negative witness (got ${witness_hits}, want 1)"
+
+    # PROTO-04 synthetic negative witness (GNU + Plan 9).
+    witness_hits="$(printf 'TEXT github.com/agbruneau/Fib/CPU/internal/arith.proto04Witness(SB) /synthetic.go\n  synthetic.go:1\t0x1000\t62f1fd4858c1\tVADDPD Z1, Z0, Z0 // vaddpd %%zmm1,%%zmm0,%%zmm0\n  synthetic.go:2\t0x1006\t62f1fe486f08\tVMOVDQU64 0(AX), Z1 // vmovdqu64 (%%rax),%%zmm1\n  synthetic.go:3\t0x100c\t4801c3\tADDQ AX, BX // add %%rax,%%rbx\n' | count_zmm_hits)"
+    if [ "${witness_hits}" -ne 2 ]; then
+        echo "FAIL: zero-zmm filter failed PROTO-04 negative witness (got ${witness_hits}, want 2)"
         exit 1
     fi
+
     ZMM_BIN_FILE="$(mktemp "${TMPDIR:-/tmp}/fibcalc-zmm.XXXXXX")"
+    ZMM_WITNESS_FILE="$(mktemp "${TMPDIR:-/tmp}/fibcalc-zmm-witness.XXXXXX")"
     ZMM_DISASM_FILE="$(mktemp "${TMPDIR:-/tmp}/fibcalc-zmm-disasm.XXXXXX")"
     go build -o "${ZMM_BIN_FILE}" ./cmd/fibcalc
-    objdump -d "${ZMM_BIN_FILE}" | extract_module_disasm > "${ZMM_DISASM_FILE}"
+
+    # Real binary stdlib negative witness.
+    go tool objdump -gnu -s 'AVX512|avx512|ieeeCLMUL' "${ZMM_BIN_FILE}" > "${ZMM_WITNESS_FILE}"
+    stdlib_syms="$(LC_ALL=C grep -cE '^TEXT[[:space:]]+' "${ZMM_WITNESS_FILE}" || true)"
+    stdlib_hits="$(count_zmm_hits < "${ZMM_WITNESS_FILE}")"
+    rm -f "${ZMM_WITNESS_FILE}"
+    ZMM_WITNESS_FILE=""
+    if [ "${stdlib_syms}" -lt 1 ] || [ "${stdlib_hits}" -lt 1 ]; then
+        echo "FAIL: stdlib AVX512 negative witness failed (syms=${stdlib_syms}, hits=${stdlib_hits})"
+        exit 1
+    fi
+
+    # Module disassembly scan.
+    go tool objdump -gnu -s '^(github\.com/agbruneau/Fib/CPU/|main\.)' "${ZMM_BIN_FILE}" > "${ZMM_DISASM_FILE}"
     rm -f "${ZMM_BIN_FILE}"
     ZMM_BIN_FILE=""
-    mod_syms="$(grep -cE '^[0-9a-fA-F]+ <github\.com/agbruneau/Fib/CPU/' "${ZMM_DISASM_FILE}" || true)"
-    if [ "${mod_syms}" -lt 20 ]; then
-        echo "FAIL: expected >= 20 module symbols in fibcalc disassembly, got ${mod_syms}"
+    mod_syms="$(LC_ALL=C grep -cE '^TEXT[[:space:]]+' "${ZMM_DISASM_FILE}" || true)"
+    if [ "${mod_syms}" -lt "${MIN_MODULE_SYMBOLS}" ]; then
+        echo "FAIL: expected >= ${MIN_MODULE_SYMBOLS} module symbols in fibcalc disassembly, got ${mod_syms}"
         exit 1
     fi
     zmm_hits="$(count_zmm_hits < "${ZMM_DISASM_FILE}")"
@@ -200,10 +192,10 @@ if [ "${HOST_ARCH}" = "x86_64" ] || [ "${HOST_ARCH}" = "amd64" ]; then
         echo "FAIL: found ${zmm_hits} AVX-512 zmm instructions in fibcalc module symbols"
         exit 1
     fi
-    ZMM_STATUS="PASS (0 zmm across ${mod_syms} module symbols, PROTO-04 witness OK)"
-    echo "OK: 0 AVX-512 zmm instructions across ${mod_syms} module symbols (PROTO-04 witness PASS)"
+    ZMM_STATUS="PASS (0 zmm across ${mod_syms} module symbols, double witness OK)"
+    echo "OK: 0 AVX-512 zmm instructions across ${mod_syms} module symbols (double witness PASS)"
 else
-    echo "SKIP: zero-zmm check (host arch: ${HOST_ARCH})"
+    echo "SKIP: zero-zmm check (GOARCH: ${TARGET_ARCH})"
 fi
 
 # 2. Vet
@@ -211,25 +203,12 @@ step "go vet ./..."
 go vet ./...
 echo "OK: go vet"
 
-# 3. Tests + coverage (with race detector; requires CGO) — single run, one temp profile
+# 3. Tests + coverage (with race detector)
 step "go test -race -shuffle=on -count=1 -coverprofile=<temp> ./..."
 go test -race -shuffle=on -count=1 -coverprofile="${COVERAGE_FILE}" ./...
 echo "OK: go test -race -shuffle=on"
 
-# 3b. GMP build tag (hard when libgmp is available, skipped otherwise).
-step "gmp build tag (-tags gmp)"
-GMP_STATUS="SKIP (libgmp headers not found)"
-if [ -f /usr/include/gmp.h ] || [ -f /usr/include/x86_64-linux-gnu/gmp.h ] || [ -f /usr/include/aarch64-linux-gnu/gmp.h ] || [ -f /opt/homebrew/include/gmp.h ] || [ -f /usr/local/include/gmp.h ]; then
-    go build -tags gmp ./...
-    go vet -tags gmp ./internal/fibonacci/
-    go test -tags gmp -race -shuffle=on -count=1 ./internal/fibonacci/
-    GMP_STATUS="PASS"
-    echo "OK: gmp build tag"
-else
-    echo "SKIP: gmp (libgmp headers not found; apt-get install libgmp-dev)"
-fi
-
-# 4. Lint (HARD — GATE-01).
+# 4. Lint
 step "golangci-lint run ./... (${GOLANGCI_LINT})"
 if go run "${GOLANGCI_LINT}" run ./...; then
     echo "OK: golangci-lint"
@@ -238,16 +217,20 @@ else
     echo "FAIL: golangci-lint exited ${lint_status}."
     if [ "${lint_status}" -ne 1 ]; then
         echo "      Exit != 1 means the linter could not run (config mismatch, or"
-        echo "      the pinned version cannot build), not that your code has"
-        echo "      findings. Check GOLANGCI_LINT in scripts/tools.env."
+        echo "      the pinned version cannot build). Check GOLANGCI_LINT in scripts/tools.env."
     fi
     exit 1
 fi
 
-# 5. Coverage floor (>= 90% on the module total) — derived from the temp profile
+# 5. Security scan (gosec standalone with -tags purego)
+step "gosec -tags purego ./... (${GOSEC})"
+go run "${GOSEC}" -tags purego ./...
+echo "OK: gosec -tags purego"
+
+# 6. Coverage floor (>= 90.0%)
 check_coverage_floor
 
-# 6. Vulnerability scan (HARD — audit DEP-01 / SEC-01).
+# 7. Vulnerability scan
 step "govulncheck ./... (${GOVULNCHECK})"
 if go run "${GOVULNCHECK}" ./...; then
     echo "OK: govulncheck"
@@ -261,12 +244,10 @@ echo ""
 echo "================ summary ================"
 echo "race detector:           ENABLED"
 echo "zero AVX-512 zmm:        ${ZMM_STATUS}"
-echo "gmp build tag:           ${GMP_STATUS}"
 echo "build/vet/test/coverage: PASS"
 echo "lint:                    PASS"
+echo "gosec (-tags purego):    PASS"
 echo "govulncheck:             PASS"
 echo "========================================"
-
-# Every step above is hard (GATE-01): reaching here means all of them passed.
 echo "Overall: PASS"
 exit 0

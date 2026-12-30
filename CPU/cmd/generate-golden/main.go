@@ -1,5 +1,3 @@
-// See doc.go for the package-level overview, in particular the
-// "Independent oracle" rationale for the fibBig/calculateSmall duplication.
 package main
 
 import (
@@ -9,6 +7,8 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
+	"math"
 	"math/big"
 	"math/bits"
 	"os"
@@ -26,25 +26,25 @@ type GoldenData struct {
 	HexLE      string `json:"hex_le"`
 }
 
-// main writes precomputed Fibonacci values for selected indices to the output
-// directory.
+const defaultOutDir = "internal/fib/testdata"
+
 func main() {
-	if err := run(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+	if err := run(os.Args[1:], os.Stdout); err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-// defaultOutDir is the module-relative output directory used when -out is not
-// overridden. It only resolves correctly from the repository root.
-const defaultOutDir = "internal/fibonacci/testdata"
-
-// run holds the program body so that deferred cleanup (notably file.Close,
-// whose error is now surfaced) executes on every error path, which os.Exit in
-// main would otherwise skip.
-func run() (err error) {
-	outputDir := flag.String("out", defaultOutDir, "Output directory for the golden file")
-	flag.Parse()
+func run(args []string, stdout io.Writer) (err error) {
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	fs := flag.NewFlagSet("generate-golden", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	outputDir := fs.String("out", defaultOutDir, "Output directory for the golden file")
+	if parseErr := fs.Parse(args); parseErr != nil {
+		return parseErr
+	}
 
 	if *outputDir == defaultOutDir {
 		if _, statErr := os.Stat("go.mod"); statErr != nil {
@@ -52,14 +52,27 @@ func run() (err error) {
 		}
 	}
 
-	if mkErr := os.MkdirAll(*outputDir, 0o700); mkErr != nil {
+	absDir, absErr := filepath.Abs(*outputDir)
+	if absErr != nil {
+		return fmt.Errorf("resolving output directory: %w", absErr)
+	}
+	if mkErr := os.MkdirAll(absDir, 0o700); mkErr != nil {
 		return fmt.Errorf("creating output directory: %w", mkErr)
 	}
 
-	filename := filepath.Join(*outputDir, "fibonacci_golden.json")
-	file, err := os.OpenFile(filename, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600) // #nosec G304 -- path comes from the -out flag (single-user build tool)
-	if err != nil {
-		return fmt.Errorf("creating output file: %w", err)
+	root, openErr := os.OpenRoot(absDir)
+	if openErr != nil {
+		return fmt.Errorf("opening output root: %w", openErr)
+	}
+	defer func() {
+		if cerr := root.Close(); cerr != nil && err == nil {
+			err = fmt.Errorf("closing output root: %w", cerr)
+		}
+	}()
+
+	file, fileErr := root.OpenFile("fibonacci_golden.json", os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+	if fileErr != nil {
+		return fmt.Errorf("creating output file: %w", fileErr)
 	}
 	defer func() {
 		if cerr := file.Close(); cerr != nil && err == nil {
@@ -67,10 +80,6 @@ func run() (err error) {
 		}
 	}()
 
-	// Targets cover three regimes (ADR-0004 §B5):
-	//   - Small: edge cases + early indices.
-	//   - Medium: 1k..10k, schoolbook + Karatsuba.
-	//   - Large: 50k..200k.
 	targets := []uint64{
 		0, 1, 2, 3, 4, 5, 10, 20, 50, 92, 93, 94, 100,
 		128, 256, 512, 1000, 1024,
@@ -79,13 +88,11 @@ func run() (err error) {
 	}
 
 	data := make([]GoldenData, 0, len(targets))
-
-	fmt.Println("Generating binary golden data...")
-
+	_, _ = fmt.Fprintln(stdout, "Generating binary golden data...")
 	for _, n := range targets {
 		res := fibBig(n)
 		data = append(data, encodeGoldenEntry(n, res))
-		fmt.Printf("Generated F(%d) (%d bits)\n", n, res.BitLen())
+		_, _ = fmt.Fprintf(stdout, "Generated F(%d) (%d bits)\n", n, res.BitLen())
 	}
 
 	encoder := json.NewEncoder(file)
@@ -94,18 +101,13 @@ func run() (err error) {
 		return fmt.Errorf("encoding JSON: %w", encErr)
 	}
 
-	fmt.Printf("Successfully generated golden file at %s\n", filename)
+	_, _ = fmt.Fprintf(stdout, "Successfully generated golden file at %s\n", filepath.Join(*outputDir, "fibonacci_golden.json"))
 	return nil
 }
 
-// encodeGoldenEntry builds a canonical binary GoldenData entry independently
-// using only Go's standard library (zero internal package imports).
 func encodeGoldenEntry(n uint64, val *big.Int) GoldenData {
-	bl := val.BitLen()
-	if bl < 0 {
-		bl = 0
-	}
-	bitlen := uint64(bl)
+	words := val.Bits()
+	bitlen := limbsBitLen(words)
 
 	var hdr [24]byte
 	copy(hdr[0:4], "FIBC")
@@ -113,7 +115,7 @@ func encodeGoldenEntry(n uint64, val *big.Int) GoldenData {
 	binary.LittleEndian.PutUint64(hdr[8:16], n)
 	binary.LittleEndian.PutUint64(hdr[16:24], bitlen)
 
-	payload := encodeLimbsLE(val.Bits())
+	payload := encodeLimbsLE(words)
 	sum := sha256.New()
 	_, _ = sum.Write(hdr[:])
 	_, _ = sum.Write(payload)
@@ -124,6 +126,19 @@ func encodeGoldenEntry(n uint64, val *big.Int) GoldenData {
 		FIBCSHA256: hex.EncodeToString(sum.Sum(nil)),
 		HexLE:      hex.EncodeToString(payload),
 	}
+}
+
+func limbsBitLen(words []big.Word) uint64 {
+	n := len(words)
+	if n == 0 {
+		return 0
+	}
+	top := words[n-1]
+	idx := uint64((n - 1) & math.MaxInt)
+	if bits.UintSize == 64 {
+		return idx*64 + uint64(bits.Len64(uint64(top))&0x7f)
+	}
+	return idx*32 + uint64(bits.Len32(uint32(top&math.MaxUint32))&0x3f)
 }
 
 func encodeLimbsLE(words []big.Word) []byte {
@@ -149,11 +164,6 @@ func encodeLimbsLE(words []big.Word) []byte {
 	return out
 }
 
-// fibBig calculates the nth Fibonacci number using math/big (iterative
-// implementation). It serves as the ground-truth oracle for the golden
-// test data in internal/fibonacci/testdata/fibonacci_golden.json.
-//
-// P2-04: this is an intentional duplicate of internal/fibonacci.calculateSmall.
 func fibBig(n uint64) *big.Int {
 	if n == 0 {
 		return big.NewInt(0)

@@ -3,10 +3,10 @@ package fibc
 import (
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
-	"math/big"
 	"math/bits"
 	"os"
 	"path/filepath"
@@ -155,9 +155,9 @@ func pushLeafInto(stack *[64][32]byte, count *uint64, leaf [32]byte) {
 	*count++
 }
 
-// BuildMerkleProofFromReader streams r in chunks of chunkBytes and produces an
-// O(log C) RFC 6962 inclusion proof and root hash for targetChunkIdx.
-func BuildMerkleProofFromReader(r io.Reader, chunkBytes, targetChunkIdx uint64) (MerkleProof, [32]byte, error) {
+// BuildMerkleProof streams r in chunks of chunkBytes and produces an O(log C)
+// RFC 6962 inclusion proof and root hash for targetChunkIdx.
+func BuildMerkleProof(r io.Reader, chunkBytes, targetChunkIdx uint64) (MerkleProof, [32]byte, error) {
 	if err := ValidateMerkleChunkBytes(chunkBytes); err != nil {
 		return MerkleProof{}, [32]byte{}, err
 	}
@@ -202,15 +202,15 @@ func BuildMerkleProofFromReader(r io.Reader, chunkBytes, targetChunkIdx uint64) 
 	return proof, root, nil
 }
 
-// VerifyMerkleInclusion verifies chunkData against proof and expectedRoot under RFC 6962.
-func VerifyMerkleInclusion(chunkData []byte, proof MerkleProof, expectedRoot [32]byte) error {
+// VerifyMerkleProof verifies chunkData against proof and expectedRoot under RFC 6962.
+func VerifyMerkleProof(chunkData []byte, proof MerkleProof, expectedRoot [32]byte) error {
 	if err := ValidateMerkleChunkBytes(proof.ChunkBytes); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidMerkleProof, err)
 	}
-	return verifyMerkleInclusionUnchecked(chunkData, proof, expectedRoot)
+	return verifyMerkleProofUnchecked(chunkData, proof, expectedRoot)
 }
 
-func verifyMerkleInclusionUnchecked(chunkData []byte, proof MerkleProof, expectedRoot [32]byte) error {
+func verifyMerkleProofUnchecked(chunkData []byte, proof MerkleProof, expectedRoot [32]byte) error {
 	if proof.TotalChunks == 0 || proof.ChunkIndex >= proof.TotalChunks {
 		return fmt.Errorf("%w: chunk index %d out of range for %d chunks", ErrInvalidMerkleProof, proof.ChunkIndex, proof.TotalChunks)
 	}
@@ -235,8 +235,8 @@ func verifyMerkleInclusionUnchecked(chunkData []byte, proof MerkleProof, expecte
 	return nil
 }
 
-// ComputeFileMerkleRoot streams the file at path in O(1) RAM and returns its
-// RFC 6962 root and chunk count.
+// ComputeFileMerkleRoot streams the file at path in O(1) RAM using os.OpenRoot
+// and returns its RFC 6962 root and chunk count.
 func ComputeFileMerkleRoot(path string, chunkBytes uint64) (root [32]byte, totalChunks uint64, err error) {
 	if valErr := ValidateMerkleChunkBytes(chunkBytes); valErr != nil {
 		return [32]byte{}, 0, valErr
@@ -244,14 +244,17 @@ func ComputeFileMerkleRoot(path string, chunkBytes uint64) (root [32]byte, total
 	if path == "" {
 		return [32]byte{}, 0, fmt.Errorf("%w: empty file path", ErrReadIO)
 	}
-	clean := filepath.Clean(path)
-	rootDir, openDirErr := os.OpenRoot(filepath.Dir(clean))
+	absPath, absErr := filepath.Abs(path)
+	if absErr != nil {
+		return [32]byte{}, 0, fmt.Errorf("%w: %w", ErrReadIO, absErr)
+	}
+	rootDir, openDirErr := os.OpenRoot(filepath.Dir(absPath))
 	if openDirErr != nil {
 		return [32]byte{}, 0, fmt.Errorf("%w: %w", ErrReadIO, openDirErr)
 	}
 	defer func() { _ = rootDir.Close() }()
 
-	f, openErr := rootDir.Open(filepath.Base(clean))
+	f, openErr := rootDir.Open(filepath.Base(absPath))
 	if openErr != nil {
 		return [32]byte{}, 0, fmt.Errorf("%w: %w", ErrReadIO, openErr)
 	}
@@ -268,23 +271,14 @@ func ComputeFileMerkleRoot(path string, chunkBytes uint64) (root [32]byte, total
 	return builder.Sum()
 }
 
-// ComputeBigIntMerkleRoot computes the RFC 6962 Merkle root of the canonical
-// FIBC v1 frame for (n, val) in O(1) extra RAM.
-func ComputeBigIntMerkleRoot(n uint64, val *big.Int, chunkBytes uint64) (root [32]byte, totalChunks uint64, err error) {
-	if val == nil || val.Sign() < 0 {
-		return [32]byte{}, 0, fmt.Errorf("%w: negative or nil value", ErrInvalidFormat)
-	}
-	return ComputeWordsMerkleRoot(n, val.Bits(), chunkBytes)
-}
-
-// ComputeWordsMerkleRoot computes the RFC 6962 Merkle root of the canonical
-// FIBC v1 frame for (n, words) in O(1) extra RAM.
-func ComputeWordsMerkleRoot(n uint64, words []big.Word, chunkBytes uint64) (root [32]byte, totalChunks uint64, err error) {
+// ComputeLimbsMerkleRoot computes the RFC 6962 Merkle root of the canonical
+// FIBC v1 frame for (n, limbs) in O(1) extra RAM.
+func ComputeLimbsMerkleRoot(n uint64, limbs []uint64, chunkBytes uint64) (root [32]byte, totalChunks uint64, err error) {
 	builder, err := NewMerkleBuilder(chunkBytes)
 	if err != nil {
 		return [32]byte{}, 0, err
 	}
-	if wErr := WriteWords(builder, n, words); wErr != nil {
+	if wErr := WriteLimbs(builder, n, limbs); wErr != nil {
 		return [32]byte{}, 0, wErr
 	}
 	return builder.Sum()
@@ -353,8 +347,10 @@ func hashMerkleLeaf(idx uint64, chunk []byte) [32]byte {
 	h := sha256.New()
 	_, _ = h.Write([]byte(MerkleLeafDomain))
 	var raw [8]byte
-	writeHashU64(h, &raw, idx)
-	writeHashU64(h, &raw, uint64(len(chunk)))
+	binary.LittleEndian.PutUint64(raw[:], idx)
+	_, _ = h.Write(raw[:])
+	binary.LittleEndian.PutUint64(raw[:], uint64(len(chunk)))
+	_, _ = h.Write(raw[:])
 	if len(chunk) > 0 {
 		_, _ = h.Write(chunk)
 	}
