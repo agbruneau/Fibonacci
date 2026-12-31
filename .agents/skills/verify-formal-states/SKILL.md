@@ -13,13 +13,13 @@ description: "Vérifie formellement par tests property-based à états (pgregory
 
 - **Fichiers et symboles couverts :**
   - `CPU/internal/fibc/merkle.go::MerkleBuilder`, `Sum`, `verifyMerkleProofUnchecked` (`CPU/internal/fibc/merkle_rapid_test.go::TestMerkleBuilderRapid`)
-  - `CPU/internal/fib/gc_control.go::GCController`, `begin`, `end`, `WithGC`, `applyOrRaiseSafeLimitLocked` (`CPU/internal/fib/arena_gc_test.go::TestGCController_WithGC_ModesAndRestoration`, `TestGCController_ConcurrentWithGC_PanicSafe`)
-  - `CPU/internal/fib/property_test.go::TestCassini_Rapid`, `TestDOcagne_Rapid`, `TestAddition_Rapid`, `TestPell_Rapid`, `TestFastMatrixParity_Rapid`
+  - `CPU/internal/fib/gc_control.go::GCController`, `begin`, `end`, `WithGC`, `applyOrRaiseSafeLimitLocked` (`CPU/internal/fib/arena_gc_test.go::TestGCController_WithGC_ModesAndRestoration`, `TestGCController_ConcurrentWithGC_PanicSafe`, `TestGCController_SharedInstanceConcurrentWithGC_NoLeak`)
+  - `CPU/internal/fib/property_test.go::TestCassini_Rapid`, `TestDOcagne_Rapid`, `TestAddition_Rapid`, `TestPell_Rapid`, `TestFastMatrixParity_Rapid` (Tier 2 Fermat FFT exercé via `FFTThreshold = 2048`), `TestNTTParity_Rapid` (Tier 3 NTT + Garner vs Karatsuba via `NTTThresholdLimbs = 64`)
   - `CPU/internal/arith/ntt_kernels_test.go::TestNTTKernelsParity20` & `CPU/internal/arith/kernels_test.go::TestArithKernelsParity` (parité ASM vs PureGo sur les noyaux `ntt_amd64.s`/`ntt_arm64.s`/`arith_amd64.s`/`arith_arm64.s`)
   - `Cockpit/internal/adapters/exitnorm.go::NormalizeExitCode` (`Cockpit/internal/adapters/exitnorm_fuzz_test.go::FuzzNormalizeExitCode`)
   - `Cockpit/internal/scheduler/scheduler.go::Scheduler`, `acquireTargetLocks`, `Shutdown`, `SubmitCompute`, `SubmitBuild` (`Cockpit/internal/scheduler/scheduler_fuzz_test.go::FuzzSchedulerStateMachine`)
-- **Commit de synchronisation (`sync_commit`) :** `9bd667df5b81603c438b79d7b844c8bde733601a`
-- **Contrôle de dérive :** `git diff 9bd667df5b81603c438b79d7b844c8bde733601a..HEAD -- CPU/internal/fibc/merkle.go CPU/internal/fib/gc_control.go CPU/internal/fib/property_test.go CPU/internal/fib/arena_gc_test.go CPU/internal/arith/ntt_kernels_test.go CPU/internal/arith/kernels_test.go Cockpit/internal/adapters/exitnorm.go Cockpit/internal/scheduler/scheduler.go`
+- **Commit de synchronisation (`sync_commit`) :** `f17fec444627a1ebeee547152cc8ef0e7582cac9`
+- **Contrôle de dérive :** `git diff f17fec444627a1ebeee547152cc8ef0e7582cac9..HEAD -- CPU/internal/fibc/merkle.go CPU/internal/fib/gc_control.go CPU/internal/fib/property_test.go CPU/internal/fib/arena_gc_test.go CPU/internal/arith/ntt_kernels_test.go CPU/internal/arith/kernels_test.go Cockpit/internal/adapters/exitnorm.go Cockpit/internal/scheduler/scheduler.go`
 
 ## Exécution
 
