@@ -59,7 +59,3 @@ formal/tla/*_TTrace_*.bin
 *.pair
 *.cert.json
 campaign_profile_*/
-
-# Generated consolidated DAS editions (published as build/release artifacts, not tracked in Git)
-Docs/das/DAS-2027-Plateforme-Fib.pdf
-Docs/das/DAS-2027-Plateforme-Fib.html

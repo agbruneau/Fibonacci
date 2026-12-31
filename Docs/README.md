@@ -20,7 +20,6 @@ flowchart TB
         D_REF["REFERENCES.md — Bibliographie normative"]
         D_ADR["adr/README.md — ADR-001..010 et fédération"]
         D_ARC["architecture/README.md — Vues C4, flux, hybride et sécurité"]
-        D_DAS["das/INDEX.md — Dossier d'architecture de solution (DAS 2027, 18 fichiers)"]
     end
 
     subgraph L_MOD["Niveau 2 — Documentation d'ingénierie par module"]
@@ -47,8 +46,8 @@ flowchart TB
 
 | Partie prenante (ch. 1 & ch. 18) | Préoccupations principales | Point d'entrée recommandé |
 |---|---|---|
-| **Commanditaire / Décideur exécutif** | Proposition de valeur, périmètre MVP, TCO `0 CU / 0 USD`, risques résiduels et feuille de route | [`SAD.md` §1–§2](SAD.md#1-vue-densemble-de-la-solution) · [`das/INDEX.md`](das/INDEX.md) · [`QUALITY_PILLARS.md` §5](QUALITY_PILLARS.md#5-optimisation-des-coûts-finops-et-green-it-chapitre-13) |
-| **Architecte de solutions / Entreprise** | Découplage boîte noire, principes, patrons, compromis ADR et gouvernance AI-DLC / HITL | [`SAD.md`](SAD.md) · [`das/INDEX.md`](das/INDEX.md) · [`PRINCIPLES_AND_PATTERNS.md`](PRINCIPLES_AND_PATTERNS.md) · [`adr/README.md`](adr/README.md) · [`architecture/README.md`](architecture/README.md) |
+| **Commanditaire / Décideur exécutif** | Proposition de valeur, périmètre MVP, TCO `0 CU / 0 USD`, risques résiduels et feuille de route | [`SAD.md` §1–§2](SAD.md#1-vue-densemble-de-la-solution) · [`QUALITY_PILLARS.md` §5](QUALITY_PILLARS.md#5-optimisation-des-coûts-finops-et-green-it-chapitre-13) |
+| **Architecte de solutions / Entreprise** | Découplage boîte noire, principes, patrons, compromis ADR et gouvernance AI-DLC / HITL | [`SAD.md`](SAD.md) · [`PRINCIPLES_AND_PATTERNS.md`](PRINCIPLES_AND_PATTERNS.md) · [`adr/README.md`](adr/README.md) · [`architecture/README.md`](architecture/README.md) |
 | **Ingénieur HPC, Systèmes ou Web** | Contrats binaires `FIBC`/`LUCC` v1, `TitanCert v1.1/v1.2`, `error_code`, DAGs et détails moteurs | [`DATA_AND_CONTRACTS.md`](DATA_AND_CONTRACTS.md) · [`../CPU/docs/ARCH.md`](../CPU/docs/ARCH.md) · [`../GPU/docs/ARCH.md`](../GPU/docs/ARCH.md) · [`../Colab/docs/ARCH.md`](../Colab/docs/ARCH.md) · [`../Cockpit/README.md`](../Cockpit/README.md) |
 | **Auditeur Sécurité, Qualité & Preuves formelles** | Modèle STRIDE, confinement HTTP loopback / `*os.Root` (`6+1`) / `SEC-EXEC-01`, chaîne d'approvisionnement `0-dep`, Z3 & TLA+ | [`QUALITY_PILLARS.md` §2–§3](QUALITY_PILLARS.md#2-sécurité-et-modèle-stride-chapitre-10) · [`architecture/security-and-governance.md`](architecture/security-and-governance.md) · [`DEVOPS_AND_VERIFICATION.md`](DEVOPS_AND_VERIFICATION.md) |
 
@@ -66,7 +65,6 @@ flowchart TB
 | **[`REFERENCES.md`](REFERENCES.md)** | Bibliographie normative d'architecture de solution, standards cryptographiques/Web et méthodes formelles | Chapitres 1–18 + normes RFC/NIST |
 | **[`adr/README.md`](adr/README.md)** | Registre des **10 ADRs transversales** (`ADR-001`..`ADR-010`) et index fédéré des **21 ADRs locales** (`CPU/` `0001`–`0019`, `GPU/` `0001`–`0002`) | Chapitres 1, 4, 17 |
 | **[`architecture/README.md`](architecture/README.md)** | Hub visuel des vues C4, intégration/processus, déploiement hybride local + cloud éphémère et sécurité/gouvernance | Chapitres 5, 10, 14, 17 |
-| **[`das/INDEX.md`](das/INDEX.md)** | Dossier d'Architecture de Solution complet (**DAS 2027**, `18` fichiers Markdown structurés par vagues `V0–V3` : gouvernance, moteurs, vues C4, interopérabilité, données, frontière AI-DLC, sécurité PaC, infrastructure/réversibilité, observabilité/FinOps, vérification, ADRs, transition et annexes `A1–A4`) et registre des `80` sentinelles ouvertes *(exports HTML/PDF optionnels générés localement hors Git)* | Spécification DAS `2027.1-final` + Chapitres 1–18 |
 
 ---
 
