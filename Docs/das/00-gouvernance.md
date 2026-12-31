@@ -22,7 +22,7 @@
 | **Chaîne d'outils Go unifiée** | `go 1.26.1` sur les `4` modules (`CPU/`, `GPU/`, `Colab/`, `Cockpit/`) | [`CPU/go.mod`](../../CPU/go.mod), [`GPU/go.mod`](../../GPU/go.mod), [`Colab/go.mod`](../../Colab/go.mod), [`Cockpit/go.mod`](../../Cockpit/go.mod) · `[VÉRIFIÉ]` |
 | **Outillage qualité & formel épinglé** | `golangci-lint@v2.15.0`, `govulncheck@v1.7.0` (`4` `tools.env`), `gosec@v2.30.0` + `benchstat` (`CPU/`), `Z3 5.4.1`, `tla2tools.jar 1.8.0` | [`CPU/scripts/tools.env`](../../CPU/scripts/tools.env), [`formal/tools.env`](../../formal/tools.env) · `[VÉRIFIÉ]` |
 | **Licence et attributions** | Apache License, Version 2.0 ([`LICENSE`](../../LICENSE), [`CPU/LICENSE`](../../CPU/LICENSE), [`GPU/LICENSE`](../../GPU/LICENSE), [`Colab/LICENSE`](../../Colab/LICENSE)) ; attributions BSD-3-Clause (`bigfft`, Go `math/big`) et MIT (`react`, `react-dom`) | [`LICENSE`](../../LICENSE), [`NOTICE`](../../NOTICE) · `[VÉRIFIÉ]` |
-| **Étiquettes Git publiées** | `v2.0.0`, `v1.6.0`, `v1.5.0`, `v1.4.0`, `v1.3.0`, `v1.2.0`, `v1.1.0` | `git tag --sort=-creatordate` · `[VÉRIFIÉ]` |
+| **Étiquettes Git publiées** | `Colab/v1.0.0`, `v2.0.0`, `v1.6.0`, `v1.5.0`, `v1.4.0`, `v1.3.0`, `v1.2.0`, `v1.1.0` | `git tag --sort=-creatordate` · `[VÉRIFIÉ]` |
 
 ### 0.1.2. Inventaire vérifié des versions des 4 modules du monorepo
 
