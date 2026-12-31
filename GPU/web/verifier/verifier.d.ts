@@ -96,6 +96,7 @@ export interface FrameVerifyResult {
   lucas_merkle_root_sha256?: string;
   merkle_verified?: boolean;
   merkle_proof?: MerkleProof;
+  merkle_proof_omitted_reason?: string;
   bytes_processed?: string;
 }
 

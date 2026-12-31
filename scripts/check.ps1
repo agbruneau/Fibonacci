@@ -4,17 +4,20 @@
 # Steps (stop at first failure):
 #   1. Verify CPU, GPU, Colab, and Cockpit scripts/tools.env 4-way pin sync (GOLANGCI_LINT, GOVULNCHECK)
 #   2. Verify relative Markdown links in root *.md files
-#   3. Run scripts/verify_docs.go (doc<->code AST invariants + 7/7 --self-test) and scripts/verify_invariants.go
+#   3. Run scripts/verify_docs.go (doc<->code AST invariants + 7/7 --self-test), scripts/verify_invariants.go, and formal/smt/gen_smt.go --check
 #   4. Run CPU/scripts/check.ps1
 #   5. Run GPU/scripts/check.ps1
 #   6. Run Colab/scripts/check.ps1 (0 CU)
 #   7. Run Cockpit/scripts/check.ps1 (0 CU, full Go + web + E2E)
 #   8. Run scripts/test-interop.ps1
+#   9. Run formal/scripts/verify-formal.ps1 when pinned Z3/TLC tools are bootstrapped (or always with -RequireFormal)
 #
-# -RootOnly: run only steps 1, 2, and 3 (monorepo root hygiene + verify_docs checks).
+# -RootOnly: run only steps 1, 2, and 3 (monorepo root hygiene + verify_docs + gen_smt AST lock).
+# -RequireFormal: fail if pinned Z3/TLC formal tools are not bootstrapped instead of reporting SKIP.
 
 param(
-    [switch]$RootOnly
+    [switch]$RootOnly,
+    [switch]$RequireFormal
 )
 
 $ErrorActionPreference = 'Stop'
@@ -204,10 +207,11 @@ function Initialize-GoToolchain {
 }
 
 function Invoke-VerifyDocs {
-    Write-Step "3. verify_docs (doc<->code AST invariants & 7/7 --self-test) & verify_invariants"
+    Write-Step "3. verify_docs (7/7 + --self-test), verify_invariants, and formal/smt/gen_smt.go --check"
     Initialize-GoToolchain
     $verifyScript = Join-Path $RepoRoot 'scripts\verify_docs.go'
     $invariantsScript = Join-Path $RepoRoot 'scripts\verify_invariants.go'
+    $genSmtScript = Join-Path $RepoRoot 'formal\smt\gen_smt.go'
     $hadToolchain = Test-Path Env:GOTOOLCHAIN
     $prevToolchain = if ($hadToolchain) { $env:GOTOOLCHAIN } else { $null }
     try {
@@ -231,6 +235,11 @@ function Invoke-VerifyDocs {
         & go run $invariantsScript --module all --self-test
         if ($LASTEXITCODE -ne 0) {
             throw "FAIL: verify_invariants.go --module all --self-test exited $LASTEXITCODE"
+        }
+        $global:LASTEXITCODE = 0
+        & go run $genSmtScript --check
+        if ($LASTEXITCODE -ne 0) {
+            throw "FAIL: formal/smt/gen_smt.go --check exited $LASTEXITCODE"
         }
     } finally {
         if ($hadToolchain) {
@@ -274,19 +283,41 @@ try {
     Invoke-SubScript -Label "7. Cockpit/scripts/check.ps1 (0 CU)" -ScriptPath (Join-Path $RepoRoot 'Cockpit\scripts\check.ps1')
     Invoke-SubScript -Label "8. scripts/test-interop.ps1" -ScriptPath (Join-Path $RepoRoot 'scripts\test-interop.ps1')
 
+    $formalStatus = 'SKIP (tools not bootstrapped)'
+    $toolsRoot = if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) { Join-Path $env:LOCALAPPDATA 'fib-formal-tools' } else { '' }
+    $hasFormalTools = (-not [string]::IsNullOrWhiteSpace($toolsRoot)) -and
+        (Test-Path -LiteralPath (Join-Path $toolsRoot 'z3\bin\z3.exe')) -and
+        (Test-Path -LiteralPath (Join-Path $toolsRoot 'tla2tools.jar')) -and
+        ($null -ne (Get-Command java -ErrorAction SilentlyContinue))
+    if ($hasFormalTools) {
+        Invoke-SubScript -Label "9. formal/scripts/verify-formal.ps1 (Z3 + PBT + TLA+)" -ScriptPath (Join-Path $RepoRoot 'formal\scripts\verify-formal.ps1')
+        $formalStatus = 'PASS'
+    } elseif ($RequireFormal) {
+        throw "FAIL: -RequireFormal set but Z3/tla2tools.jar/java not bootstrapped. Run: formal\scripts\bootstrap.ps1"
+    } else {
+        Write-Step "9. formal/scripts/verify-formal.ps1 (SKIPPED - Z3/TLC not bootstrapped)"
+        Write-Host "WARN: formal SMT/TLC gate skipped; run formal\scripts\bootstrap.ps1 to enable full formal gating." -ForegroundColor Yellow
+    }
+
     Write-Host ""
     Write-Host "================ monorepo summary ================"
     Write-Host "tools.env sync (4-way):  PASS"
     Write-Host "root markdown links:     PASS"
     Write-Host "verify_docs + self-test: PASS"
     Write-Host "verify_invariants:       PASS"
+    Write-Host "gen_smt AST lock:        PASS"
     Write-Host "CPU/ gate:               PASS"
     Write-Host "GPU/ gate:               PASS"
     Write-Host "Colab/ gate (0 CU):      PASS"
     Write-Host "Cockpit/ gate (0 CU):    PASS"
     Write-Host "FIBC v1 & sci interop:   PASS"
+    Write-Host "formal gate (Z3/TLC):    $formalStatus"
     Write-Host "=================================================="
-    Write-Host "Overall: PASS" -ForegroundColor Green
+    if ($formalStatus -eq 'PASS') {
+        Write-Host "Overall: PASS" -ForegroundColor Green
+    } else {
+        Write-Host "Overall: PASS (PARTIAL: formal Z3/TLC skipped)" -ForegroundColor Yellow
+    }
 } catch {
     Write-Host $_.Exception.Message -ForegroundColor Red
     $exitCode = 1

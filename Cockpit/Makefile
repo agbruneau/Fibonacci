@@ -15,7 +15,7 @@ BUILD_FLAGS := -ldflags="-s -w -X main.version=$(VERSION) -X main.commit=$(COMMI
 
 include scripts/tools.env
 
-.PHONY: build-web build build-win build-dev check check-go test lint vuln vulncheck clean help
+.PHONY: build-web build build-win build-dev check check-go test fuzz-smoke lint vuln vulncheck clean help
 
 build-web:
 	pnpm --dir web build
@@ -41,6 +41,10 @@ check-go:
 test:
 	GOTOOLCHAIN=local $(GO) test -v -p=1 -race -shuffle=on -count=1 -timeout 30m ./...
 
+fuzz-smoke:
+	GOTOOLCHAIN=local $(GO) test -run='^$$' -fuzz='^FuzzNormalizeExitCode$$' -fuzztime=30s ./internal/adapters
+	GOTOOLCHAIN=local $(GO) test -run='^$$' -fuzz='^FuzzSchedulerStateMachine$$' -fuzztime=30s ./internal/scheduler
+
 lint:
 	@GOTOOLCHAIN=local $(GO) run $(GOLANGCI_LINT) run ./...
 
@@ -56,6 +60,6 @@ clean:
 	@GOTOOLCHAIN=local $(GO) clean
 
 help:
-	@echo "Available targets: build-web, build, build-win, build-dev, check, check-go, test, lint, vuln, vulncheck, clean, help"
+	@echo "Available targets: build-web, build, build-win, build-dev, check, check-go, test, fuzz-smoke, lint, vuln, vulncheck, clean, help"
 
 .DEFAULT_GOAL := help

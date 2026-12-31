@@ -765,8 +765,8 @@ func finalizeGPUCalcResult(res domain.TargetResultDTO, certID string, stdout []b
 	if certID != "" {
 		res.CertArtifactID = certID
 	}
-	if raw.Certificate.Ed25519Sig != "" {
-		res.Ed25519Verified = boolPtr(true)
+	if present, valid := domain.VerifyNativeCertEd25519(&raw.Certificate); present {
+		res.Ed25519Verified = boolPtr(valid)
 	}
 	return res
 }

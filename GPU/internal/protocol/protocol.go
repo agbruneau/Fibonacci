@@ -1,3 +1,16 @@
+// Package protocol implements the JSONL v4 Commit-Then-Challenge IPC between
+// fibtitan and its allowlisted native workers (fibtitan-cpu, fibtitan-cuda).
+//
+// Threat model boundary:
+//   - In default --format sci (D-08) mode, the worker purges the full binary
+//     result without opening fibc_sha256 on disk; Commit-Then-Challenge defends
+//     against Silent Data Corruption (SDC), GPU/NVMe bit-flips, and arithmetic
+//     bugs (< 2^-992 for k=16, < 2^-1984 for k=32), NOT against a deliberately
+//     Byzantine worker that answers O(log N) modular challenges without holding
+//     the committed preimage.
+//   - Defense against a Byzantine prover requires --format bin with full frame
+//     verification (VERIFIED_END_TO_END) or CompareCerts against an independent
+//     trusted engine.
 package protocol
 
 import (

@@ -55,6 +55,15 @@ La Règle 7 de [`scripts/verify_docs.go`](../../../scripts/verify_docs.go) verro
   - Vérifier un `.cert.json` seul retourne **`CERT_CONSISTENT_NOT_E2E_PROOF`** (`oracle.StatusCertConsistentNotE2E`) : confirme la cohérence algébrique interne, `cert_sha256` et la signature Ed25519 éventuelle, sans prétendre avoir relu les octets complets du résultat.
   - Seule l'inspection intégrale d'un fichier `.fibc`, `.lucc` ou bi-trame `pair` avec de nouveaux premiers de défi CSPRNG retourne **`VERIFIED_END_TO_END`** (`oracle.StatusVerifiedEndToEnd`).
 
+### Modèle de menace : corruption silencieuse (SDC) vs prouveur byzantin
+
+Il est essentiel de distinguer deux classes d'adversaires face au protocole `Commit-Then-Challenge` :
+
+| Scénario / Mode | Classe de menace couverte | Garantie exacte et limite formelle |
+|---|---|---|
+| **`--format sci` (règle `D-08`, sans trame `.fibc`/`.lucc` conservée)** | **Corruption silencieuse (SDC)** : retournement de bit RAM/VRAM/NVMe, défaut matériel GPU, bogue arithmétique NTT/Garner/Toom ou erreur d'I/O `SlabFile`. | L'engagement `fibc_sha256`/`merkle_root_sha256` n'est pas ouvert sur disque par l'hôte (le résultat est purgé à `0 o`). Face à un worker honnête mais fautif, la probabilité qu'un résultat erroné satisfasse $k$ défis CSPRNG est $< 2^{-992}$ ($k=16$) ou $< 2^{-1984}$ ($k=32$). **Limite byzantine explicite** : un worker délibérément malveillant pourrait émettre un `fibc_sha256` arbitraire puis répondre honnêtement aux défis modulaires en $O(\log N)$ sans jamais calculer $F(N)$ en entier. |
+| **`--format bin` + `verify` (`VERIFIED_END_TO_END`) ou comparaison croisée `CompareCerts` contre un moteur indépendant de confiance** | **Prouveur non fiable / byzantin** (worker compromis, corruption en transit ou falsification d'artefact). | L'hôte (ou le navigateur hors-ligne `titancert-wasm`) relit **100 % des octets** de la trame `.fibc`/`.lucc`, recalcule `fibc_sha256`, `merkle_root_sha256` et les résidus modulo $k$ nouveaux premiers CSPRNG : l'engagement est cryptographiquement ouvert, éliminant toute attaque par engagement non ouvert. |
+
 ## 5. Vérificateur public WebAssembly hors-ligne (`cmd/titancert-wasm`)
 
 [`cmd/titancert-wasm/verifier.go`](../../cmd/titancert-wasm/verifier.go) et [`main_wasm.go`](../../cmd/titancert-wasm/main_wasm.go) compilent cette même pile Go (`0` dépendance tierce) en WebAssembly pour le portail statique [`web/verifier/index.html`](../../web/verifier/index.html) et exposent quatre primitives sans réseau :

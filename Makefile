@@ -56,6 +56,10 @@ test-wasm-verifier:
 verify-formal:
 	@bash formal/scripts/verify-formal.sh
 
+## test-mutations: Run the 14/14 formal mutation qualification harness in isolated temp dirs (0 repo edits)
+test-mutations:
+	@bash formal/scripts/test-mutations.sh
+
 ## build: Build CPU/ (fibcalc), GPU/ (fibtitan), Colab/ (fibcolab), and Cockpit/ (cockpit) binaries
 build:
 	@$(MAKE) -C CPU build

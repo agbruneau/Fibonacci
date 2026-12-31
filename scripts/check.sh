@@ -4,14 +4,17 @@
 # Steps (stop at first failure):
 #   1. Verify CPU, GPU, Colab, and Cockpit scripts/tools.env 4-way pin sync (GOLANGCI_LINT, GOVULNCHECK)
 #   2. Verify relative Markdown links in root *.md files
-#   3. Run scripts/verify_docs.go (doc<->code AST invariants + 7/7 --self-test) and scripts/verify_invariants.go
+#   3. Run scripts/verify_docs.go (7/7 + --self-test), scripts/verify_invariants.go, and formal/smt/gen_smt.go --check
 #   4. Run CPU/scripts/check.sh
 #   5. Run GPU/scripts/check.sh
 #   6. Run Colab/scripts/check.sh (0 CU)
-#   7. Run Cockpit/scripts/check.sh (0 CU; --go-only on WSL2 without native Linux node >= 22 + pnpm)
+#   7. Run Cockpit/scripts/check.sh (0 CU; explicit PARTIAL status if --go-only on WSL2 without native Linux node >= 22 + pnpm)
 #   8. Run scripts/test-interop.sh
+#   9. Run formal/scripts/verify-formal.sh when pinned Z3/TLC tools are bootstrapped (or fail with --require-formal)
 #
-# --root-only: run only steps 1, 2, and 3 (monorepo root hygiene + verify_docs checks).
+# --root-only: run only steps 1, 2, and 3 (monorepo root hygiene + verify_docs + gen_smt AST lock).
+# --require-full: fail instead of degrading Cockpit/ to --go-only when native Node >= 22 + pnpm is absent.
+# --require-formal: fail if pinned Z3/TLC tools are not bootstrapped.
 
 set -euo pipefail
 
@@ -186,25 +189,42 @@ ensure_go_toolchain() {
 }
 
 check_verify_docs() {
-    step "3. verify_docs (doc<->code AST invariants & 7/7 --self-test) & verify_invariants"
+    step "3. verify_docs (7/7 + --self-test), verify_invariants, and formal/smt/gen_smt.go --check"
     ensure_go_toolchain
     GOTOOLCHAIN=local go run "${REPO_ROOT}/scripts/verify_docs.go"
     GOTOOLCHAIN=local go run "${REPO_ROOT}/scripts/verify_docs.go" --self-test
     GOTOOLCHAIN=local go run "${REPO_ROOT}/scripts/verify_invariants.go" --module all
     GOTOOLCHAIN=local go run "${REPO_ROOT}/scripts/verify_invariants.go" --module all --self-test
+    GOTOOLCHAIN=local go run "${REPO_ROOT}/formal/smt/gen_smt.go" --check
 }
+
+ROOT_ONLY=0
+REQUIRE_FULL=0
+REQUIRE_FORMAL=0
+for arg in "$@"; do
+    case "${arg}" in
+        --root-only) ROOT_ONLY=1 ;;
+        --require-full) REQUIRE_FULL=1 ;;
+        --require-formal) REQUIRE_FORMAL=1 ;;
+        *)
+            echo "FAIL: unknown flag ${arg} (supported: --root-only, --require-full, --require-formal)" >&2
+            exit 2
+            ;;
+    esac
+done
 
 check_tools_env_sync
 check_root_markdown_links
 check_verify_docs
 
-if [ "${1:-}" = "--root-only" ]; then
+if [ "${ROOT_ONLY}" -eq 1 ]; then
     echo ""
     echo "Overall: PASS (root-only)"
     exit 0
 fi
 
 COCKPIT_GATE_MODE="full"
+FORMAL_GATE_STATUS="SKIP (tools not bootstrapped)"
 
 run_cockpit_gate() {
     local check_path="${HOME}/.local/bin:${PATH}"
@@ -233,10 +253,13 @@ run_cockpit_gate() {
         step "7. Cockpit/scripts/check.sh (0 CU, full Go + web + E2E)"
         COCKPIT_GATE_MODE="full"
         bash "${REPO_ROOT}/Cockpit/scripts/check.sh"
+    elif [ "${REQUIRE_FULL}" -eq 1 ]; then
+        echo "FAIL: --require-full specified but native Linux node >= 22 + pnpm not found (node=${node_bin:-none}, pnpm=${pnpm_bin:-none})" >&2
+        exit 1
     else
-        step "7. Cockpit/scripts/check.sh --go-only (0 CU, WSL2/local without native Linux node >= 22 + pnpm)"
-        echo "INFO: native Linux node >= 22 and non-/mnt/* pnpm not found (node=${node_bin:-none}, pnpm=${pnpm_bin:-none}); running Cockpit/ Go + py_compile gate (--go-only). Run Cockpit/scripts/check.ps1 on Windows 11 for the full frontend + Playwright E2E gate."
-        COCKPIT_GATE_MODE="--go-only"
+        step "7. Cockpit/scripts/check.sh --go-only (0 CU, PARTIAL: frontend & E2E skipped)"
+        echo "WARN: native Linux node >= 22 and non-/mnt/* pnpm not found (node=${node_bin:-none}, pnpm=${pnpm_bin:-none}); Cockpit frontend (tsc/eslint/vitest/embed_web/Playwright E2E) SKIPPED. Run Cockpit/scripts/check.ps1 on Windows 11 or install native Linux Node >= 22 + pnpm." >&2
+        COCKPIT_GATE_MODE="PARTIAL (--go-only, web+E2E skipped)"
         bash "${REPO_ROOT}/Cockpit/scripts/check.sh" --go-only
     fi
 }
@@ -255,17 +278,35 @@ run_cockpit_gate
 step "8. scripts/test-interop.sh"
 bash "${REPO_ROOT}/scripts/test-interop.sh"
 
+if [ -x "${HOME}/.cache/fib-formal-tools/z3/bin/z3" ] && [ -f "${HOME}/.cache/fib-formal-tools/tla2tools.jar" ] && command -v java >/dev/null 2>&1; then
+    step "9. formal/scripts/verify-formal.sh (Z3 + PBT + TLA+)"
+    bash "${REPO_ROOT}/formal/scripts/verify-formal.sh"
+    FORMAL_GATE_STATUS="PASS"
+elif [ "${REQUIRE_FORMAL}" -eq 1 ]; then
+    echo "FAIL: --require-formal set but Z3/tla2tools.jar/java not bootstrapped. Run: bash formal/scripts/bootstrap.sh" >&2
+    exit 1
+else
+    step "9. formal/scripts/verify-formal.sh (SKIPPED - Z3/TLC not bootstrapped)"
+    echo "WARN: formal SMT/TLC gate skipped; run bash formal/scripts/bootstrap.sh to enable full formal gating." >&2
+fi
+
 echo ""
 echo "================ monorepo summary ================"
 echo "tools.env sync (4-way):  PASS"
 echo "root markdown links:     PASS"
 echo "verify_docs + self-test: PASS"
 echo "verify_invariants:       PASS"
+echo "gen_smt AST lock:        PASS"
 echo "CPU/ gate:               PASS"
 echo "GPU/ gate:               PASS"
 echo "Colab/ gate (0 CU):      PASS"
-echo "Cockpit/ gate (0 CU):    PASS (${COCKPIT_GATE_MODE})"
+echo "Cockpit/ gate (0 CU):    ${COCKPIT_GATE_MODE}"
 echo "FIBC v1 & sci interop:   PASS"
+echo "formal gate (Z3/TLC):    ${FORMAL_GATE_STATUS}"
 echo "=================================================="
-echo "Overall: PASS"
+if [ "${COCKPIT_GATE_MODE}" = "full" ] && [ "${FORMAL_GATE_STATUS}" = "PASS" ]; then
+    echo "Overall: PASS"
+else
+    echo "Overall: PASS (PARTIAL: cockpit=${COCKPIT_GATE_MODE}, formal=${FORMAL_GATE_STATUS})"
+fi
 exit 0

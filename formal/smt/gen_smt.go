@@ -580,12 +580,8 @@ func renderNTTArithConsts(env map[string]constVal) (string, error) {
 func renderGarnerConsts(env map[string]constVal) (string, error) {
 	return renderConsts(env, [][2]string{
 		{"nttP1", "GO_nttP1"},
-		{"nttEps1", "GO_nttEps1"},
 		{"nttP2", "GO_nttP2"},
-		{"nttEps2", "GO_nttEps2"},
 		{"nttP3", "GO_nttP3"},
-		{"nttEps3", "GO_nttEps3"},
-		{"nttP3NInv", "GO_nttP3NInv"},
 		{"nttP1InvP2", "GO_nttP1InvP2"},
 		{"nttP12Lo", "GO_nttP12Lo"},
 		{"nttP12Hi", "GO_nttP12Hi"},

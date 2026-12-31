@@ -90,6 +90,92 @@ type managedJob struct {
 	persistedOnShutdown bool
 }
 
+// ctxRWMutex is a writer-preference reader/writer lock supporting context
+// cancellation on both RLockCtx and LockCtx so waiting compute jobs cancel
+// promptly behind long-running engine builds.
+type ctxRWMutex struct {
+	mu             sync.Mutex
+	readers        int
+	writerActive   bool
+	writersWaiting int
+	notify         chan struct{}
+}
+
+func newCtxRWMutex() *ctxRWMutex {
+	return &ctxRWMutex{notify: make(chan struct{})}
+}
+
+func (rw *ctxRWMutex) broadcastLocked() {
+	close(rw.notify)
+	rw.notify = make(chan struct{})
+}
+
+func (rw *ctxRWMutex) RLockCtx(ctx context.Context) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		rw.mu.Lock()
+		if !rw.writerActive && rw.writersWaiting == 0 {
+			rw.readers++
+			rw.mu.Unlock()
+			return nil
+		}
+		ch := rw.notify
+		rw.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (rw *ctxRWMutex) RUnlock() {
+	rw.mu.Lock()
+	rw.readers--
+	if rw.readers == 0 {
+		rw.broadcastLocked()
+	}
+	rw.mu.Unlock()
+}
+
+func (rw *ctxRWMutex) LockCtx(ctx context.Context) error {
+	rw.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		rw.mu.Unlock()
+		return err
+	}
+	rw.writersWaiting++
+	for rw.writerActive || rw.readers > 0 {
+		ch := rw.notify
+		rw.mu.Unlock()
+		select {
+		case <-ch:
+			rw.mu.Lock()
+		case <-ctx.Done():
+			rw.mu.Lock()
+			rw.writersWaiting--
+			if rw.writersWaiting == 0 && !rw.writerActive {
+				rw.broadcastLocked()
+			}
+			rw.mu.Unlock()
+			return ctx.Err()
+		}
+	}
+	rw.writersWaiting--
+	rw.writerActive = true
+	rw.mu.Unlock()
+	return nil
+}
+
+func (rw *ctxRWMutex) Unlock() {
+	rw.mu.Lock()
+	rw.writerActive = false
+	rw.broadcastLocked()
+	rw.mu.Unlock()
+}
+
 // Scheduler coordinates queued and active compute/build jobs with strict
 // resource locking to protect local GPU VRAM, host RAM, Windows binary locks,
 // and single-GPU Colab quotas.
@@ -105,7 +191,7 @@ type Scheduler struct {
 	gpuLocalSem   chan struct{}
 	heavyLocalSem chan struct{}
 	colabSem      chan struct{}
-	engineBuildMu map[string]*sync.RWMutex
+	engineBuildMu map[string]*ctxRWMutex
 	nowFn         func() time.Time
 }
 
@@ -131,10 +217,10 @@ func New(cfg Config) *Scheduler {
 		gpuLocalSem:   make(chan struct{}, 1),
 		heavyLocalSem: make(chan struct{}, 1),
 		colabSem:      make(chan struct{}, 1),
-		engineBuildMu: map[string]*sync.RWMutex{
-			domain.EngineCPU:   {},
-			domain.EngineGPU:   {},
-			domain.EngineColab: {},
+		engineBuildMu: map[string]*ctxRWMutex{
+			domain.EngineCPU:   newCtxRWMutex(),
+			domain.EngineGPU:   newCtxRWMutex(),
+			domain.EngineColab: newCtxRWMutex(),
 		},
 		nowFn: time.Now,
 	}
@@ -489,7 +575,10 @@ func (s *Scheduler) runJob(ctx context.Context, jobID string) {
 func (s *Scheduler) runBuildJob(ctx context.Context, jobID, target string) {
 	engine := domain.EngineForBuildTarget(target)
 	rw := s.engineBuildMu[engine]
-	rw.Lock()
+	if err := rw.LockCtx(ctx); err != nil {
+		s.cancelBuildOnLockErr(jobID)
+		return
+	}
 	defer rw.Unlock()
 
 	buildCtx, cancelBuild := context.WithTimeout(ctx, s.cfg.BuildTimeout)
@@ -537,6 +626,27 @@ func (s *Scheduler) runBuildJob(ctx context.Context, jobID, target string) {
 	s.mu.Unlock()
 
 	// Build jobs are NOT persisted to history/jobs.jsonl (EF-CKP-10).
+	s.publishJob(snap)
+}
+
+func (s *Scheduler) cancelBuildOnLockErr(jobID string) {
+	s.mu.Lock()
+	mj, ok := s.jobs[jobID]
+	if !ok {
+		s.mu.Unlock()
+		return
+	}
+	now := s.nowFn().UTC()
+	mj.dto.FinishedAt = now.Format(time.RFC3339)
+	mj.dto.ElapsedMS = durationMS(mj.startedAt, now)
+	mj.dto.Status = domain.JobStatusCanceled
+	mj.dto.Error = "canceled while waiting for engine build lock"
+	mj.dto.Targets[0].Status = domain.JobStatusCanceled
+	mj.dto.Targets[0].ErrorCode = domain.ErrCodeCanceled
+	mj.dto.Targets[0].ErrorMessage = mj.dto.Error
+	mj.cancelFn = nil
+	snap := cloneJobDTO(mj.dto)
+	s.mu.Unlock()
 	s.publishJob(snap)
 }
 
@@ -654,8 +764,26 @@ func (s *Scheduler) runSingleTarget(
 	s.mu.Unlock()
 }
 
+func acquireSemCtx(ctx context.Context, sem chan struct{}, unlocks *[]func()) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case sem <- struct{}{}:
+		*unlocks = append(*unlocks, func() { <-sem })
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func isHeavyLocalTarget(targetID string, n uint64) bool {
+	return n > domain.R1AutoMaxIndex &&
+		(targetID == domain.TargetCPUFibCalc || targetID == domain.TargetGPUCPU || targetID == domain.TargetGPUCUDA)
+}
+
 // acquireTargetLocks enforces deterministic context-cancelable lock ordering:
-// engineBuildMu.RLock -> heavyLocalSem -> gpuLocalSem -> colabSem.
+// engineBuildMu.RLockCtx -> heavyLocalSem -> gpuLocalSem -> colabSem.
 func (s *Scheduler) acquireTargetLocks(ctx context.Context, targetID string, n uint64) (func(), error) {
 	var unlocks []func()
 	releaseAll := func() {
@@ -664,22 +792,16 @@ func (s *Scheduler) acquireTargetLocks(ctx context.Context, targetID string, n u
 		}
 	}
 	acquireSem := func(sem chan struct{}) error {
-		select {
-		case sem <- struct{}{}:
-			unlocks = append(unlocks, func() { <-sem })
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+		return acquireSemCtx(ctx, sem, &unlocks)
 	}
 
-	engine := domain.EngineForTargetID(targetID)
-	if rw, ok := s.engineBuildMu[engine]; ok {
-		rw.RLock()
+	if rw, ok := s.engineBuildMu[domain.EngineForTargetID(targetID)]; ok {
+		if err := rw.RLockCtx(ctx); err != nil {
+			return nil, err
+		}
 		unlocks = append(unlocks, rw.RUnlock)
 	}
-	isHeavyLocal := n > domain.R1AutoMaxIndex && (targetID == domain.TargetCPUFibCalc || targetID == domain.TargetGPUCPU || targetID == domain.TargetGPUCUDA)
-	if isHeavyLocal {
+	if isHeavyLocalTarget(targetID, n) {
 		if err := acquireSem(s.heavyLocalSem); err != nil {
 			releaseAll()
 			return nil, err
@@ -696,6 +818,12 @@ func (s *Scheduler) acquireTargetLocks(ctx context.Context, targetID string, n u
 			releaseAll()
 			return nil, err
 		}
+	}
+	// Close the Go select non-determinism window if ctx was canceled concurrently
+	// with the final lock acquisition.
+	if err := ctx.Err(); err != nil {
+		releaseAll()
+		return nil, err
 	}
 	return releaseAll, nil
 }

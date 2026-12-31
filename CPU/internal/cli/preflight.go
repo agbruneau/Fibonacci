@@ -30,6 +30,25 @@ type memoryBudgetReport struct {
 	LimitRaw   string
 }
 
+func estimateEffectiveMemory(cfg AppConfig, targetN uint64) fib.MemoryEstimate {
+	est := fib.EstimateMemory(targetN)
+	// Single-index "-algo all" (also the default when Algo == "") executes fast
+	// and matrix concurrently in errgroup goroutines with independent state and
+	// FFT/NTT scratch buffers.
+	if !cfg.IsListMode() && len(selectAlgos(cfg.Algo)) > 1 {
+		est.StateBytes = satMulU64(est.StateBytes, 2)
+		est.FFTBufferBytes = satMulU64(est.FFTBufferBytes, 2)
+	}
+	// "-sequence pair" materializes both F(N) and L(N) concurrently (e.g. sa and
+	// sc in executeFastPairFinal without Compact NTT reduction).
+	if cfg.EffectiveSequence() == SequencePair {
+		pairExtra := satMulU64(fib.EstimateLUCCBytes(targetN), 2)
+		est.StateBytes = satAddU64(est.StateBytes, pairExtra)
+	}
+	est.TotalBytes = satAddU64(satAddU64(satAddU64(est.StateBytes, est.FFTBufferBytes), est.CacheBytes), est.OverheadBytes)
+	return est
+}
+
 func validateMemoryBudget(cfg AppConfig, probes preflightProbes) (memoryBudgetReport, error) {
 	targetN := cfg.N
 	if cfg.IsListMode() {
@@ -37,7 +56,7 @@ func validateMemoryBudget(cfg AppConfig, probes preflightProbes) (memoryBudgetRe
 			targetN = spec.MaxN()
 		}
 	}
-	est := fib.EstimateMemory(targetN)
+	est := estimateEffectiveMemory(cfg, targetN)
 	if !fib.IsAddressable(est) {
 		return memoryBudgetReport{Estimate: est}, IndexTooLargeError{
 			N:             targetN,

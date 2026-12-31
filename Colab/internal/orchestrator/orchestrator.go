@@ -139,9 +139,13 @@ func NewDefault(ctx context.Context, cfg DefaultConfig) (*Orchestrator, error) {
 	if authMode == "" {
 		authMode = "adc"
 	}
-	configPath := "/tmp/fibcolab-state.json"
+	stateDir, sErr := colabcli.ResolvePrivateStateDir(ctx, "", nil)
+	if sErr != nil {
+		return nil, WithExitCode(ExitRuntimeIO, sErr)
+	}
+	configPath := stateDir + "/fibcolab-state.json"
 	if cfg.EphemeralState {
-		configPath = "/tmp/fibcolab-" + GenerateRunID() + ".json"
+		configPath = stateDir + "/fibcolab-" + GenerateRunID() + ".json"
 	}
 	client, err := colabcli.NewWSLClient(ctx, colabcli.WSLClientConfig{
 		AuthMode:   authMode,

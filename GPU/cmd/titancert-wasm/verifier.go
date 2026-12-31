@@ -104,31 +104,32 @@ type MerkleProofJSON struct {
 
 // FrameVerifyResult is the JSON-serializable result returned by FrameVerifier.Finish.
 type FrameVerifyResult struct {
-	OK                    bool             `json:"ok"`
-	Status                string           `json:"status"`
-	Error                 string           `json:"error,omitempty"`
-	TargetKind            string           `json:"target_kind,omitempty"`
-	Sequence              string           `json:"sequence,omitempty"`
-	Items                 int              `json:"items,omitempty"`
-	N                     string           `json:"n,omitempty"`
-	Bitlen                string           `json:"bitlen,omitempty"`
-	Limbs                 string           `json:"limbs,omitempty"`
-	FIBCSHA256            string           `json:"fibc_sha256,omitempty"`
-	BoundarySHA256        string           `json:"boundary_sha256,omitempty"`
-	Sci                   string           `json:"sci,omitempty"`
-	LucasBitlen           string           `json:"lucas_bitlen,omitempty"`
-	LucasLimbs            string           `json:"lucas_limbs,omitempty"`
-	LUCCSHA256            string           `json:"lucc_sha256,omitempty"`
-	LucasBoundarySHA256   string           `json:"lucas_boundary_sha256,omitempty"`
-	LucasSci              string           `json:"lucas_sci,omitempty"`
-	LucasIdentityOK       *bool            `json:"lucas_identity_ok,omitempty"`
-	ChallengePrimesCount  int              `json:"challenge_primes_count,omitempty"`
-	MerkleChunkBytes      string           `json:"merkle_chunk_bytes,omitempty"`
-	MerkleRootSHA256      string           `json:"merkle_root_sha256,omitempty"`
-	LucasMerkleRootSHA256 string           `json:"lucas_merkle_root_sha256,omitempty"`
-	MerkleVerified        bool             `json:"merkle_verified,omitempty"`
-	MerkleProof           *MerkleProofJSON `json:"merkle_proof,omitempty"`
-	BytesProcessed        string           `json:"bytes_processed,omitempty"`
+	OK                       bool             `json:"ok"`
+	Status                   string           `json:"status"`
+	Error                    string           `json:"error,omitempty"`
+	TargetKind               string           `json:"target_kind,omitempty"`
+	Sequence                 string           `json:"sequence,omitempty"`
+	Items                    int              `json:"items,omitempty"`
+	N                        string           `json:"n,omitempty"`
+	Bitlen                   string           `json:"bitlen,omitempty"`
+	Limbs                    string           `json:"limbs,omitempty"`
+	FIBCSHA256               string           `json:"fibc_sha256,omitempty"`
+	BoundarySHA256           string           `json:"boundary_sha256,omitempty"`
+	Sci                      string           `json:"sci,omitempty"`
+	LucasBitlen              string           `json:"lucas_bitlen,omitempty"`
+	LucasLimbs               string           `json:"lucas_limbs,omitempty"`
+	LUCCSHA256               string           `json:"lucc_sha256,omitempty"`
+	LucasBoundarySHA256      string           `json:"lucas_boundary_sha256,omitempty"`
+	LucasSci                 string           `json:"lucas_sci,omitempty"`
+	LucasIdentityOK          *bool            `json:"lucas_identity_ok,omitempty"`
+	ChallengePrimesCount     int              `json:"challenge_primes_count,omitempty"`
+	MerkleChunkBytes         string           `json:"merkle_chunk_bytes,omitempty"`
+	MerkleRootSHA256         string           `json:"merkle_root_sha256,omitempty"`
+	LucasMerkleRootSHA256    string           `json:"lucas_merkle_root_sha256,omitempty"`
+	MerkleVerified           bool             `json:"merkle_verified,omitempty"`
+	MerkleProof              *MerkleProofJSON `json:"merkle_proof,omitempty"`
+	MerkleProofOmittedReason string           `json:"merkle_proof_omitted_reason,omitempty"`
+	BytesProcessed           string           `json:"bytes_processed,omitempty"`
 }
 
 // MerkleInclusionResult is the JSON-serializable result returned by VerifyMerkleInclusionJSON.
@@ -398,9 +399,12 @@ const (
 
 type streamPrimeState struct {
 	prime       uint64
-	twoPow64Mod uint64
+	p2          uint64
+	nInv        uint64
+	r1          uint64
+	r2          uint64
 	acc         uint64
-	basePow     uint64
+	basePowMont uint64
 }
 
 type completedFrame struct {
@@ -488,8 +492,16 @@ func NewFrameVerifier(expectedKind string, merkleChunkBytes uint64, expectedRoot
 	}
 	states := make([]streamPrimeState, len(primes))
 	for i, p := range primes {
-		_, r := bits.Div64(1, 0, p)
-		states[i] = streamPrimeState{prime: p, twoPow64Mod: r, basePow: 1}
+		_, r1 := bits.Div64(1, 0, p)
+		r2 := mulMod64(r1, r1, p)
+		states[i] = streamPrimeState{
+			prime:       p,
+			p2:          p << 1,
+			nInv:        montNegInv64(p),
+			r1:          r1,
+			r2:          r2,
+			basePowMont: r1,
+		}
 	}
 
 	return &FrameVerifier{
@@ -590,7 +602,7 @@ func (v *FrameVerifier) startFrameFromHeader() error {
 	v.topRingCount = 0
 	for i := range v.primeStates {
 		v.primeStates[i].acc = 0
-		v.primeStates[i].basePow = 1
+		v.primeStates[i].basePowMont = v.primeStates[i].r1
 	}
 
 	if hdr.Limbs == 0 {
@@ -650,9 +662,20 @@ func (v *FrameVerifier) ingestLimb(w uint64) {
 	}
 	for i := range v.primeStates {
 		st := &v.primeStates[i]
-		term := mulMod64(w%st.prime, st.basePow, st.prime)
-		st.acc = addMod64(st.acc, term, st.prime)
-		st.basePow = mulMod64(st.basePow, st.twoPow64Mod, st.prime)
+		wr := w
+		if wr >= st.p2 {
+			wr -= st.p2
+		}
+		if wr >= st.prime {
+			wr -= st.prime
+		}
+		// montMul63(wr, 2^(64k)*R mod p) = wr * 2^(64k) mod p with zero DIVQ.
+		term := montMul63(wr, st.basePowMont, st.prime, st.nInv)
+		st.acc += term
+		if st.acc >= st.prime {
+			st.acc -= st.prime
+		}
+		st.basePowMont = montMul63(st.basePowMont, st.r2, st.prime, st.nInv)
 	}
 	v.limbsRead++
 }
@@ -741,11 +764,11 @@ func (v *FrameVerifier) Finish(challengePrimes int) FrameVerifyResult {
 		return frameFailResult(err.Error(), v.bytesProcessed)
 	}
 
-	merkleRoot, merkleVerified, merkleProof, err := v.finalizeMerkle()
+	merkleRoot, merkleVerified, merkleProof, merkleProofOmittedReason, err := v.finalizeMerkle()
 	if err != nil {
 		return frameFailResult(err.Error(), v.bytesProcessed)
 	}
-	return v.buildSuccessFrameResult(lastFib, lastFibSci, lastLuc, lastLucSci, challengePrimes, merkleRoot, merkleVerified, merkleProof)
+	return v.buildSuccessFrameResult(lastFib, lastFibSci, lastLuc, lastLucSci, challengePrimes, merkleRoot, merkleVerified, merkleProof, merkleProofOmittedReason)
 }
 
 func frameFailResult(msg string, bytesProcessed int64) FrameVerifyResult {
@@ -873,18 +896,18 @@ func verifyCompletedLucasMath(fr, pairedFib *completedFrame, primes []uint64) er
 	return nil
 }
 
-func (v *FrameVerifier) finalizeMerkle() (rootHex string, verified bool, proofJSON *MerkleProofJSON, err error) {
+func (v *FrameVerifier) finalizeMerkle() (rootHex string, verified bool, proofJSON *MerkleProofJSON, proofOmittedReason string, err error) {
 	if v.merkleBuilder == nil {
-		return "", false, nil, nil
+		return "", false, nil, "", nil
 	}
-	rootArr, _, sumErr := v.merkleBuilder.Sum()
+	rootArr, totalChunks, sumErr := v.merkleBuilder.Sum()
 	if sumErr != nil {
-		return "", false, nil, sumErr
+		return "", false, nil, "", sumErr
 	}
 	rootHex = hex.EncodeToString(rootArr[:])
 	if v.expectedRootHex != "" {
 		if subtle.ConstantTimeCompare([]byte(rootHex), []byte(v.expectedRootHex)) != 1 {
-			return "", false, nil, fmt.Errorf("merkle_root_sha256 mismatch (got %s, want %s)", rootHex, v.expectedRootHex)
+			return "", false, nil, "", fmt.Errorf("merkle_root_sha256 mismatch (got %s, want %s)", rootHex, v.expectedRootHex)
 		}
 		verified = true
 	}
@@ -910,8 +933,14 @@ func (v *FrameVerifier) finalizeMerkle() (rootHex string, verified bool, proofJS
 			Siblings:    siblings,
 			Verified:    true,
 		}
+	} else {
+		proofOmittedReason = fmt.Sprintf(
+			"RFC 6962 inclusion proof omitted (%d chunks exceeded %d tracked-leaf cap); Merkle root still verified in O(1) RAM",
+			totalChunks,
+			maxTrackedMerkleLeaves,
+		)
 	}
-	return rootHex, verified, proofJSON, nil
+	return rootHex, verified, proofJSON, proofOmittedReason, nil
 }
 
 func (v *FrameVerifier) buildSuccessFrameResult(
@@ -921,15 +950,17 @@ func (v *FrameVerifier) buildSuccessFrameResult(
 	merkleRoot string,
 	merkleVerified bool,
 	merkleProof *MerkleProofJSON,
+	merkleProofOmittedReason string,
 ) FrameVerifyResult {
 	res := FrameVerifyResult{
-		OK:                   true,
-		Status:               oracle.StatusVerifiedEndToEnd,
-		Items:                len(v.frames),
-		ChallengePrimesCount: challengePrimes,
-		MerkleVerified:       merkleVerified,
-		MerkleProof:          merkleProof,
-		BytesProcessed:       strconv.FormatInt(v.bytesProcessed, 10),
+		OK:                       true,
+		Status:                   oracle.StatusVerifiedEndToEnd,
+		Items:                    len(v.frames),
+		ChallengePrimesCount:     challengePrimes,
+		MerkleVerified:           merkleVerified,
+		MerkleProof:              merkleProof,
+		MerkleProofOmittedReason: merkleProofOmittedReason,
+		BytesProcessed:           strconv.FormatInt(v.bytesProcessed, 10),
 	}
 	if v.merkleChunkBytes > 0 {
 		res.MerkleChunkBytes = strconv.FormatUint(v.merkleChunkBytes, 10)
@@ -978,12 +1009,27 @@ func (v *FrameVerifier) buildSuccessFrameResult(
 	return res
 }
 
-func addMod64(a, b, mod uint64) uint64 {
-	sum, carry := bits.Add64(a, b, 0)
-	if carry != 0 || sum >= mod {
-		sum -= mod
+func montNegInv64(p uint64) uint64 {
+	inv := p
+	inv *= 2 - p*inv
+	inv *= 2 - p*inv
+	inv *= 2 - p*inv
+	inv *= 2 - p*inv
+	inv *= 2 - p*inv
+	return -inv
+}
+
+// montMul63 computes (a * b * 2^-64) mod p for odd p < 2^63 and a, b < p with zero DIVQ.
+func montMul63(a, b, p, nInv uint64) uint64 {
+	tHi, tLo := bits.Mul64(a, b)
+	m := tLo * nInv
+	mpHi, mpLo := bits.Mul64(m, p)
+	_, c := bits.Add64(tLo, mpLo, 0)
+	u := tHi + mpHi + c
+	if u >= p {
+		u -= p
 	}
-	return sum
+	return u
 }
 
 func mulMod64(a, b, mod uint64) uint64 {

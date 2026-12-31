@@ -120,17 +120,31 @@ go test -C Cockpit -run '^$' -fuzz '^FuzzSchedulerStateMachine$' -fuzztime 2s ./
 PBT_END="$(date +%s)"
 echo "  Property/Fuzz phase completed in $((PBT_END - PBT_START))s"
 
-echo "==> (4/4) TLA+ TLC concurrency model checking (no -deadlock)"
+echo "==> (4/4) TLA+ TLC concurrency model checking (no -deadlock + negative witness SharedBug)"
 TLC_START="$(date +%s)"
 TLC_META_DIR="$(mktemp -d)"
-trap 'rm -rf "${TLC_META_DIR}"' EXIT
+TLC_NEG_DIR="$(mktemp -d)"
+trap 'rm -rf "${TLC_META_DIR}" "${TLC_NEG_DIR}"' EXIT
 (
     cd "${FORMAL_DIR}/tla"
     for model in GCController CockpitScheduler ProcessSupervision; do
         java -XX:+UseParallelGC -cp "${TLA_JAR}" tlc2.TLC -workers auto -metadir "${TLC_META_DIR}" -config "${model}.cfg" "${model}.tla"
     done
 )
-rm -rf "${TLC_META_DIR}"
+cp "${FORMAL_DIR}/tla/GCController.tla" "${FORMAL_DIR}/tla/GCController_SharedBug.cfg" "${TLC_NEG_DIR}/"
+set +e
+(
+    cd "${TLC_NEG_DIR}"
+    java -XX:+UseParallelGC -cp "${TLA_JAR}" tlc2.TLC -workers auto -metadir "${TLC_META_DIR}" -config GCController_SharedBug.cfg GCController.tla >/dev/null 2>&1
+)
+NEG_RC=$?
+set -e
+if [[ "${NEG_RC}" -eq 0 ]]; then
+    echo "FAIL: TLC negative witness GCController_SharedBug.cfg passed unexpectedly" >&2
+    exit 1
+fi
+echo "  PASS negative witness GCController_SharedBug.cfg (rejected with exit ${NEG_RC})"
+rm -rf "${TLC_META_DIR}" "${TLC_NEG_DIR}"
 trap - EXIT
 TLC_END="$(date +%s)"
 echo "  TLC phase completed in $((TLC_END - TLC_START))s"

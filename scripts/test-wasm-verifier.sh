@@ -96,10 +96,21 @@ if find "${REPO_ROOT}/GPU" -name 'package.json' | grep -q .; then
 fi
 echo "OK: 0 package.json in GPU/"
 
-TSC_BIN="${REPO_ROOT}/Cockpit/web/node_modules/.bin/tsc"
-PW_BIN="${REPO_ROOT}/Cockpit/web/node_modules/.bin/playwright"
+E2E_DIR="${REPO_ROOT}/scripts/wasm-verifier-e2e"
+TSC_BIN="${E2E_DIR}/node_modules/.bin/tsc"
+PW_BIN="${E2E_DIR}/node_modules/.bin/playwright"
 if [ ! -x "${TSC_BIN}" ] || [ ! -x "${PW_BIN}" ]; then
-    echo "FAIL: Cockpit/web/node_modules missing tsc or playwright (run pnpm --dir Cockpit/web install --frozen-lockfile)"
+    if command -v pnpm >/dev/null 2>&1 && [ -f "${E2E_DIR}/pnpm-lock.yaml" ]; then
+        echo "==> 2b. Installing standalone scripts/wasm-verifier-e2e devDependencies (decoupled from Cockpit/web)"
+        pnpm --dir "${E2E_DIR}" install --frozen-lockfile
+    fi
+fi
+if [ ! -x "${TSC_BIN}" ] || [ ! -x "${PW_BIN}" ]; then
+    TSC_BIN="${REPO_ROOT}/Cockpit/web/node_modules/.bin/tsc"
+    PW_BIN="${REPO_ROOT}/Cockpit/web/node_modules/.bin/playwright"
+fi
+if [ ! -x "${TSC_BIN}" ] || [ ! -x "${PW_BIN}" ]; then
+    echo "FAIL: missing tsc or playwright (run: pnpm --dir scripts/wasm-verifier-e2e install --frozen-lockfile)"
     exit 1
 fi
 

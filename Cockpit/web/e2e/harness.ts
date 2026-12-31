@@ -46,7 +46,7 @@ func main() {
 	case "auth-check":
 		emit(map[string]any{
 			"colab_bin":          "colab",
-			"colab_version":      "0.2.1-e2e-0cu",
+			"colab_version":      "0.8.1-e2e-0cu",
 			"auth_mode":          "adc",
 			"email":              "e2e-0cu@fibcockpit.local",
 			"missing_scopes":     []string{},

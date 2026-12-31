@@ -523,9 +523,17 @@ Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
 
 NoMutualExclusionViolation ==
     /\ \A e \in Engines : (wlockHolder[e] = "build") => (rlockCount[e] = 0)
-    /\ Cardinality({t \in Targets : heavyLocalHolder = t}) <= 1
-    /\ Cardinality({t \in Targets : gpuLocalHolder = t}) <= 1
-    /\ Cardinality({t \in Targets : colabHolder = t}) <= 1
+    /\ (buildPC = "running") =>
+           (\A t \in Targets : (targetPC[t] = "running") => (TargetEngine(t) # BuildEngine("j3")))
+    /\ Cardinality({t \in Targets : targetPC[t] = "running" /\ TargetIsHeavy(t)}) <= 1
+    /\ Cardinality({t \in Targets : targetPC[t] = "running" /\ TargetIsGPUCUDA(t)}) <= 1
+    /\ Cardinality({t \in Targets : targetPC[t] = "running" /\ TargetIsColab(t)}) <= 1
+    /\ \A t \in Targets :
+           (targetPC[t] = "running") =>
+               /\ targetHoldsRLock[t]
+               /\ (TargetIsHeavy(t) => heavyLocalHolder = t)
+               /\ (TargetIsGPUCUDA(t) => gpuLocalHolder = t)
+               /\ (TargetIsColab(t) => colabHolder = t)
 
 NoBuildPersisted ==
     \A j \in BuildJobs : persistedCount[j] = 0

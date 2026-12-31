@@ -107,11 +107,13 @@ try {
     $PropElapsed = Format-ElapsedSeconds -Timer $Sw
     Write-Host "  Property/Fuzz phase completed in ${PropElapsed}s"
 
-    Write-Host '==> (4/4) TLA+ TLC concurrency model checking (no -deadlock)'
+    Write-Host '==> (4/4) TLA+ TLC concurrency model checking (no -deadlock + negative witness SharedBug)'
     $Sw = [System.Diagnostics.Stopwatch]::StartNew()
     $TlaDir = Join-Path $FormalDir 'tla'
     $TlcMetaDir = Join-Path ([System.IO.Path]::GetTempPath()) ('fib-tlc-' + [System.Guid]::NewGuid().ToString('N'))
+    $TlcNegDir = Join-Path ([System.IO.Path]::GetTempPath()) ('fib-tlc-neg-' + [System.Guid]::NewGuid().ToString('N'))
     [System.IO.Directory]::CreateDirectory($TlcMetaDir) | Out-Null
+    [System.IO.Directory]::CreateDirectory($TlcNegDir) | Out-Null
     Push-Location $TlaDir
     try {
         foreach ($model in @('GCController', 'CockpitScheduler', 'ProcessSupervision')) {
@@ -120,10 +122,21 @@ try {
                 throw "TLC model check failed on $model (exit $LASTEXITCODE)"
             }
         }
+        Copy-Item -LiteralPath (Join-Path $TlaDir 'GCController.tla') -Destination (Join-Path $TlcNegDir 'GCController.tla') -Force
+        Copy-Item -LiteralPath (Join-Path $TlaDir 'GCController_SharedBug.cfg') -Destination (Join-Path $TlcNegDir 'GCController_SharedBug.cfg') -Force
+        $negArgs = ('-XX:+UseParallelGC -cp "{0}" tlc2.TLC -workers auto -metadir "{1}" -config GCController_SharedBug.cfg GCController.tla' -f $TlaJar, $TlcMetaDir)
+        $negRes = Invoke-CapturedProcess -FileName $JavaCmd.Source -Arguments $negArgs -WorkingDirectory $TlcNegDir
+        if ($negRes.ExitCode -eq 0) {
+            throw 'TLC negative witness GCController_SharedBug.cfg passed unexpectedly (expected RestoredWhenIdle counterexample)'
+        }
+        Write-Host ("  PASS negative witness GCController_SharedBug.cfg (rejected with exit {0})" -f $negRes.ExitCode.ToString($Inv))
     } finally {
         Pop-Location
         if (Test-Path -LiteralPath $TlcMetaDir) {
             [System.IO.Directory]::Delete($TlcMetaDir, $true)
+        }
+        if (Test-Path -LiteralPath $TlcNegDir) {
+            [System.IO.Directory]::Delete($TlcNegDir, $true)
         }
     }
     $TlcElapsed = Format-ElapsedSeconds -Timer $Sw

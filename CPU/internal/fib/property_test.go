@@ -12,8 +12,13 @@ func propertyTestOpts(algo Algorithm) Options {
 	return Options{
 		Algo:              algo,
 		ParallelThreshold: 4096,
-		FFTThreshold:      20_000,
+		// 2048 bits ensures F(n) for n in [6000..25000] (~4165..17356 bits) genuinely exercises Tier 2 Fermat FFT.
+		FFTThreshold: 2048,
 	}
+}
+
+func propertyMulOpts() arith.MulOpts {
+	return arith.MulOpts{FFTThresholdBits: 2048}
 }
 
 func TestCassini_Rapid(t *testing.T) {
@@ -42,11 +47,11 @@ func TestCassini_Rapid(t *testing.T) {
 					rt.Fatalf("F(%d+1): %v", n, err)
 				}
 
-				prod, err := eng.Mul(ctx, nil, rPrev.Fib, rNext.Fib, arith.MulOpts{})
+				prod, err := eng.Mul(ctx, nil, rPrev.Fib, rNext.Fib, propertyMulOpts())
 				if err != nil {
 					rt.Fatalf("Mul: %v", err)
 				}
-				fnSq, err := eng.Sqr(ctx, nil, rCur.Fib, arith.MulOpts{})
+				fnSq, err := eng.Sqr(ctx, nil, rCur.Fib, propertyMulOpts())
 				if err != nil {
 					rt.Fatalf("Sqr: %v", err)
 				}
@@ -100,11 +105,11 @@ func TestDOcagne_Rapid(t *testing.T) {
 			rt.Fatalf("F(%d): %v", delta, err)
 		}
 
-		left, err := eng.Mul(ctx, nil, fm.Fib, fn1.Fib, arith.MulOpts{})
+		left, err := eng.Mul(ctx, nil, fm.Fib, fn1.Fib, propertyMulOpts())
 		if err != nil {
 			rt.Fatalf("Mul left: %v", err)
 		}
-		right, err := eng.Mul(ctx, nil, fm1.Fib, fn.Fib, arith.MulOpts{})
+		right, err := eng.Mul(ctx, nil, fm1.Fib, fn.Fib, propertyMulOpts())
 		if err != nil {
 			rt.Fatalf("Mul right: %v", err)
 		}
@@ -148,11 +153,11 @@ func TestAddition_Rapid(t *testing.T) {
 			rt.Fatalf("F(n+1): %v", err)
 		}
 
-		t1, err := eng.Mul(ctx, nil, fm.Fib, fnNext.Fib, arith.MulOpts{})
+		t1, err := eng.Mul(ctx, nil, fm.Fib, fnNext.Fib, propertyMulOpts())
 		if err != nil {
 			rt.Fatalf("Mul1: %v", err)
 		}
-		t2, err := eng.Mul(ctx, nil, fmPrev.Fib, fn.Fib, arith.MulOpts{})
+		t2, err := eng.Mul(ctx, nil, fmPrev.Fib, fn.Fib, propertyMulOpts())
 		if err != nil {
 			rt.Fatalf("Mul2: %v", err)
 		}
@@ -178,15 +183,15 @@ func TestPell_Rapid(t *testing.T) {
 		if err != nil {
 			rt.Fatalf("pair(%d): %v", n, err)
 		}
-		l2, err := eng.Sqr(ctx, nil, res.Lucas, arith.MulOpts{})
+		l2, err := eng.Sqr(ctx, nil, res.Lucas, propertyMulOpts())
 		if err != nil {
 			rt.Fatalf("Sqr(L): %v", err)
 		}
-		f2, err := eng.Sqr(ctx, nil, res.Fib, arith.MulOpts{})
+		f2, err := eng.Sqr(ctx, nil, res.Fib, propertyMulOpts())
 		if err != nil {
 			rt.Fatalf("Sqr(F): %v", err)
 		}
-		fiveF2, err := eng.Mul(ctx, nil, f2, arith.Nat{5}, arith.MulOpts{})
+		fiveF2, err := eng.Mul(ctx, nil, f2, arith.Nat{5}, propertyMulOpts())
 		if err != nil {
 			rt.Fatalf("5*F^2: %v", err)
 		}
@@ -241,6 +246,54 @@ func TestFastMatrixParity_Rapid(t *testing.T) {
 		}
 		if rf.Fib.Cmp(arith.Add(nil, r1.Fib, r2.Fib)) != 0 {
 			rt.Fatalf("recurrence failed at n=%d", n)
+		}
+	})
+}
+
+// TestNTTParity_Rapid exercises Tier 3 NTT (3x64-bit Garner CRT) alongside
+// Tier 2 Fermat FFT against a pure Karatsuba baseline (FFTThreshold=Disabled).
+func TestNTTParity_Rapid(t *testing.T) {
+	t.Parallel()
+	nttEng := arith.NewEngine(arith.EngineConfig{
+		Workers:           2,
+		FFTThresholdBits:  1024,
+		NTTThresholdLimbs: 64,
+	})
+	t.Cleanup(func() { _ = nttEng.Close() })
+	refEng := arith.NewEngine(arith.EngineConfig{
+		Workers:          2,
+		FFTThresholdBits: arith.ThresholdDisabled,
+	})
+	t.Cleanup(func() { _ = refEng.Close() })
+
+	nttRunner := NewRunner(nttEng)
+	refRunner := NewRunner(refEng)
+	ctx := context.Background()
+
+	rapid.Check(t, func(rt *rapid.T) {
+		n := rapid.Uint64Range(6_000, 25_000).Draw(rt, "n")
+		nttOpts := Options{
+			Algo:              AlgorithmFast,
+			Sequence:          SequencePair,
+			ParallelThreshold: 2048,
+			FFTThreshold:      1024,
+		}
+		refOpts := Options{
+			Algo:              AlgorithmFast,
+			Sequence:          SequencePair,
+			ParallelThreshold: 2048,
+			FFTThreshold:      ThresholdDisabled,
+		}
+		got, err := nttRunner.Calculate(ctx, n, nttOpts, nil)
+		if err != nil {
+			rt.Fatalf("NTT pair(%d): %v", n, err)
+		}
+		want, err := refRunner.Calculate(ctx, n, refOpts, nil)
+		if err != nil {
+			rt.Fatalf("Karatsuba pair(%d): %v", n, err)
+		}
+		if got.Fib.Cmp(want.Fib) != 0 || got.Lucas.Cmp(want.Lucas) != 0 {
+			rt.Fatalf("Tier 3 NTT vs Karatsuba mismatch at n=%d", n)
 		}
 	})
 }

@@ -3,6 +3,18 @@ export PATH := /usr/local/cuda-13.0/bin:/usr/local/cuda/bin:$(PATH)
 NVCC      ?= nvcc
 CXX       ?= g++
 READELF   ?= readelf
+TARGET_ARCH ?= $(shell uname -m)
+
+ifeq ($(TARGET_ARCH),x86_64)
+HOST_ARCH_CXXFLAGS := -march=x86-64-v3 -mno-avx512f
+else ifeq ($(TARGET_ARCH),aarch64)
+HOST_ARCH_CXXFLAGS := -march=armv8.2-a
+else ifeq ($(TARGET_ARCH),arm64)
+HOST_ARCH_CXXFLAGS := -march=armv8.2-a
+else
+$(error unsupported TARGET_ARCH '$(TARGET_ARCH)' (supported: x86_64, aarch64))
+endif
+
 BUILD_DIR := ../../build
 OBJ_DIR   := $(BUILD_DIR)/cuda-obj
 COV_DIR   := $(BUILD_DIR)/cuda-cov-host
@@ -29,7 +41,7 @@ NVCC_TEST_FLAGS := $(NVCC_COMMON_FLAGS) $(TEST_ARCH_FLAGS)
 HOST_CXXFLAGS := -std=c++20 -O2 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
 	-pthread -Wall -Wextra -Werror -I../common -Iinclude
 
-HOST_REL_CXXFLAGS := -std=c++20 -O3 -march=x86-64-v3 -mno-avx512f -pthread -Wall -Wextra -Werror \
+HOST_REL_CXXFLAGS := -std=c++20 -O3 $(HOST_ARCH_CXXFLAGS) -pthread -Wall -Wextra -Werror \
 	-I../common -Iinclude
 
 COMMON_HDRS := $(wildcard ../common/*.hpp) $(wildcard include/*.cuh) $(wildcard include/*.hpp)
@@ -38,7 +50,7 @@ BIN         := $(BUILD_DIR)/fibtitan-cuda
 TEST_DEV    := $(BUILD_DIR)/test_cuda_leaf_device
 TEST_HOST   := $(BUILD_DIR)/test_cuda_leaf_host
 
-.PHONY: all release remote-build check-ptxas-spill test test-device test-host test-sanitizer coverage-host clean
+.PHONY: all release remote-build check-ptxas-spill test test-device test-host test-sanitizer test-sanitizer-full coverage-host clean
 
 all: $(BIN)
 
@@ -58,9 +70,11 @@ $(OBJ_DIR)/%.o: src/%.cu $(COMMON_HDRS) | $(OBJ_DIR)
 
 $(BIN): $(CUDA_OBJS)
 	$(NVCC) -std=c++20 -O3 --cudart static $(CUDA_ARCH_FLAGS) $^ -Xlinker -lpthread -o $@
-	@if objdump -d $@ | grep -q 'zmm'; then \
-		echo "ERROR: AVX-512 zmm instruction found in $@" >&2; \
-		exit 1; \
+	@if [ "$(TARGET_ARCH)" = "x86_64" ]; then \
+		if objdump -d $@ | grep -q 'zmm'; then \
+			echo "ERROR: AVX-512 zmm instruction found in $@" >&2; \
+			exit 1; \
+		fi; \
 	fi
 	@if ! printf ' 0x0000000000000001 (NEEDED) Shared library: [libaio.so.1]\n' | grep -qE '$(FORBIDDEN_NEEDED_RE)'; then \
 		echo "ERROR: PROTO-04 negative check failed (readelf -d filter must reject libaio.so.1)" >&2; \
@@ -101,10 +115,17 @@ test-device: $(TEST_DEV)
 
 test: test-host test-device
 
+# Interactive gate runs full memcheck + --quick racecheck/initcheck to stay within
+# local gate latency; use test-sanitizer-full for exhaustive un-flagged racecheck/initcheck.
 test-sanitizer: $(TEST_DEV)
 	compute-sanitizer --tool memcheck --error-exitcode=1 $(TEST_DEV)
 	compute-sanitizer --tool racecheck --error-exitcode=1 $(TEST_DEV) --quick
 	compute-sanitizer --tool initcheck --error-exitcode=1 $(TEST_DEV) --quick
+
+test-sanitizer-full: $(TEST_DEV)
+	compute-sanitizer --tool memcheck --error-exitcode=1 $(TEST_DEV)
+	compute-sanitizer --tool racecheck --error-exitcode=1 $(TEST_DEV)
+	compute-sanitizer --tool initcheck --error-exitcode=1 $(TEST_DEV)
 
 coverage-host:
 	@bash -euo pipefail -c '\
@@ -134,6 +155,7 @@ coverage-host:
 			printf "%.2f", (100.0 * hit) / tot; \
 		}'\'' "$(COV_DIR)"/*cuda_leaf_15smooth.cuh.gcov "$(COV_DIR)"/*cuda_worker_host.hpp.gcov); \
 	echo "CUDA host line coverage (cuda_leaf_15smooth.cuh + cuda_worker_host.hpp): $${pct}% (required strictly > 90.0%)"; \
+	echo "Note: gcov instruments host C++ headers only; PTX device kernels (cuda_leaf_15smooth.cu) are qualified by test-device, check-ptxas-spill (0 spill), and compute-sanitizer."; \
 	if ! awk -v p="$$pct" "BEGIN { exit !(p > 90.0) }"; then \
 		echo "ERROR: CUDA host coverage $${pct}% does not exceed 90.0%"; \
 		grep -n "#####" "$(COV_DIR)"/*cuda_leaf_15smooth.cuh.gcov "$(COV_DIR)"/*cuda_worker_host.hpp.gcov || true; \

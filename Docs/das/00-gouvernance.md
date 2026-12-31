@@ -14,7 +14,7 @@
 |---|---|---|
 | **Code solution (portefeuille)** | [À_ENTRER: code_solution_portefeuille] *(identifiant technique dépôt : `agbruneau/Fibonacci`, modules Go `github.com/agbruneau/Fib/*`)* | [`README.md`](../../README.md) · `[VÉRIFIÉ]` |
 | **Nom de la solution** | `Plateforme Fib (agbruneau/Fibonacci)` | [`Docs/SAD.md`](../SAD.md) §0.1 · `[VÉRIFIÉ]` |
-| **Version du schéma DAS** | `2027.1-final` (`output_root`: `Docs/das/`) | [`DAS - Document Architecture Solution.md`](../../DAS%20-%20Document%20Architecture%20Solution.md) · `[VÉRIFIÉ]` |
+| **Version du schéma DAS** | `2027.1-final` (`output_root`: `Docs/das/`) | [`Docs/das/INDEX.md`](INDEX.md) · `[VÉRIFIÉ]` |
 | **Baseline architecturale de référence** | [`Docs/SAD.md`](../SAD.md) v`3.0.0` (`2026-12-31`, profil `GREENFIELD` déterministe) | [`Docs/SAD.md`](../SAD.md) · `[VÉRIFIÉ]` |
 | **Statut d'approbation du DAS** | Consolidé — **Vague 3b** (chapitres `00` à `12` et annexes `A1` à `A4` rédigés ; synthèse `0.2` complétée ; prêt pour revue comité) · [À_ENTRER: statut_approbation_comite_et_date_cible] | Absent du dépôt individuel |
 | **Mainteneur principal & Architecte** | André-Guy Bruneau (`agbruneau`), Mainteneur principal et *Solutions Architect* | [`Docs/SAD.md`](../SAD.md) §0.1, [`LICENSE`](../../LICENSE) · `[VÉRIFIÉ]` |
@@ -39,22 +39,22 @@ Extrait vérifié du dépôt principal (`[VÉRIFIÉ]` via `git log -n 10 --date=
 
 | Révision (hash) | Date | Auteur | Objet vérifié dans l'historique Git |
 |---|---|---|---|
+| `acab093` | `2026-12-31` | `agbruneau` | `docs(das): regenerate consolidated HTML and PDF editions for FibColab v1.0.0` |
+| `6864878` | `2026-12-31` | `agbruneau` | `feat(colab): release FibColab v1.0.0 and sync monorepo docs and DAS` |
+| `8c29788` | `2026-12-31` | `agbruneau` | `docs(das): add consolidated HTML and PDF editions of DAS 2027` |
+| `ce79976` | `2026-12-31` | `agbruneau` | `docs(das): author complete DAS 2027 solution architecture dossier` |
 | `94e5364` | `2026-12-31` | `agbruneau` | `Create DAS - Document Architecture Solution.md` |
 | `4ae857a` | `2026-12-31` | `agbruneau` | `docs(repo): fix residual semaphore, GoDoc, Fermat threshold, and API count drift` |
 | `358a1df` | `2026-12-31` | `agbruneau` | `docs(architecture): deep audit and final revision of Docs/ corpus` |
 | `08e566b` | `2026-12-31` | `agbruneau` | `docs(cpu): align .env.example, CONTRIBUTING.md, and README.md with v6.0.0` |
 | `4745e15` | `2026-12-31` | `agbruneau` | `docs(gpu): deep audit and final revision of GPU/docs corpus` |
 | `6377b25` | `2026-12-31` | `agbruneau` | `docs(cpu): audit and finalize CPU/docs corpus against FibCalc v6.0.0` |
-| `5a49365` | `2026-12-31` | `agbruneau` | `docs(gpu,repo): add full GPU/docs corpus and replace Architecture/ with high-level Docs/` |
-| `1539ca5` | `2026-12-30` | `agbruneau` | `fix(cockpit,docs): harden Cockpit CLI/API/WSL2/UI and align SAD v2.2.0 with repo` |
-| `6a032b7` | `2026-12-30` | `agbruneau` | `feat(repo): integrate CPU v6 (ADR-0019) across Cockpit, Colab, formal, SAD, and shared docs` |
-| `9bd667d` | `2026-12-30` | `agbruneau` | `New CPU` |
 
 ---
 
 ## 0.2. Synthèse exécutive
 
-**Verdict architectural.** La plateforme `Fib` ([`agbruneau/Fibonacci`](../../README.md)) répond au calcul exact de $F(N)$ et $L(N)$ jusqu'à $N = 2{,}5 \times 10^{18}$ (`MaxBitlen = 2^61`) sur un poste souverain local fonctionnant **`100 %` hors-ligne à `0 CU / 0 USD`** (`RTO = 0` sur panne WAN), avec parité cryptographique `SHA-256` `64/64` mesurée jusqu'à `F(500B)` Out-of-Core (`25 min 33,7 s`, `0 o` résiduel `D-08`) et attestation `TitanCert v1.1/v1.2` vérifiable en `8–10 ms` y compris dans un navigateur hors-ligne (`titancert-wasm`). L'architecture repose sur `31` ADRs immuables (`10` Solution + `21` locales), `12` invariants (`INV-01..12`), `12` scénarios de qualité (`QAS-01..12`), `12` menaces maîtrisées (`THR-01..12`) et une pyramide de vérification locale en `< 60 s` (`42/42` preuves `Z3 5.4.1`, `3` modèles `TLA+ TLC 1.8.0`, `14/14` mutations `-overlay`, `0` CVE).
+**Verdict architectural.** La plateforme `Fib` ([`agbruneau/Fibonacci`](../../README.md)) répond au calcul exact de $F(N)$ et $L(N)$ jusqu'à $N = 2{,}5 \times 10^{18}$ (`MaxBitlen = 2^61`) sur un poste souverain local fonctionnant **`100 %` hors-ligne à `0 CU / 0 USD`** (`RTO = 0` sur panne WAN), avec parité cryptographique `SHA-256` `64/64` mesurée jusqu'à `F(500B)` Out-of-Core (`25 min 33,7 s`, `0 o` résiduel `D-08`) et attestation `TitanCert v1.1/v1.2` vérifiable en `8–10 ms` y compris dans un navigateur hors-ligne (`titancert-wasm`). L'architecture repose sur `31` ADRs immuables (`10` Solution + `21` locales), `12` invariants (`INV-01..12`), `12` scénarios de qualité (`QAS-01..12`), `12` menaces maîtrisées (`THR-01..12`) et une pyramide de vérification locale en `< 60 s` (`55/55` preuves `Z3 5.4.1`, `3` modèles `TLA+ TLC 1.8.0` + témoin négatif `SharedBug`, `14/14` mutations `-overlay`, `0` CVE).
 
 ### 0.2.1. Décision sollicitée au comité d'approbation
 

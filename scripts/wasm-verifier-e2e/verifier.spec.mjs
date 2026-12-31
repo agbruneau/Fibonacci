@@ -11,9 +11,9 @@ import { createRequire } from 'node:module';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..', '..');
 const require = createRequire(import.meta.url);
-const { test, expect } = require(
-  path.resolve(repoRoot, 'Cockpit', 'web', 'node_modules', '@playwright', 'test'),
-);
+const localPw = path.resolve(__dirname, 'node_modules', '@playwright', 'test');
+const fallbackPw = path.resolve(repoRoot, 'Cockpit', 'web', 'node_modules', '@playwright', 'test');
+const { test, expect } = require(fs.existsSync(localPw) ? localPw : fallbackPw);
 
 const verifierDir = path.resolve(repoRoot, 'GPU', 'build', 'verifier');
 const contractsDir = path.resolve(repoRoot, 'GPU', 'contracts');

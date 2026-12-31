@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1452,5 +1454,77 @@ func TestColabCLICoverageEdgeBranches(t *testing.T) {
 	}
 	if ParseVersionOutput("Version: custom-dev\n") != "custom-dev" {
 		t.Errorf("ParseVersionOutput non-semver fallback failed")
+	}
+}
+
+func TestResolvePrivateStateDir(t *testing.T) {
+	// Windows WSL2 path via XDG_RUNTIME_DIR.
+	var calls [][]string
+	winXDG, err := ResolvePrivateStateDir(t.Context(), "windows", func(_ context.Context, bin string, args []string) (string, string, int, error) {
+		calls = append(calls, append([]string{bin}, args...))
+		if slices.Contains(args, "XDG_RUNTIME_DIR") {
+			return "/run/user/1000\n", "", 0, nil
+		}
+		return "", "", 0, nil
+	})
+	if err != nil || winXDG != "/run/user/1000/fibcolab" {
+		t.Fatalf("ResolvePrivateStateDir(win XDG) = (%q, %v)", winXDG, err)
+	}
+	if len(calls) < 2 || !slices.Contains(calls[1], "0700") {
+		t.Errorf("expected mkdir -p -m 0700 call, got %v", calls)
+	}
+
+	// Windows WSL2 fallback to HOME/.cache when XDG_RUNTIME_DIR is unset.
+	winHome, err := ResolvePrivateStateDir(t.Context(), "windows", func(_ context.Context, _ string, args []string) (string, string, int, error) {
+		if slices.Contains(args, "XDG_RUNTIME_DIR") {
+			return "", "", 1, nil
+		}
+		if slices.Contains(args, "HOME") {
+			return "/home/alice\n", "", 0, nil
+		}
+		return "", "", 0, nil
+	})
+	if err != nil || winHome != "/home/alice/.cache/fibcolab" {
+		t.Fatalf("ResolvePrivateStateDir(win HOME) = (%q, %v)", winHome, err)
+	}
+
+	// Windows error paths (missing HOME, unsafe HOME, mkdir failure).
+	if _, err := ResolvePrivateStateDir(t.Context(), "windows", func(_ context.Context, _ string, _ []string) (string, string, int, error) {
+		return "", "no env", 1, nil
+	}); !errors.Is(err, ErrTransport) {
+		t.Errorf("expected ErrTransport on printenv failure, got %v", err)
+	}
+	if _, err := ResolvePrivateStateDir(t.Context(), "windows", func(_ context.Context, _ string, args []string) (string, string, int, error) {
+		if slices.Contains(args, "HOME") {
+			return "/home/../evil\n", "", 0, nil
+		}
+		return "", "", 1, nil
+	}); !errors.Is(err, ErrTransport) {
+		t.Errorf("expected ErrTransport on unsafe HOME, got %v", err)
+	}
+	if _, err := ResolvePrivateStateDir(t.Context(), "windows", func(_ context.Context, _ string, args []string) (string, string, int, error) {
+		if slices.Contains(args, "XDG_RUNTIME_DIR") {
+			return "/run/user/1000\n", "", 0, nil
+		}
+		if slices.Contains(args, "/usr/bin/mkdir") {
+			return "", "perm denied", 1, nil
+		}
+		return "", "", 0, nil
+	}); !errors.Is(err, ErrTransport) {
+		t.Errorf("expected ErrTransport on mkdir failure, got %v", err)
+	}
+
+	// Native POSIX resolution via XDG_RUNTIME_DIR (only when running on POSIX paths).
+	if runtime.GOOS != "windows" {
+		tmp := t.TempDir()
+		t.Setenv("XDG_RUNTIME_DIR", tmp)
+		got, err := ResolvePrivateStateDir(t.Context(), "linux", nil)
+		if err != nil || got != filepath.Join(tmp, "fibcolab") {
+			t.Fatalf("ResolvePrivateStateDir(linux) = (%q, %v)", got, err)
+		}
+		info, stErr := os.Stat(got)
+		if stErr != nil || info.Mode().Perm() != 0o700 {
+			t.Errorf("expected 0700 dir mode, got %v (err=%v)", info, stErr)
+		}
 	}
 }

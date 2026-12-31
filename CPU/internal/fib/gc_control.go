@@ -27,7 +27,10 @@ var (
 )
 
 // GCController manages Go garbage collection settings during intensive
-// calculations via its panic-safe WithGC method.
+// calculations via its panic-safe WithGC method. Each instance is designed for
+// single-goroutine ownership; WithGC additionally guards defer gc.end() on
+// gc.begin() winning the atomic CAS so concurrent calls on a shared instance
+// cannot prematurely pair end() and leak GOGC=-1.
 type GCController struct {
 	mode          GCMode
 	n             uint64
@@ -56,10 +59,12 @@ func NewGCController(mode GCMode, n uint64, logger *slog.Logger) *GCController {
 }
 
 // WithGC executes fn under GC control, disabling GC for active controllers and
-// guaranteeing restoration on return or panic.
+// guaranteeing restoration on return or panic. Only the goroutine whose begin()
+// wins the atomic CAS registers defer gc.end(), eliminating shared-instance leaks.
 func (gc *GCController) WithGC(fn func() error) error {
-	gc.begin()
-	defer gc.end()
+	if gc.begin() {
+		defer gc.end()
+	}
 	return fn()
 }
 
@@ -75,9 +80,9 @@ func applyOrRaiseSafeLimitLocked(n uint64) {
 	}
 }
 
-func (gc *GCController) begin() {
+func (gc *GCController) begin() bool {
 	if gc == nil || !gc.active || !gc.begun.CompareAndSwap(false, true) {
-		return
+		return false
 	}
 
 	gcGlobalMu.Lock()
@@ -106,6 +111,7 @@ func (gc *GCController) begin() {
 			slog.Uint64("heap_alloc_bytes", startHeap),
 		)
 	}
+	return true
 }
 
 func (gc *GCController) end() {

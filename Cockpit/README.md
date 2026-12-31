@@ -101,5 +101,6 @@ make check
 
 ## Références
 
+- Architecture technique détaillée : [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 - Guide du monorepo `Fib` : [`../README.md`](../README.md)
 - Moteurs pilotés en boîte noire : [`../CPU/README.md`](../CPU/README.md) · [`../GPU/README.md`](../GPU/README.md) · [`../Colab/README.md`](../Colab/README.md) ([`Colab/docs/ARCH.md`](../Colab/docs/ARCH.md), [`Colab/docs/CONTRACTS.md`](../Colab/docs/CONTRACTS.md))

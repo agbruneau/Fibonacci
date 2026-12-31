@@ -20,6 +20,12 @@
 (define-fun maxHalfInt64 () (_ BitVec 64) (bvudiv mathMaxInt64 #x0000000000000002))
 (define-fun maxThirdInt64 () (_ BitVec 64) (bvudiv mathMaxInt64 #x0000000000000003))
 
+(define-fun minU64 ((a (_ BitVec 64)) (b (_ BitVec 64))) (_ BitVec 64)
+  (ite (bvule a b) a b))
+
+(define-fun maxU64 ((a (_ BitVec 64)) (b (_ BitVec 64))) (_ BitVec 64)
+  (ite (bvuge a b) a b))
+
 ; Go: saturatingDouble (CPU/internal/fib/gc_control.go)
 (define-fun saturatingDouble ((v (_ BitVec 64))) (_ BitVec 64)
   (ite (bvugt v maxHalfInt64)
@@ -50,6 +56,41 @@
 (define-fun maxInt64 ((a (_ BitVec 64)) (b (_ BitVec 64))) (_ BitVec 64)
   (ite (bvsge a b) a b))
 
+; Go: EstimateMemory integer core (CPU/internal/fib/budget.go:55-80), using all 12 locked constants (0 dead constants)
+(define-fun estimateStateBytes ((bytesPerFib (_ BitVec 64))) (_ BitVec 64)
+  (ite (bvult bytesPerFib GO_NTTBudgetKneeBytes)
+       (satMul bytesPerFib GO_stateMultiplier)
+       (maxU64 (satMul GO_NTTBudgetKneeBytes GO_stateMultiplier)
+               (satMul bytesPerFib GO_nttStateMultiplier))))
+
+(define-fun estimateFFTBytes ((bytesPerFib (_ BitVec 64))) (_ BitVec 64)
+  (ite (bvult bytesPerFib GO_NTTBudgetKneeBytes)
+       (satMul bytesPerFib GO_fftBufferMultiplier)
+       (maxU64 (satMul GO_NTTBudgetKneeBytes GO_fftBufferMultiplier)
+               (satMul bytesPerFib GO_nttFFTMultiplier))))
+
+(define-fun estimateOverheadLin ((bytesPerFib (_ BitVec 64))) (_ BitVec 64)
+  (ite (bvult bytesPerFib GO_NTTBudgetKneeBytes)
+       (satMul bytesPerFib GO_overheadLinearMultiplier)
+       (satMul GO_NTTBudgetKneeBytes GO_overheadLinearMultiplier)))
+
+(define-fun estimateCacheBytes ((bytesPerFib (_ BitVec 64))) (_ BitVec 64)
+  (minU64 (satMul bytesPerFib GO_cacheMultiplier) GO_cacheMaxBytes))
+
+(define-fun estimateOverheadBytes ((bytesPerFib (_ BitVec 64)) (n (_ BitVec 64))) (_ BitVec 64)
+  (let ((poolWarm (minU64 (satMul bytesPerFib GO_overheadPoolWarmMultiplier) GO_overheadPoolWarmMaxBytes)))
+    (let ((base (satAdd (estimateOverheadLin bytesPerFib) poolWarm)))
+      (ite (bvugt n GO_MaxFibUint64)
+           (satAdd base GO_baselineBytes)
+           base))))
+
+(define-fun estimateMemoryTotal ((bytesPerFib (_ BitVec 64)) (n (_ BitVec 64))) (_ BitVec 64)
+  (satAdd
+    (satAdd
+      (satAdd (estimateStateBytes bytesPerFib) (estimateFFTBytes bytesPerFib))
+      (estimateCacheBytes bytesPerFib))
+    (estimateOverheadBytes bytesPerFib n)))
+
 ; Shared symbolic declarations (cleared assertions between checks via reset-assertions)
 (declare-const u (_ BitVec 64))
 (declare-const v (_ BitVec 64))
@@ -58,6 +99,8 @@
 (declare-const c (_ BitVec 64))
 (declare-const x (_ BitVec 64))
 (declare-const y (_ BitVec 64))
+(declare-const n1 (_ BitVec 64))
+(declare-const n2 (_ BitVec 64))
 
 ; 1. saturatingDouble: bounds [0, MaxInt64], exactness/saturation (incl. mask non-truncation), monotonicity
 (assert (let ((du  (saturatingDouble u))
@@ -87,7 +130,7 @@
 (check-sat)
 (reset-assertions)
 
-; 3. satMul: exact saturation min(a*b, MaxUint64) across all budget.go constants
+; 3. satMul: exact saturation min(a*b, MaxUint64) across all budget.go constants + universal threshold equivalence
 (assert (not (and
   (= (satMul a #x0000000000000000) #x0000000000000000)
   (= (satMul #x0000000000000000 a) #x0000000000000000)
@@ -108,6 +151,32 @@
   (let ((mnf (satMul a GO_nttFFTMultiplier)) (pnf (bvmul ((_ zero_extend 64) a) ((_ zero_extend 64) GO_nttFFTMultiplier))))
     (ite (bvule pnf ((_ zero_extend 64) mathMaxUint64)) (= ((_ zero_extend 64) mnf) pnf) (= mnf mathMaxUint64)))
 )))
+(check-sat)
+(reset-assertions)
+
+; 3b. Symbolic satMul universal proof on BV16 (exact bit-for-bit model of the Go algorithm a > Max/b)
+;     + 64-bit boundary exactness for all symbolic b > 0 at a = 0, a = 1, a = MaxUint64/b, a = MaxUint64/b + 1.
+(declare-const a16 (_ BitVec 16))
+(declare-const b16 (_ BitVec 16))
+(define-fun satMul16 ((x16 (_ BitVec 16)) (y16 (_ BitVec 16))) (_ BitVec 16)
+  (ite (or (= x16 #x0000) (= y16 #x0000))
+       #x0000
+       (ite (bvugt x16 (bvudiv #xffff y16))
+            #xffff
+            (bvmul x16 y16))))
+(assert (let ((got (satMul16 a16 b16))
+              (p32 (bvmul ((_ zero_extend 16) a16) ((_ zero_extend 16) b16))))
+  (not (ite (bvule p32 #x0000ffff)
+            (= ((_ zero_extend 16) got) p32)
+            (= got #xffff)))))
+(check-sat)
+(reset-assertions)
+
+(assert (bvugt b #x0000000000000000))
+(assert (not (and
+  (= (satMul #x0000000000000000 b) #x0000000000000000)
+  (= (satMul #x0000000000000001 b) b)
+  (=> (bvugt b #x0000000000000001) (= (satMul mathMaxUint64 b) mathMaxUint64)))))
 (check-sat)
 (reset-assertions)
 
@@ -135,4 +204,37 @@
       (bvsle out mathMaxInt64)
       (bvsge out sysLim)
       (bvsge out estLim))))))
+(check-sat)
+(reset-assertions)
+
+; 6a. EstimateMemory integer core (CPU/internal/fib/budget.go): single-input component dominance & caps
+(assert (let ((sx (estimateStateBytes x))
+              (fx (estimateFFTBytes x))
+              (cx (estimateCacheBytes x))
+              (ox (estimateOverheadBytes x n1))
+              (tx (estimateMemoryTotal x n1)))
+  (not (and
+    (bvuge tx sx)
+    (bvuge tx fx)
+    (bvuge tx cx)
+    (bvuge tx ox)
+    (bvule cx GO_cacheMaxBytes)))))
+(check-sat)
+(reset-assertions)
+
+; 6b. EstimateMemory component monotonicity across Fermat/NTT regimes and knee GO_NTTBudgetKneeBytes
+;     (combined with satAdd monotonicity proved in check #2 => global monotonicity of EstimateMemory)
+(assert (bvule x y))
+(assert (not (and
+  (bvule (estimateStateBytes x) (estimateStateBytes y))
+  (bvule (estimateFFTBytes x) (estimateFFTBytes y))
+  (bvule (estimateOverheadLin x) (estimateOverheadLin y)))))
+(check-sat)
+(reset-assertions)
+
+(assert (bvule x y))
+(assert (bvule n1 n2))
+(assert (not (and
+  (bvule (estimateCacheBytes x) (estimateCacheBytes y))
+  (bvule (estimateOverheadBytes x n1) (estimateOverheadBytes y n2)))))
 (check-sat)

@@ -2,6 +2,10 @@ package adapters_test
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -717,7 +721,21 @@ func TestRunnerErrorBranchesAndEdgeCases(t *testing.T) {
 			t.Fatal(wErr)
 		}
 	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	certDigest := sha256.Sum256([]byte("gpu-cpu-test-cert"))
+	sigMsg := make([]byte, 0, len("FIBTITAN-SIG-V1")+len(pub)+len(certDigest))
+	sigMsg = append(sigMsg, "FIBTITAN-SIG-V1"...)
+	sigMsg = append(sigMsg, pub...)
+	sigMsg = append(sigMsg, certDigest[:]...)
+	validSigHex := hex.EncodeToString(ed25519.Sign(priv, sigMsg))
+	validPubHex := hex.EncodeToString(pub)
+	validHashHex := hex.EncodeToString(certDigest[:])
+
 	var logCount int
+	var emitForgedSig bool
 	rFB := adapters.New(fbRepo, art).WithTestConfig("windows", func(_ context.Context, spec adapters.ProcessSpec) adapters.ProcessResult {
 		if spec.OnStdoutLine != nil {
 			spec.OnStdoutLine("line-out")
@@ -729,7 +747,10 @@ func TestRunnerErrorBranchesAndEdgeCases(t *testing.T) {
 			return adapters.ProcessResult{ExitCode: 4, Stdout: []byte(`{"os":"windows","ok":true}`), Stderr: "partial fail"}
 		}
 		if slices.Contains(spec.Args, "calc") {
-			return adapters.ProcessResult{Stdout: []byte(`{"n":10,"regime":"R2","engine":"cpu","bitlen":6,"limbs":1,"fibc_sha256":"aa","sci":"5.5e+1","sci_precision":7,"disk_released":true,"certificate":{"cert_version":"1.1","ed25519_sig":"sig"}}`)}
+			if emitForgedSig {
+				return adapters.ProcessResult{Stdout: []byte(`{"n":10,"regime":"R2","engine":"cpu","bitlen":6,"limbs":1,"fibc_sha256":"aa","sci":"5.5e+1","sci_precision":7,"disk_released":true,"certificate":{"cert_version":"1.1","cert_sha256":"` + validHashHex + `","ed25519_pubkey":"` + validPubHex + `","ed25519_sig":"sig"}}`)}
+			}
+			return adapters.ProcessResult{Stdout: []byte(`{"n":10,"regime":"R2","engine":"cpu","bitlen":6,"limbs":1,"fibc_sha256":"aa","sci":"5.5e+1","sci_precision":7,"disk_released":true,"certificate":{"cert_version":"1.1","cert_sha256":"` + validHashHex + `","ed25519_pubkey":"` + validPubHex + `","ed25519_sig":"` + validSigHex + `"}}`)}
 		}
 		return adapters.ProcessResult{Stdout: []byte(`{"ok":true}`)}
 	}, adapters.BinaryOverrides{WSLBin: "wsl.exe"})
@@ -742,7 +763,12 @@ func TestRunnerErrorBranchesAndEdgeCases(t *testing.T) {
 		OnLog: func(_, _ string) { logCount++ },
 	})
 	if gCPU.Status != domain.JobStatusCompleted || gCPU.Ed25519Verified == nil || !*gCPU.Ed25519Verified {
-		t.Errorf("unexpected gpu:cpu result: %+v", gCPU)
+		t.Errorf("unexpected gpu:cpu valid Ed25519 result: %+v", gCPU)
+	}
+	emitForgedSig = true
+	gCPUForged := rFB.ExecuteTarget(t.Context(), "j_fb3", domain.CreateJobRequestDTO{N: "10"}, domain.TargetSpecDTO{TargetID: domain.TargetGPUCPU}, adapters.ExecutionCallbacks{})
+	if gCPUForged.Status != domain.JobStatusCompleted || gCPUForged.Ed25519Verified == nil || *gCPUForged.Ed25519Verified {
+		t.Errorf("expected forged Ed25519 signature to report Ed25519Verified=false, got: %+v", gCPUForged)
 	}
 	if logCount == 0 {
 		t.Error("expected OnLog callback invocations")

@@ -212,6 +212,12 @@ function renderFrameResult(container, res) {
 
   if (res.merkle_proof) {
     container.append(makeMerkleProofBox(res.merkle_proof));
+  } else if (res.merkle_proof_omitted_reason) {
+    const notice = document.createElement('div');
+    notice.className = 'notice-box';
+    notice.dataset.testid = 'merkle-proof-omitted-notice';
+    notice.textContent = res.merkle_proof_omitted_reason;
+    container.append(notice);
   }
 }
 

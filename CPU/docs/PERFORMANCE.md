@@ -8,7 +8,7 @@ Reference qualification host (`2026-12-30`, J7): `Intel Core Ultra 9 275HX` (24 
 
 ## Regression Baseline (`docs/audits/bench-baseline.txt`)
 
-[`docs/audits/bench-baseline.txt`](audits/bench-baseline.txt) is the committed authentic J7 (`2026-12-30`) non-regression baseline for `./internal/fib/` (`BenchmarkFibonacci/(FastDoubling|MatrixExp)/(100K|1M|10M)`), generated via `make bench-baseline` (`1×` warm-up discarded, then `-count=8 -benchtime=3x` on `go1.27.5 linux/amd64`, `GOMAXPROCS=24`).
+[`docs/audits/bench-baseline.txt`](audits/bench-baseline.txt) is the committed authentic J7 (`2026-12-30`) non-regression baseline for `./internal/fib/` (`BenchmarkFibonacci/(FastDoubling|MatrixExp)/(100K|1M|10M)`). Subsequent baseline refreshes via `make bench-baseline` use `1×` isolated warm-up per sub-benchmark (`BenchmarkFibonacci` creates a dedicated `arith.Engine` inside each `b.Run` to avoid cross-sub-benchmark `sync.Pool` leakage) and `-count=8 -benchtime=500ms` (replacing the historical J7 `-benchtime=3x` window that exhibited `±42–58%` scheduler jitter on `100K`).
 
 Refresh the baseline from `CPU/` (POSIX / WSL2):
 
@@ -19,8 +19,7 @@ cd CPU && make bench-baseline
 Compare local changes against the baseline with `benchstat` (version pinned in [`scripts/tools.env`](../scripts/tools.env)):
 
 ```bash
-go test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp)/(100K|1M|10M)$' -benchmem -run='^$' -count=1 -benchtime=1x ./internal/fib/ > /dev/null
-go test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp)/(100K|1M|10M)$' -benchmem -run='^$' -count=8 -benchtime=3x ./internal/fib/ > /tmp/new.txt
+go test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp)/(100K|1M|10M)$' -benchmem -run='^$' -count=8 -benchtime=500ms ./internal/fib/ > /tmp/new.txt
 go run golang.org/x/perf/cmd/benchstat@v0.0.0-20260825160852-19be9d8e6c70 docs/audits/bench-baseline.txt /tmp/new.txt
 ```
 
@@ -67,15 +66,15 @@ The 20 `amd64` BMI2/ADX assembly kernels ported into `internal/arith/ntt_amd64.s
 
 ## Large-Scale ADR-0017 Oracles (`1B..100B`)
 
-Measured on Windows 11 `go1.27.5` (`-algo fast -format bin -o <tmp.fibc>`, J7 qualification `2026-12-30`), all matching the canonical `"FIBC"` v1 `SHA-256` 64/64 against `GPU/` (`FibTitan` CUDA):
+Single-run (`n = 1`) qualification measurements on Windows 11 `go1.27.5` (`-algo fast -format bin -o <tmp.fibc>`, J7 qualification `2026-12-30`), all matching the canonical `"FIBC"` v1 `SHA-256` 64/64 against `GPU/` (`FibTitan` CUDA). Pre-PGO (`1B`, `10B`) and post-PGO (`50B`, `100B`) builds are explicitly distinguished below:
 
-| Milestone ($N$) | Mode | Duration | Peak RAM (`PeakWorkingSet64`) | `gc_cycles` | `"FIBC"` v1 `SHA-256[:12]` |
-|---:|---|---:|---:|---:|---|
-| `1B` | Fermat | `0.695 s` *(pre-PGO)* | `1.651 GiB` | `0` | `c084099bdc04` |
-| `10B` | Fermat | `7.374 s` *(pre-PGO)* | `9.977 GiB` (`+4.63% <= +5%`) | `0` | `725499faec5b` |
-| `50B` | NTT Direct | `50.710 s` | `20.229 GiB` (`<= 41 GiB`) | `—` | `684aaf382834` |
-| `100B` | NTT Direct | `104.375 s` | `40.511 GiB` (`<= 41 GiB`) | `—` | `a958718e6c54` |
-| `100B` | NTT Compact (`-memory-limit 44G`) | `130.519 s` | `28.335 GiB` (`<= 32 GiB`) | `—` | `a958718e6c54` |
+| Milestone ($N$) | Mode | Build | Duration (`n = 1`) | Peak RAM (`PeakWorkingSet64`) | `gc_cycles` | `"FIBC"` v1 `SHA-256[:12]` |
+|---:|---|---|---:|---:|---:|---|
+| `1B` | Fermat | `pre-PGO` | `0.695 s` | `1.651 GiB` | `0` | `c084099bdc04` |
+| `10B` | Fermat | `pre-PGO` | `7.374 s` | `9.977 GiB` (`+4.63% <= +5%`) | `0` | `725499faec5b` |
+| `50B` | NTT Direct | `post-PGO` | `50.710 s` | `20.229 GiB` (`<= 41 GiB`) | `—` | `684aaf382834` |
+| `100B` | NTT Direct | `post-PGO` | `104.375 s` | `40.511 GiB` (`<= 41 GiB`) | `—` | `a958718e6c54` |
+| `100B` | NTT Compact (`-memory-limit 44G`) | `post-PGO` | `130.519 s` | `28.335 GiB` (`<= 32 GiB`) | `—` | `a958718e6c54` |
 
 ## PGO Profile (`cmd/fibcalc/default.pgo`)
 

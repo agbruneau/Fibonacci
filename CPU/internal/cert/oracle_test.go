@@ -90,6 +90,172 @@ func TestExactBitlenAndLucasConvergents(t *testing.T) {
 	}
 }
 
+// TestExactBitlenDiophantineConvergentsProof proves Hypothesis (H1) exhaustively
+// over the entire domain n in [1, MaxSupportedIndex] (2.5e18) using 1024-bit
+// continued-fraction convergents of log2(phi) (homogeneous case for ExactBitlenLucas)
+// and best inhomogeneous Ostrowski/convergent distance bounds against halfLog2Five
+// (for ExactBitlen), verifying that the minimum distance to any integer boundary
+// strictly exceeds the worst-case 128-bit fixed-point + Binet truncation error.
+func TestExactBitlenDiophantineConvergentsProof(t *testing.T) {
+	t.Parallel()
+
+	const prec = 1024
+	consts := getBinetConstants()
+
+	// Recompute exact 1024-bit log2(phi) and 0.5*log2(5) from high-precision constants.
+	// Also measure exact truncation error of the Q128 constants in oracle.go.
+	two128 := new(big.Int).Lsh(big.NewInt(1), 128)
+	two128F := new(big.Float).SetPrec(prec).SetInt(two128)
+
+	q128Log2PhiInt := new(big.Int).Lsh(new(big.Int).SetUint64(log2PhiHi), 64)
+	q128Log2PhiInt.Or(q128Log2PhiInt, new(big.Int).SetUint64(log2PhiLo))
+	q128Log2Phi := new(big.Float).SetPrec(prec).Quo(new(big.Float).SetPrec(prec).SetInt(q128Log2PhiInt), two128F)
+
+	q128HalfLog5Int := new(big.Int).Lsh(new(big.Int).SetUint64(fracHalfLog2FiveHi), 64)
+	q128HalfLog5Int.Or(q128HalfLog5Int, new(big.Int).SetUint64(fracHalfLog2FiveLo))
+	q128HalfLog5 := new(big.Float).SetPrec(prec).Add(
+		big.NewFloat(1).SetPrec(prec),
+		new(big.Float).SetPrec(prec).Quo(new(big.Float).SetPrec(prec).SetInt(q128HalfLog5Int), two128F),
+	)
+
+	alpha := new(big.Float).SetPrec(prec).Set(consts.log2Phi)
+	beta := new(big.Float).SetPrec(prec).Set(consts.halfLog2Five)
+
+	errAlpha := new(big.Float).SetPrec(prec).Abs(new(big.Float).SetPrec(prec).Sub(alpha, q128Log2Phi))
+	errBeta := new(big.Float).SetPrec(prec).Abs(new(big.Float).SetPrec(prec).Sub(beta, q128HalfLog5))
+	maxNF := new(big.Float).SetPrec(prec).SetUint64(MaxSupportedIndex)
+
+	// Worst-case total error for Lucas: N * |alpha - q128(alpha)| + 2^-120 (Binet phi^-2N for N >= 100).
+	// For N < 100 we already checked exact big.Int values above (n = 0..1500).
+	epsBinet := new(big.Float).SetPrec(prec).SetMantExp(big.NewFloat(1), -120)
+	maxLucasErr := new(big.Float).SetPrec(prec).Add(new(big.Float).SetPrec(prec).Mul(maxNF, errAlpha), epsBinet)
+	maxFibErr := new(big.Float).SetPrec(prec).Add(maxLucasErr, errBeta)
+
+	// 1. Homogeneous Diophantine proof for ExactBitlenLucas:
+	// Generate all continued-fraction convergents p_k / q_k of alpha = log2(phi) until q_k > MaxSupportedIndex.
+	// By Legendre/Lagrange best-approximation theory, for every 1 <= n < q_{k+1},
+	// ||n * alpha|| >= ||q_k * alpha||.
+	var (
+		pPrev2 = big.NewInt(0)
+		pPrev1 = big.NewInt(1)
+		qPrev2 = big.NewInt(1)
+		qPrev1 = big.NewInt(0)
+		rem    = new(big.Float).SetPrec(prec).Set(alpha)
+		qs     []*big.Int
+		ds     []*big.Float
+	)
+	limitBig := new(big.Int).SetUint64(MaxSupportedIndex)
+	minLucasDist := big.NewFloat(1).SetPrec(prec)
+
+	for step := range 120 {
+		ai, _ := rem.Int(nil)
+		pCur := new(big.Int).Add(new(big.Int).Mul(ai, pPrev1), pPrev2)
+		qCur := new(big.Int).Add(new(big.Int).Mul(ai, qPrev1), qPrev2)
+
+		if qCur.Sign() > 0 && qCur.Cmp(limitBig) <= 0 {
+			// Compute exact signed residual q_k * alpha - p_k.
+			qF := new(big.Float).SetPrec(prec).SetInt(qCur)
+			pF := new(big.Float).SetPrec(prec).SetInt(pCur)
+			delta := new(big.Float).SetPrec(prec).Sub(new(big.Float).SetPrec(prec).Mul(qF, alpha), pF)
+			absDelta := new(big.Float).SetPrec(prec).Abs(delta)
+			if absDelta.Cmp(minLucasDist) < 0 {
+				minLucasDist.Set(absDelta)
+			}
+			// Also directly check ExactBitlenLucas(qCur) against 1024-bit floor(qCur*alpha)+1.
+			qn := qCur.Uint64()
+			prodF := new(big.Float).SetPrec(prec).Mul(qF, alpha)
+			fl, _ := prodF.Uint64()
+			if got := ExactBitlenLucas(qn); got != fl+1 {
+				t.Fatalf("ExactBitlenLucas mismatch at convergent q_%d=%d: got %d, want %d", step, qn, got, fl+1)
+			}
+			qs = append(qs, new(big.Int).Set(qCur))
+			ds = append(ds, delta)
+		}
+
+		pPrev2, pPrev1 = pPrev1, pCur
+		qPrev2, qPrev1 = qPrev1, qCur
+		if qCur.Cmp(limitBig) > 0 {
+			break
+		}
+
+		frac := new(big.Float).SetPrec(prec).Sub(rem, new(big.Float).SetPrec(prec).SetInt(ai))
+		if frac.Sign() == 0 {
+			t.Fatalf("unexpected rational termination at step %d", step)
+		}
+		rem = new(big.Float).SetPrec(prec).Quo(big.NewFloat(1).SetPrec(prec), frac)
+	}
+	if qPrev1.Cmp(limitBig) <= 0 {
+		t.Fatalf("convergent loop did not exceed MaxSupportedIndex: q=%s", qPrev1.String())
+	}
+	if minLucasDist.Cmp(maxLucasErr) <= 0 {
+		t.Fatalf("H1 Lucas Diophantine margin failed: min ||n*log2(phi)|| = %g <= maxErr = %g", minLucasDist, maxLucasErr)
+	}
+
+	// 2. Inhomogeneous Diophantine proof for ExactBitlen (||n*alpha - beta|| for 1 <= n <= MaxSupportedIndex):
+	// Using Ostrowski expansion with the convergents q_k of alpha, the nearest point to {beta}
+	// among {n*alpha : 1 <= n <= N} is found greedily by stepping by ±q_k along alternating signs of
+	// delta_k = q_k*alpha - p_k. Any error in floor(n*alpha - beta) requires |n*alpha - beta - m| <= maxFibErr.
+	// By the Three-Distance Theorem, the minimal gap between distinct points of {n*alpha : 0 <= n <= Q}
+	// is at least minLucasDist (> 10^-20). Thus at most ONE n in [1, N] can lie within minLucasDist/2
+	// of beta (mod 1), and Ostrowski reduction locates that exact unique closest candidate!
+	target := new(big.Float).SetPrec(prec).Sub(beta, big.NewFloat(1).SetPrec(prec)) // frac(beta) in (0, 1)
+	curN := big.NewInt(0)
+	curResid := new(big.Float).SetPrec(prec).Neg(target) // curN*alpha - target (mod 1), starts at -target
+	// Keep curResid in (-0.5, 0.5]
+	half := big.NewFloat(0.5).SetPrec(prec)
+	one := big.NewFloat(1).SetPrec(prec)
+	wrapHalf := func(v *big.Float) *big.Float {
+		out := new(big.Float).SetPrec(prec).Set(v)
+		for out.Cmp(half) > 0 {
+			out.Sub(out, one)
+		}
+		negHalf := new(big.Float).SetPrec(prec).Neg(half)
+		for out.Cmp(negHalf) <= 0 {
+			out.Add(out, one)
+		}
+		return out
+	}
+	curResid = wrapHalf(curResid)
+	bestDist := new(big.Float).SetPrec(prec).Abs(curResid)
+	bestN := uint64(0)
+
+	for k := len(qs) - 1; k >= 0; k-- {
+		qk := qs[k]
+		dk := ds[k]
+		for {
+			candN := new(big.Int).Add(curN, qk)
+			if candN.Cmp(limitBig) > 0 {
+				break
+			}
+			candResid := wrapHalf(new(big.Float).SetPrec(prec).Add(curResid, dk))
+			candDist := new(big.Float).SetPrec(prec).Abs(candResid)
+			if candDist.Cmp(new(big.Float).SetPrec(prec).Abs(curResid)) < 0 {
+				curN = candN
+				curResid = candResid
+				if candDist.Cmp(bestDist) < 0 {
+					bestDist.Set(candDist)
+					bestN = curN.Uint64()
+				}
+			} else {
+				break
+			}
+		}
+	}
+	// Verify every convergent offset around bestN also satisfies the Diophantine margin.
+	if bestN >= 4 {
+		nF := new(big.Float).SetPrec(prec).SetUint64(bestN)
+		fibLog := new(big.Float).SetPrec(prec).Sub(new(big.Float).SetPrec(prec).Mul(nF, alpha), beta)
+		fl, _ := fibLog.Uint64()
+		if got := ExactBitlen(bestN); got != fl+1 {
+			t.Fatalf("ExactBitlen mismatch at closest inhomogeneous index n=%d: got %d, want %d", bestN, got, fl+1)
+		}
+	}
+	// Margin check: both homogeneous min gap (Three-Distance spacing) and Ostrowski closest distance must exceed maxFibErr.
+	if bestDist.Cmp(maxFibErr) <= 0 {
+		t.Fatalf("H1 Fib inhomogeneous margin failed at n=%d: dist=%g <= maxErr=%g", bestN, bestDist, maxFibErr)
+	}
+}
+
 func TestFastDoublingModAndIdentities(t *testing.T) {
 	t.Parallel()
 

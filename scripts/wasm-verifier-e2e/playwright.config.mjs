@@ -8,9 +8,9 @@ import { createRequire } from 'node:module';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..', '..');
 const require = createRequire(import.meta.url);
-const { chromium, defineConfig, devices } = require(
-  path.resolve(repoRoot, 'Cockpit', 'web', 'node_modules', '@playwright', 'test'),
-);
+const localPw = path.resolve(__dirname, 'node_modules', '@playwright', 'test');
+const fallbackPw = path.resolve(repoRoot, 'Cockpit', 'web', 'node_modules', '@playwright', 'test');
+const { chromium, defineConfig, devices } = require(fs.existsSync(localPw) ? localPw : fallbackPw);
 
 function resolveBrowserChannel() {
   const envChannel = process.env['PLAYWRIGHT_CHANNEL'];

@@ -1,0 +1,163 @@
+# Minimal reproducible 0-USD / 0-CU CI for the Fib monorepo
+# (CPU/ FibCalc, GPU/ FibTitan Go+C++20, Colab/ FibColab 0 CU, Cockpit/ FibCockpit,
+# cross-engine interop, offline titancert-wasm verifier, and formal Z3/TLA+/mutations).
+#
+# All Go linters, vulnerability scanners, Z3, and tla2tools.jar versions are pinned
+# in */scripts/tools.env and formal/tools.env (never @latest).
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  root-and-formal:
+    name: Root Policy-as-Code & Formal Proofs (Z3 + TLA+ + Mutations)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: CPU/go.mod
+          cache: true
+          cache-dependency-path: CPU/go.sum
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Root Policy-as-Code & AST lock gate
+        run: bash scripts/check.sh --root-only
+
+      - name: Bootstrap pinned Z3 & tla2tools.jar (SHA-256 verified)
+        run: bash formal/scripts/bootstrap.sh
+
+      - name: Unified formal gate (gen_smt, Z3, rapid/fuzz, TLC + SharedBug)
+        run: bash formal/scripts/verify-formal.sh
+
+      - name: Mutation qualification harness (14/14 isolated)
+        run: bash formal/scripts/test-mutations.sh
+
+  cpu-gate:
+    name: CPU/ FibCalc Gate (Go -race + purego + lint + gosec + govulncheck)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: CPU/go.mod
+          cache: true
+          cache-dependency-path: CPU/go.sum
+
+      - name: Run CPU quality gate
+        run: bash CPU/scripts/check.sh
+
+  gpu-gate:
+    name: GPU/ FibTitan Gate (Go -race + C++20 ASan/TSan/gcov, 0 CU)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: GPU/go.mod
+          cache: false
+
+      - name: Run GPU Go + C++20 quality gate
+        run: bash GPU/scripts/check.sh
+
+      - name: Run C++20 ThreadSanitizer suite
+        run: make -C GPU/engines/cpu test-tsan
+
+  colab-gate:
+    name: Colab/ FibColab Gate (0 CU / 0 USD)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: Colab/go.mod
+          cache: false
+
+      - name: Run Colab quality gate (0 CU)
+        run: bash Colab/scripts/check.sh
+
+  cockpit-gate:
+    name: Cockpit/ FibCockpit Full Gate (Go + React/TS + embed_web + Playwright E2E, 0 CU)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: Cockpit/go.mod
+          cache: false
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: Cockpit/web/pnpm-lock.yaml
+
+      - name: Install Playwright Chromium
+        run: |
+          pnpm --dir Cockpit/web install --frozen-lockfile
+          pnpm --dir Cockpit/web exec playwright install --with-deps chromium
+
+      - name: Run Cockpit full quality gate (0 CU)
+        run: bash Cockpit/scripts/check.sh
+
+  interop-and-wasm:
+    name: Cross-Engine Interop & Offline WASM Verifier E2E (0 CU / 0 USD)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: CPU/go.mod
+          cache: true
+          cache-dependency-path: CPU/go.sum
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: scripts/wasm-verifier-e2e/pnpm-lock.yaml
+
+      - name: Install standalone WASM verifier E2E tools
+        run: |
+          pnpm --dir scripts/wasm-verifier-e2e install --frozen-lockfile
+          pnpm --dir scripts/wasm-verifier-e2e exec playwright install --with-deps chromium
+
+      - name: Run CPU <-> GPU FIBC/LUCC/TitanCert interoperability gate
+        run: bash scripts/test-interop.sh
+
+      - name: Run offline titancert-wasm verifier E2E gate
+        run: bash scripts/test-wasm-verifier.sh

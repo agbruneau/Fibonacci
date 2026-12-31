@@ -356,8 +356,8 @@ func applyCertToTargetResult(res *domain.TargetResultDTO, cert *domain.NativeTit
 		res.LocalCUCost = *cert.LocalCUCost
 	}
 	res.ProofStatus = domain.ProofCertConsistent
-	if cert.Ed25519Sig != "" {
-		res.Ed25519Verified = boolPtr(true)
+	if present, valid := domain.VerifyNativeCertEd25519(cert); present {
+		res.Ed25519Verified = boolPtr(valid)
 	}
 }
 

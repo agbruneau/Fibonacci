@@ -154,10 +154,23 @@ try {
     }
     Write-Output 'OK: 0 package.json in GPU/'
 
-    $TscCmd = Join-Path $RepoRoot 'Cockpit\web\node_modules\.bin\tsc.cmd'
-    $PwCmd = Join-Path $RepoRoot 'Cockpit\web\node_modules\.bin\playwright.cmd'
+    $E2EDir = Join-Path $RepoRoot 'scripts\wasm-verifier-e2e'
+    $TscCmd = Join-Path $E2EDir 'node_modules\.bin\tsc.cmd'
+    $PwCmd = Join-Path $E2EDir 'node_modules\.bin\playwright.cmd'
     if (-not (Test-Path -LiteralPath $TscCmd) -or -not (Test-Path -LiteralPath $PwCmd)) {
-        throw 'Cockpit/web/node_modules missing tsc.cmd or playwright.cmd'
+        $pnpmCmd = Get-Command pnpm -ErrorAction SilentlyContinue
+        if ($null -ne $pnpmCmd -and (Test-Path -LiteralPath (Join-Path $E2EDir 'pnpm-lock.yaml'))) {
+            Write-Output '==> 2b. Installing standalone scripts/wasm-verifier-e2e devDependencies (decoupled from Cockpit/web)'
+            & pnpm --dir $E2EDir install --frozen-lockfile
+            if ($LASTEXITCODE -ne 0) { throw "pnpm install in scripts/wasm-verifier-e2e failed with exit $LASTEXITCODE" }
+        }
+    }
+    if (-not (Test-Path -LiteralPath $TscCmd) -or -not (Test-Path -LiteralPath $PwCmd)) {
+        $TscCmd = Join-Path $RepoRoot 'Cockpit\web\node_modules\.bin\tsc.cmd'
+        $PwCmd = Join-Path $RepoRoot 'Cockpit\web\node_modules\.bin\playwright.cmd'
+    }
+    if (-not (Test-Path -LiteralPath $TscCmd) -or -not (Test-Path -LiteralPath $PwCmd)) {
+        throw 'Missing tsc.cmd or playwright.cmd: run pnpm --dir scripts/wasm-verifier-e2e install --frozen-lockfile'
     }
 
     Write-Output '==> 3. tsc --noEmit --checkJs on GPU/web/verifier/'

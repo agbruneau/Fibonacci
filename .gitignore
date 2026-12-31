@@ -21,7 +21,7 @@ go.work.sum
 Thumbs.db
 
 # Build, test, profiling, and coverage artifacts
-# Note (A-13): keep /coverage.* anchored so .github/workflows/coverage.yml can never be masked.
+# Keep /coverage.* anchored so workflow files named coverage.yml can never be masked.
 dist/
 build/
 coverage/
@@ -59,3 +59,7 @@ formal/tla/*_TTrace_*.bin
 *.pair
 *.cert.json
 campaign_profile_*/
+
+# Generated consolidated DAS editions (published as build/release artifacts, not tracked in Git)
+Docs/das/DAS-2027-Plateforme-Fib.pdf
+Docs/das/DAS-2027-Plateforme-Fib.html

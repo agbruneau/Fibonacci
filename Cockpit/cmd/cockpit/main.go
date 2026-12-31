@@ -207,8 +207,14 @@ func serve(ctx context.Context, opts serveOptions) int {
 }
 
 func shutdownServerParallel(sseHub *api.SSEHub, httpSrv *http.Server, sched *scheduler.Scheduler) {
-	// ISS-04b / CTRL_CLOSE_EVENT (< 3 s): immediately release open SSE streams (< 50 ms),
-	// then shut down HTTP and cancel/flush active jobs in parallel.
+	// ISS-04b / CTRL_CLOSE_EVENT (< 3 s Windows console close deadline):
+	// 1. Immediately close open SSE streams (< 50 ms) so HTTP shutdown unblocks.
+	// 2. Shut down HTTP (2.0 s) and cancel/flush active jobs (2.2 s) in parallel.
+	// 3. Recovery contract for remote Colab/SSH sessions: if a remote session
+	//    teardown exceeds the 2.2 s CTRL_CLOSE_EVENT budget, the session remains
+	//    recorded in FibColab's persistent leases.json (0600) so the operator or
+	//    next Cockpit startup detects it via GET /api/v1/colab/status and stops it
+	//    deterministically with `fibcolab stop --orphans` (0 CU).
 	sseHub.Close()
 
 	httpCtx, cancelHTTP := context.WithTimeout(context.Background(), 2*time.Second)

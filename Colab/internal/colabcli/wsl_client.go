@@ -242,6 +242,94 @@ func resolveColabBinLinux() (string, error) {
 	return "", fmt.Errorf("%w: checked %v and PATH (set FIBCOLAB_COLAB_BIN to override)", ErrColabNotFound, candidates)
 }
 
+// ResolvePrivateStateDir resolves and creates a user-private (0700) POSIX
+// directory for google-colab-cli state JSON files (never world-writable /tmp).
+// On Windows it queries WSL2 via /usr/bin/printenv and creates the directory
+// with /usr/bin/mkdir -p -m 0700 (SEC-EXEC-01, zero shell).
+func ResolvePrivateStateDir(ctx context.Context, goos string, runFn cmdRunFunc) (string, error) {
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	if runFn == nil {
+		runFn = defaultExecRunner
+	}
+	if goos == "windows" {
+		return resolvePrivateStateDirWindows(ctx, runFn)
+	}
+	return resolvePrivateStateDirLinux()
+}
+
+func resolvePrivateStateDirWindows(ctx context.Context, runFn cmdRunFunc) (string, error) {
+	var base string
+	if xdgOut, _, rc, err := runFn(ctx, "wsl.exe", []string{"-e", "/usr/bin/printenv", "XDG_RUNTIME_DIR"}); err == nil && rc == 0 {
+		cand := strings.TrimRight(strings.TrimSpace(xdgOut), "/")
+		if isSafeAbsolutePOSIXDir(cand) {
+			base = cand
+		}
+	}
+	if base == "" {
+		homeOut, homeErr, rc, err := runFn(ctx, "wsl.exe", []string{"-e", "/usr/bin/printenv", "HOME"})
+		if err != nil || rc != 0 {
+			return "", fmt.Errorf("%w: could not resolve private WSL state dir via /usr/bin/printenv HOME (rc=%d, err=%v): %s",
+				ErrTransport, rc, err, strings.TrimSpace(homeErr))
+		}
+		home := strings.TrimRight(strings.TrimSpace(homeOut), "/")
+		if !isSafeAbsolutePOSIXDir(home) {
+			return "", fmt.Errorf("%w: unsafe WSL HOME path %q", ErrTransport, home)
+		}
+		base = home + "/.cache"
+	}
+	dir := base + "/fibcolab"
+	if _, mkErr, rc, err := runFn(ctx, "wsl.exe", []string{"-e", "/usr/bin/mkdir", "-p", "-m", "0700", dir}); err != nil || rc != 0 {
+		return "", fmt.Errorf("%w: create private WSL state dir %q (rc=%d, err=%v): %s",
+			ErrTransport, dir, rc, err, strings.TrimSpace(mkErr))
+	}
+	_, _, _, _ = runFn(ctx, "wsl.exe", []string{"-e", "/usr/bin/chmod", "0700", dir})
+	return dir, nil
+}
+
+func resolvePrivateStateDirLinux() (string, error) {
+	if xdg := strings.TrimRight(strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")), "/"); isSafeAbsolutePOSIXDir(xdg) {
+		if dir, err := ensureSubdirInRoot(xdg, "fibcolab"); err == nil {
+			return dir, nil
+		}
+	}
+	if cacheDir, err := os.UserCacheDir(); err == nil && isSafeAbsolutePOSIXDir(cacheDir) {
+		if dir, subErr := ensureSubdirInRoot(strings.TrimRight(cacheDir, "/"), "fibcolab"); subErr == nil {
+			return dir, nil
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && isSafeAbsolutePOSIXDir(home) {
+		cleanHome := strings.TrimRight(home, "/")
+		if cachePath, cErr := ensureSubdirInRoot(cleanHome, ".cache"); cErr == nil {
+			if dir, subErr := ensureSubdirInRoot(cachePath, "fibcolab"); subErr == nil {
+				return dir, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("%w: unable to determine private user state directory (set XDG_RUNTIME_DIR or HOME)", ErrTransport)
+}
+
+func ensureSubdirInRoot(baseDir, subName string) (string, error) {
+	root, err := os.OpenRoot(baseDir)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = root.Close() }()
+	if mkErr := root.Mkdir(subName, 0o700); mkErr != nil && !errors.Is(mkErr, os.ErrExist) {
+		return "", mkErr
+	}
+	if chErr := root.Chmod(subName, 0o700); chErr != nil {
+		return "", chErr
+	}
+	return filepath.Join(baseDir, subName), nil
+}
+
+func isSafeAbsolutePOSIXDir(p string) bool {
+	return p != "" && p != "/" && strings.HasPrefix(p, "/") &&
+		!strings.Contains(p, "..") && !strings.ContainsAny(p, " \t\r\n;|&$`") && !hasControlChar(p)
+}
+
 func validateColabBinPath(p string) error {
 	if !strings.HasPrefix(p, "/") || strings.ContainsAny(p, " \t\r\n;|&$`") || hasControlChar(p) {
 		return fmt.Errorf("%w: invalid colab binary path %q", ErrColabNotFound, p)

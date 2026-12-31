@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -63,10 +64,12 @@ func (r *fuzzRecorder) check() error {
 type fuzzHarness struct {
 	mu              sync.Mutex
 	barriers        []*barrierEntry
+	barrierAdded    chan struct{}
 	violation       string
 	activeGPUCUDA   atomic.Int32
 	activeHeavy     atomic.Int32
 	activeColab     atomic.Int32
+	colabExecuted   atomic.Bool
 	activeCompute   map[string]*atomic.Int32
 	activeBuild     map[string]*atomic.Int32
 	inflightExec    atomic.Int32
@@ -76,6 +79,7 @@ type fuzzHarness struct {
 
 func newFuzzHarness() *fuzzHarness {
 	return &fuzzHarness{
+		barrierAdded: make(chan struct{}, 64),
 		activeCompute: map[string]*atomic.Int32{
 			domain.EngineCPU:   {},
 			domain.EngineGPU:   {},
@@ -108,7 +112,29 @@ func (h *fuzzHarness) addBarrier() *barrierEntry {
 	h.mu.Lock()
 	h.barriers = append(h.barriers, b)
 	h.mu.Unlock()
+	select {
+	case h.barrierAdded <- struct{}{}:
+	default:
+	}
 	return b
+}
+
+func (h *fuzzHarness) waitBarriers(want int, maxWait time.Duration) {
+	deadline := time.NewTimer(maxWait)
+	defer deadline.Stop()
+	for {
+		h.mu.Lock()
+		n := len(h.barriers)
+		h.mu.Unlock()
+		if n >= want {
+			return
+		}
+		select {
+		case <-h.barrierAdded:
+		case <-deadline.C:
+			return
+		}
+	}
 }
 
 func (h *fuzzHarness) releaseOne(idx int, fail bool) bool {
@@ -167,6 +193,7 @@ func (h *fuzzHarness) ExecuteTarget(ctx context.Context, _ string, req domain.Cr
 		defer h.activeHeavy.Add(-1)
 	}
 	if domain.IsColabTarget(spec.TargetID) {
+		h.colabExecuted.Store(true)
 		if cur := h.activeColab.Add(1); cur > 1 {
 			h.recordViolation(fmt.Sprintf("activeColab=%d > 1", cur))
 		}
@@ -260,8 +287,8 @@ func validStatusTransition(prev, next string) bool {
 }
 
 func FuzzSchedulerStateMachine(f *testing.F) {
-	// Seed 0: concurrent light gpu-cuda targets + yield + advance + shutdown (catches M-PROP-6 immediately).
-	f.Add([]byte{0, 0, 0, 0, 6, 0, 2, 0, 2, 0, 4, 0, 5, 0, 0, 0, 1, 0})
+	// Seed 0: concurrent light gpu-cuda targets + barrier sync + advance + shutdown (catches M-PROP-6 immediately).
+	f.Add([]byte{0, 0, 0, 0, 6, 1, 2, 0, 2, 0, 4, 0, 5, 0, 0, 0, 1, 0})
 	// Seed 1: mixed heavy/light compute, build, cancel, list/get, shutdown.
 	f.Add([]byte{0, 1, 0, 2, 1, 1, 6, 0, 3, 0, 2, 1, 4, 0, 5, 0})
 	// Seed 2: colab + build + cancel + shutdown.
@@ -376,7 +403,7 @@ func FuzzSchedulerStateMachine(f *testing.F) {
 					}
 				} else if err == nil {
 					if _, dup := lastJobStat[j.JobID]; dup {
-						// scheduler.newJobID uses a 16-bit random suffix per second; bail cleanly on birthday collision.
+						// scheduler.newJobID uses a 32-bit random suffix per second; bail cleanly on birthday collision.
 						return
 					}
 					jobIDs = append(jobIDs, j.JobID)
@@ -391,7 +418,7 @@ func FuzzSchedulerStateMachine(f *testing.F) {
 					}
 				} else if err == nil {
 					if _, dup := lastJobStat[j.JobID]; dup {
-						// scheduler.newJobID uses a 16-bit random suffix per second; bail cleanly on birthday collision.
+						// scheduler.newJobID uses a 32-bit random suffix per second; bail cleanly on birthday collision.
 						return
 					}
 					jobIDs = append(jobIDs, j.JobID)
@@ -409,19 +436,31 @@ func FuzzSchedulerStateMachine(f *testing.F) {
 				}
 			case 4: // List/Get
 				checkAll()
-			case 5: // Shutdown
+			case 5: // Shutdown (both contended/unreleased and graceful paths)
 				if !shutDown {
 					shutDown = true
-					h.releaseAll()
-					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-					err := s.Shutdown(ctx)
-					cancel()
-					if err != nil {
-						t.Fatalf("Shutdown failed: %v", err)
+					if (arg & 1) == 0 {
+						// Contended shutdown: do NOT pre-release barriers; Shutdown cancels ctx on running targets.
+						ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+						_ = s.Shutdown(ctx)
+						cancel()
+						h.releaseAll()
+					} else {
+						h.releaseAll()
+						ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+						err := s.Shutdown(ctx)
+						cancel()
+						if err != nil {
+							t.Fatalf("Shutdown failed: %v", err)
+						}
 					}
 				}
-			case 6: // Yield briefly to allow workers to contend on locks
-				time.Sleep(5 * time.Millisecond)
+			case 6: // Synchronize worker entry or yield without blocking sleeps
+				if arg%16 == 1 {
+					h.waitBarriers(2, 5*time.Millisecond)
+				} else {
+					runtime.Gosched()
+				}
 			}
 
 			checkAll()
@@ -442,6 +481,9 @@ func FuzzSchedulerStateMachine(f *testing.F) {
 
 		if h.inflightExec.Load() != 0 || h.inflightBuild.Load() != 0 {
 			t.Fatalf("goroutine leak: inflightExec=%d inflightBuild=%d", h.inflightExec.Load(), h.inflightBuild.Load())
+		}
+		if h.colabExecuted.Load() && h.orphanStopCount.Load() < 1 {
+			t.Fatalf("Colab target executed before Shutdown but ColabStop(orphans) was not called (orphanStopCount=0)")
 		}
 		// Rejections after shutdown must always return ErrShuttingDown.
 		if _, err := s.SubmitCompute(computeProfiles[0]); !errors.Is(err, scheduler.ErrShuttingDown) {

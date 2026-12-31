@@ -3,8 +3,8 @@ Copyright 2026 André-Guy Bruneau
 
 This repository and its four subprojects (`CPU/` — FibCalc, `GPU/` — FibTitan,
 `Colab/` — FibColab, `Cockpit/` — FibCockpit) are licensed under the Apache
-License, Version 2.0 (see LICENSE, CPU/LICENSE, and GPU/LICENSE; `Colab/` and
-`Cockpit/` inherit root LICENSE).
+License, Version 2.0 (see LICENSE, CPU/LICENSE, GPU/LICENSE, and Colab/LICENSE;
+`Cockpit/` inherits root LICENSE).
 
 -------------------------------------------------------------------------------
 Subproject dependency summary

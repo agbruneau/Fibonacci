@@ -705,3 +705,142 @@ func TestSchedulerHeavyListRangeLockBuildTimeoutAndPrunePastActive(t *testing.T)
 		t.Errorf("jRange = %+v", d)
 	}
 }
+
+func TestSchedulerEngineBuildLockCancelable(t *testing.T) {
+	t.Parallel()
+
+	// 1. A compute job waiting on engineBuildMu.RLockCtx behind an active build
+	// must cancel promptly when Cancel() is called without waiting for the build.
+	buildStarted := make(chan struct{}, 1)
+	releaseBuild := make(chan struct{})
+	computeRan := atomic.Bool{}
+
+	bld := &fakeBuilder{
+		fn: func(ctx context.Context, _ string, _ func(string, string)) error {
+			select {
+			case buildStarted <- struct{}{}:
+			default:
+			}
+			select {
+			case <-releaseBuild:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}
+	exec := &fakeExecutor{
+		fn: func(_ context.Context, _ string, _ domain.CreateJobRequestDTO, spec domain.TargetSpecDTO, _ adapters.ExecutionCallbacks) domain.TargetResultDTO {
+			computeRan.Store(true)
+			return domain.TargetResultDTO{TargetID: spec.TargetID, Engine: domain.EngineCPU, Status: domain.JobStatusCompleted, ErrorCode: domain.ErrCodeOK}
+		},
+	}
+
+	s := scheduler.New(scheduler.Config{Executor: exec, Builder: bld, MaxWorkers: 3})
+	t.Cleanup(func() { _ = s.Shutdown(context.Background()) })
+
+	bldJob, err := s.SubmitBuild(domain.BuildCPUWin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-buildStarted
+
+	compJob, err := s.SubmitCompute(domain.CreateJobRequestDTO{
+		N:       "10",
+		Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Let compute worker enter RLockCtx wait behind the active build.
+	time.Sleep(30 * time.Millisecond)
+
+	startCancel := time.Now()
+	if _, cErr := s.Cancel(compJob.JobID); cErr != nil {
+		t.Fatalf("Cancel compute behind build: %v", cErr)
+	}
+	doneComp := waitJobTerminal(t, s, compJob.JobID)
+	if elapsed := time.Since(startCancel); elapsed > 500*time.Millisecond {
+		t.Errorf("compute cancel behind active build took %v (expected prompt unblock)", elapsed)
+	}
+	if doneComp.Status != domain.JobStatusCanceled || doneComp.Targets[0].ErrorCode != domain.ErrCodeCanceled {
+		t.Fatalf("expected canceled compute job, got %+v", doneComp)
+	}
+	if computeRan.Load() {
+		t.Fatal("compute target must not execute after RLockCtx cancellation")
+	}
+
+	close(releaseBuild)
+	if doneBld := waitJobTerminal(t, s, bldJob.JobID); doneBld.Status != domain.JobStatusCompleted {
+		t.Fatalf("expected build to complete cleanly, got %+v", doneBld)
+	}
+
+	// 2. A build waiting on engineBuildMu.LockCtx behind an active compute job
+	// must cancel promptly on Cancel() and unblock subsequent compute readers.
+	compStarted := make(chan struct{}, 1)
+	releaseComp := make(chan struct{})
+	exec2 := &fakeExecutor{
+		fn: func(ctx context.Context, _ string, req domain.CreateJobRequestDTO, spec domain.TargetSpecDTO, _ adapters.ExecutionCallbacks) domain.TargetResultDTO {
+			if req.N == "10" {
+				select {
+				case compStarted <- struct{}{}:
+				default:
+				}
+				select {
+				case <-releaseComp:
+				case <-ctx.Done():
+					return domain.TargetResultDTO{TargetID: spec.TargetID, Engine: domain.EngineCPU, Status: domain.JobStatusCanceled, ErrorCode: domain.ErrCodeCanceled}
+				}
+			}
+			return domain.TargetResultDTO{TargetID: spec.TargetID, Engine: domain.EngineCPU, Status: domain.JobStatusCompleted, ErrorCode: domain.ErrCodeOK}
+		},
+	}
+	buildRan := atomic.Bool{}
+	bld2 := &fakeBuilder{
+		fn: func(_ context.Context, _ string, _ func(string, string)) error {
+			buildRan.Store(true)
+			return nil
+		},
+	}
+
+	s2 := scheduler.New(scheduler.Config{Executor: exec2, Builder: bld2, MaxWorkers: 4})
+	t.Cleanup(func() { _ = s2.Shutdown(context.Background()) })
+
+	c1, err := s2.SubmitCompute(domain.CreateJobRequestDTO{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-compStarted
+
+	wBld, err := s2.SubmitBuild(domain.BuildCPUWin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(30 * time.Millisecond)
+
+	// Submit a second reader that is blocked by writer-preference while wBld waits.
+	c2, err := s2.SubmitCompute(domain.CreateJobRequestDTO{N: "11", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(20 * time.Millisecond)
+
+	// Cancel the waiting build -> must finish immediately AND wake c2 even while c1 is still running!
+	if _, cErr := s2.Cancel(wBld.JobID); cErr != nil {
+		t.Fatalf("Cancel waiting build: %v", cErr)
+	}
+	doneWBld := waitJobTerminal(t, s2, wBld.JobID)
+	if doneWBld.Status != domain.JobStatusCanceled || doneWBld.Targets[0].ErrorCode != domain.ErrCodeCanceled {
+		t.Fatalf("expected canceled waiting build, got %+v", doneWBld)
+	}
+	if buildRan.Load() {
+		t.Fatal("waiting build must not execute after LockCtx cancellation")
+	}
+	if doneC2 := waitJobTerminal(t, s2, c2.JobID); doneC2.Status != domain.JobStatusCompleted {
+		t.Fatalf("expected c2 to wake and complete after waiting build canceled, got %+v", doneC2)
+	}
+	close(releaseComp)
+	if doneC1 := waitJobTerminal(t, s2, c1.JobID); doneC1.Status != domain.JobStatusCompleted {
+		t.Fatalf("expected c1 to complete, got %+v", doneC1)
+	}
+}

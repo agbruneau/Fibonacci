@@ -51,9 +51,9 @@ type DAGOp string
 const (
 	// DAGOpSmall computes F(n) directly for n <= 93.
 	DAGOpSmall DAGOp = "SMALL"
-	// DAGOpDouble computes F(2k) from F(k) using Takahashi-GMP 2-squares doubling.
+	// DAGOpDouble computes F(2k) from F(k) using Takahashi Go math/big 2-squares doubling.
 	DAGOpDouble DAGOp = "DOUBLE"
-	// DAGOpDoubleAdd1 computes F(2k+1) from F(k) using Takahashi-GMP 2-squares doubling.
+	// DAGOpDoubleAdd1 computes F(2k+1) from F(k) using Takahashi Go math/big 2-squares doubling.
 	DAGOpDoubleAdd1 DAGOp = "DOUBLE_ADD1"
 	// DAGOpAddDelta advances from a predecessor node by Delta additive steps.
 	DAGOpAddDelta DAGOp = "ADD_DELTA"
@@ -384,7 +384,7 @@ func buildSealedResult(
 }
 
 // computePairTakahashiV3 computes (F(k), F(k+1)) using a greedy uint64 prefix (<= 92)
-// followed by the Takahashi-GMP 2-squares V3 doubling recurrence (PRD §4.3).
+// followed by the Takahashi Go math/big 2-squares V3 doubling recurrence (PRD §4.3).
 func computePairTakahashiV3(
 	ctx context.Context,
 	k uint64,

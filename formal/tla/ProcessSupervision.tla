@@ -30,13 +30,14 @@ VARIABLES
     spillExists,        \* BOOLEAN
     spillCleaned,       \* BOOLEAN
     colabSessionActive, \* BOOLEAN
+    colabFallbackCalled,\* BOOLEAN (colab.go:536-540 fallback ColabStop safety net)
     goAlive             \* BOOLEAN
 
 vars == <<osKind, procMode, isColab, clock, phase, exitOutcome,
           rootJobAttached, preJobAllocated, childJobAttached,
           localPgAlive, grandchildAlive, wslPgAlive, stdinEOF,
           wslTermSent, wslWatcherDone, spillExists, spillCleaned,
-          colabSessionActive, goAlive>>
+          colabSessionActive, colabFallbackCalled, goAlive>>
 
 InnerGrace ==
     CASE procMode = "wsl"        -> (IF isColab THEN 35 ELSE 5)
@@ -61,7 +62,7 @@ TypeOK ==
     /\ procMode \in ProcModes
     /\ isColab \in BOOLEAN
     /\ clock \in Milestones
-    /\ phase \in {"init", "prealloc", "started", "running", "canceling", "done", "crashed"}
+    /\ phase \in {"init", "prealloc", "started", "running", "canceling", "fallback_stop", "done", "crashed"}
     /\ exitOutcome \in {"none", "normal", "canceled", "crashed"}
     /\ rootJobAttached \in BOOLEAN
     /\ preJobAllocated \in BOOLEAN
@@ -75,6 +76,7 @@ TypeOK ==
     /\ spillExists \in BOOLEAN
     /\ spillCleaned \in BOOLEAN
     /\ colabSessionActive \in BOOLEAN
+    /\ colabFallbackCalled \in BOOLEAN
     /\ goAlive \in BOOLEAN
 
 Init ==
@@ -99,6 +101,7 @@ Init ==
     /\ spillExists = FALSE
     /\ spillCleaned = FALSE
     /\ colabSessionActive = FALSE
+    /\ colabFallbackCalled = FALSE
     /\ goAlive = TRUE
 
 \* EX-B8.1: InitProcessSupervision attaches root Job Object on Windows (no-op on POSIX).
@@ -109,7 +112,7 @@ InitRootSupervision ==
     /\ UNCHANGED <<osKind, procMode, isColab, clock, exitOutcome, preJobAllocated,
                   childJobAttached, localPgAlive, grandchildAlive, wslPgAlive,
                   stdinEOF, wslTermSent, wslWatcherDone, spillExists, spillCleaned,
-                  colabSessionActive, goAlive>>
+                  colabSessionActive, colabFallbackCalled, goAlive>>
 
 \* EX-B8.2: newPreallocatedJobObject() before cmd.Start().
 PreallocateAndStart ==
@@ -122,7 +125,7 @@ PreallocateAndStart ==
     /\ phase' = "started"
     /\ UNCHANGED <<osKind, procMode, isColab, clock, exitOutcome, rootJobAttached,
                   childJobAttached, grandchildAlive, stdinEOF, wslTermSent,
-                  wslWatcherDone, spillCleaned, goAlive>>
+                  wslWatcherDone, spillCleaned, colabFallbackCalled, goAlive>>
 
 \* Child spawns a grandchild process (may happen in the window before AttachJobObject).
 SpawnGrandchild ==
@@ -133,7 +136,7 @@ SpawnGrandchild ==
     /\ UNCHANGED <<osKind, procMode, isColab, clock, phase, exitOutcome,
                   rootJobAttached, preJobAllocated, childJobAttached, localPgAlive,
                   wslPgAlive, stdinEOF, wslTermSent, wslWatcherDone, spillExists,
-                  spillCleaned, colabSessionActive, goAlive>>
+                  spillCleaned, colabSessionActive, colabFallbackCalled, goAlive>>
 
 \* EX-B8.2: attach(pid) immediately after cmd.Start().
 AttachJobObject ==
@@ -143,7 +146,7 @@ AttachJobObject ==
     /\ UNCHANGED <<osKind, procMode, isColab, clock, exitOutcome, rootJobAttached,
                   preJobAllocated, localPgAlive, grandchildAlive, wslPgAlive,
                   stdinEOF, wslTermSent, wslWatcherDone, spillExists, spillCleaned,
-                  colabSessionActive, goAlive>>
+                  colabSessionActive, colabFallbackCalled, goAlive>>
 
 \* Normal target exit with clean spill and Colab teardown.
 NormalExit ==
@@ -159,7 +162,7 @@ NormalExit ==
     /\ wslWatcherDone' = (procMode = "wsl")
     /\ goAlive' = FALSE
     /\ UNCHANGED <<osKind, procMode, isColab, clock, rootJobAttached, preJobAllocated,
-                  childJobAttached, stdinEOF, wslTermSent>>
+                  childJobAttached, stdinEOF, wslTermSent, colabFallbackCalled>>
 
 \* Context cancellation during execution.
 CancelCtx ==
@@ -178,7 +181,8 @@ CancelCtx ==
             /\ UNCHANGED <<localPgAlive, grandchildAlive, spillExists, spillCleaned,
                           goAlive, wslTermSent>>
     /\ UNCHANGED <<osKind, procMode, isColab, clock, rootJobAttached, preJobAllocated,
-                  childJobAttached, wslPgAlive, wslWatcherDone, colabSessionActive>>
+                  childJobAttached, wslPgAlive, wslWatcherDone, colabSessionActive,
+                  colabFallbackCalled>>
 
 \* Cockpit process crashes unexpectedly on Windows (before or after AttachJobObject).
 \* Windows root Job Object (KILL_ON_JOB_CLOSE) immediately terminates localPgAlive and grandchildAlive;
@@ -196,7 +200,7 @@ CockpitCrash ==
     /\ stdinEOF' = (procMode = "wsl")
     /\ UNCHANGED <<osKind, procMode, isColab, clock, rootJobAttached, preJobAllocated,
                   childJobAttached, wslPgAlive, wslTermSent, wslWatcherDone,
-                  spillExists, spillCleaned, colabSessionActive>>
+                  spillExists, spillCleaned, colabSessionActive, colabFallbackCalled>>
 
 \* wsl_supervisor.py stdin EOF watchdog sends SIGTERM to WSL process group (EX-B4.1).
 \* Removing this action (M-TLA-3) causes NoOrphanedProcessGroup violation on CancelCtx/CockpitCrash.
@@ -209,7 +213,7 @@ WSLReceiveEOFAndSIGTERM ==
     /\ UNCHANGED <<osKind, procMode, isColab, clock, phase, exitOutcome,
                   rootJobAttached, preJobAllocated, childJobAttached, localPgAlive,
                   grandchildAlive, wslPgAlive, stdinEOF, wslWatcherDone,
-                  spillExists, spillCleaned, colabSessionActive, goAlive>>
+                  spillExists, spillCleaned, colabSessionActive, colabFallbackCalled, goAlive>>
 
 \* Cooperative Colab teardown completes within teardownTimeout (30s < 35s grace).
 ColabCooperativeTeardown ==
@@ -221,7 +225,7 @@ ColabCooperativeTeardown ==
     /\ UNCHANGED <<osKind, procMode, isColab, clock, phase, exitOutcome,
                   rootJobAttached, preJobAllocated, childJobAttached, localPgAlive,
                   grandchildAlive, wslPgAlive, stdinEOF, wslTermSent, wslWatcherDone,
-                  spillExists, spillCleaned, goAlive>>
+                  spillExists, spillCleaned, colabFallbackCalled, goAlive>>
 
 \* Target exits gracefully upon SIGTERM/SIGINT/CTRL_BREAK_EVENT before SIGKILL deadline.
 TargetGracefulExit ==
@@ -240,13 +244,16 @@ TargetGracefulExit ==
        ELSE UNCHANGED <<phase, goAlive>>
     /\ UNCHANGED <<osKind, procMode, isColab, clock, exitOutcome, rootJobAttached,
                   preJobAllocated, childJobAttached, stdinEOF, wslTermSent,
-                  colabSessionActive>>
+                  colabSessionActive, colabFallbackCalled>>
 
 \* Logical clock advances across milestones t0 -> innerGrace -> outerGrace.
+\* Unlike the naive model, colabSessionActive does NOT block the clock: if cooperative
+\* teardown misses InnerGrace, escalation + ColabFallbackStop must still guarantee cleanup.
+\* In wsl mode, after WSLEscalateSIGKILL kills wslPgAlive at InnerGrace, wsl.exe (localPgAlive)
+\* may either exit promptly (WSLWrapperNormalExit) or hang until GoOuterTimeoutKill at OuterGrace.
 AdvanceClock ==
     /\ (phase = "canceling" \/ (phase = "crashed" /\ procMode = "wsl" /\ wslPgAlive))
     /\ (procMode = "wsl" /\ stdinEOF) => wslTermSent
-    /\ ((wslTermSent \/ procMode = "colab_coop") => ~colabSessionActive)
     /\ LET nextClock ==
                IF clock = 0 /\ InnerGrace > 0 THEN InnerGrace
                ELSE IF clock = InnerGrace /\ OuterGrace > InnerGrace /\ ~(procMode = "wsl" /\ wslTermSent /\ wslPgAlive)
@@ -258,30 +265,46 @@ AdvanceClock ==
     /\ UNCHANGED <<osKind, procMode, isColab, phase, exitOutcome, rootJobAttached,
                   preJobAllocated, childJobAttached, localPgAlive, grandchildAlive,
                   wslPgAlive, stdinEOF, wslTermSent, wslWatcherDone, spillExists,
-                  spillCleaned, colabSessionActive, goAlive>>
+                  spillCleaned, colabSessionActive, colabFallbackCalled, goAlive>>
 
 \* wsl_supervisor.py escalates to SIGKILL at innerGrace (5s or 35s) and runs safe_cleanup
 \* BEFORE Go outerGrace (8s or 38s) expires (EX-B4.1 / EX-B4.2 / EX-B5.2).
+\* Leaves localPgAlive (wsl.exe wrapper) to either exit normally or be reaped by GoOuterTimeoutKill.
 WSLEscalateSIGKILL ==
     /\ procMode = "wsl"
     /\ wslTermSent
     /\ wslPgAlive
     /\ clock = InnerGrace
-    /\ localPgAlive' = FALSE
-    /\ grandchildAlive' = FALSE
     /\ wslPgAlive' = FALSE
     /\ spillExists' = FALSE
     /\ spillCleaned' = TRUE
     /\ wslWatcherDone' = TRUE
-    /\ IF phase = "canceling"
-       THEN /\ phase' = "done"
+    /\ UNCHANGED <<osKind, procMode, isColab, clock, phase, exitOutcome,
+                  rootJobAttached, preJobAllocated, childJobAttached, localPgAlive,
+                  grandchildAlive, stdinEOF, wslTermSent, colabSessionActive,
+                  colabFallbackCalled, goAlive>>
+
+\* Normal exit of wsl.exe wrapper after wsl_supervisor.py finishes cleanup.
+WSLWrapperNormalExit ==
+    /\ procMode = "wsl"
+    /\ phase = "canceling"
+    /\ wslWatcherDone
+    /\ ~wslPgAlive
+    /\ localPgAlive
+    /\ localPgAlive' = FALSE
+    /\ grandchildAlive' = FALSE
+    /\ IF colabSessionActive
+       THEN /\ phase' = "fallback_stop"
+            /\ UNCHANGED goAlive
+       ELSE /\ phase' = "done"
             /\ goAlive' = FALSE
-       ELSE UNCHANGED <<phase, goAlive>>
     /\ UNCHANGED <<osKind, procMode, isColab, clock, exitOutcome, rootJobAttached,
-                  preJobAllocated, childJobAttached, stdinEOF, wslTermSent,
-                  colabSessionActive>>
+                  preJobAllocated, childJobAttached, wslPgAlive, stdinEOF,
+                  wslTermSent, wslWatcherDone, spillExists, spillCleaned,
+                  colabSessionActive, colabFallbackCalled>>
 
 \* Go awaitProcessWithCancel outerGrace timer expires -> jobTerminate() + cmd.Process.Kill().
+\* Reachable in both colab_coop mode and wsl mode (when wsl.exe lags past InnerGrace).
 GoOuterTimeoutKill ==
     /\ phase = "canceling"
     /\ clock = OuterGrace
@@ -290,12 +313,30 @@ GoOuterTimeoutKill ==
     /\ grandchildAlive' = FALSE
     /\ spillExists' = FALSE
     /\ spillCleaned' = TRUE
-    /\ goAlive' = FALSE
-    /\ phase' = "done"
+    /\ IF colabSessionActive
+       THEN /\ phase' = "fallback_stop"
+            /\ UNCHANGED goAlive
+       ELSE /\ phase' = "done"
+            /\ goAlive' = FALSE
     \* Note: wslPgAlive is NOT killed by Windows Process.Kill if wsl_supervisor ignored stdin EOF.
     /\ UNCHANGED <<osKind, procMode, isColab, clock, exitOutcome, rootJobAttached,
                   preJobAllocated, childJobAttached, wslPgAlive, stdinEOF,
-                  wslTermSent, wslWatcherDone, colabSessionActive>>
+                  wslTermSent, wslWatcherDone, colabSessionActive, colabFallbackCalled>>
+
+\* Fallback ColabStop safety net (Cockpit/internal/adapters/colab.go:536-540) invoked by Go
+\* when cooperative teardown timed out or process was killed with an active Colab session.
+ColabFallbackStop ==
+    /\ phase = "fallback_stop"
+    /\ colabSessionActive
+    /\ goAlive
+    /\ colabSessionActive' = FALSE
+    /\ colabFallbackCalled' = TRUE
+    /\ phase' = "done"
+    /\ goAlive' = FALSE
+    /\ UNCHANGED <<osKind, procMode, isColab, clock, exitOutcome, rootJobAttached,
+                  preJobAllocated, childJobAttached, localPgAlive, grandchildAlive,
+                  wslPgAlive, stdinEOF, wslTermSent, wslWatcherDone, spillExists,
+                  spillCleaned>>
 
 StutterWhenAllDone ==
     /\ AllDone
@@ -314,7 +355,9 @@ Next ==
     \/ TargetGracefulExit
     \/ AdvanceClock
     \/ WSLEscalateSIGKILL
+    \/ WSLWrapperNormalExit
     \/ GoOuterTimeoutKill
+    \/ ColabFallbackStop
     \/ StutterWhenAllDone
 
 Spec == Init /\ [][Next]_vars /\ WF_vars(Next)

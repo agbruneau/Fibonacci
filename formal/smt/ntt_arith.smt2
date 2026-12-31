@@ -349,3 +349,13 @@
      (bvsub GO_nttEps3 #x0000000000000001))
 )))
 (check-sat)
+(reset-assertions)
+
+; 9. Universal symbolic toMontP3 input reduction & product high-word bound (all x : uint64):
+;    r = nttReduceWord(x, P3) < P3 and (r * P3R2) >> 64 < P3 (discharging hi < P3 precondition of check #7)
+(assert (let ((rx (nttReduceWord x GO_nttP3)))
+  (let ((hiProd ((_ extract 127 64) (bvmul (zext64 rx) (zext64 GO_nttP3R2)))))
+    (not (and
+      (bvult rx GO_nttP3)
+      (bvult hiProd GO_nttP3))))))
+(check-sat-using qfbv)

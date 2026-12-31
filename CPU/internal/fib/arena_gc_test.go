@@ -355,3 +355,43 @@ func TestGCController_ConcurrentWithGC_PanicSafe(t *testing.T) {
 		t.Fatal("computeSafeMemoryLimit negative")
 	}
 }
+
+func TestGCController_SharedInstanceConcurrentWithGC_NoLeak(t *testing.T) {
+	// Verifies that sharing a single *GCController across goroutines cannot leak
+	// GOGC=-1 because WithGC only registers defer gc.end() when gc.begin() wins CAS.
+	const sentinelPercent = 100
+	origPercent := debug.SetGCPercent(sentinelPercent)
+	defer debug.SetGCPercent(origPercent)
+	origLimit := debug.SetMemoryLimit(math.MaxInt64)
+	defer debug.SetMemoryLimit(origLimit)
+
+	shared := NewGCController(GCModeAggressive, 10_000_000, nil)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = shared.WithGC(func() error {
+				runtime.Gosched()
+				return nil
+			})
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	gcGlobalMu.Lock()
+	depth := gcActiveDepth
+	gcGlobalMu.Unlock()
+	if depth != 0 {
+		t.Fatalf("gcActiveDepth = %d after shared WithGC, want 0", depth)
+	}
+	if cur := debug.SetGCPercent(sentinelPercent); cur != sentinelPercent {
+		t.Fatalf("GOGC leaked after shared WithGC: got %d, want %d", cur, sentinelPercent)
+	}
+	if cur := debug.SetMemoryLimit(-1); cur != math.MaxInt64 {
+		t.Fatalf("GOMEMLIMIT leaked after shared WithGC: got %d, want MaxInt64", cur)
+	}
+}

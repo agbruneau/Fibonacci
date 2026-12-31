@@ -526,3 +526,130 @@ func TestFrameVerifierPROTO04Rejections(t *testing.T) {
 		}
 	}
 }
+
+func TestFrameVerifierMontgomeryParity(t *testing.T) {
+	t.Parallel()
+
+	// Verify Montgomery reduction against exact mulMod64 on extreme 64-bit limb boundaries.
+	primes, err := oracle.DrawChallengePrimes(oracle.MaxChallengePrimes)
+	if err != nil {
+		t.Fatalf("DrawChallengePrimes: %v", err)
+	}
+	boundaryLimbs := []uint64{0, 1, 2, (1 << 62) - 1, 1 << 62, (1 << 63) - 1, 1 << 63, ^uint64(0) - 1, ^uint64(0)}
+	for _, p := range primes {
+		p2 := p << 1
+		nInv := montNegInv64(p)
+		_, r1 := bits.Div64(1, 0, p)
+		r2 := mulMod64(r1, r1, p)
+
+		var accMont, accRef uint64
+		basePowMont := r1
+		basePowRef := uint64(1)
+		for _, w := range boundaryLimbs {
+			wr := w
+			if wr >= p2 {
+				wr -= p2
+			}
+			if wr >= p {
+				wr -= p
+			}
+			termMont := montMul63(wr, basePowMont, p, nInv)
+			accMont += termMont
+			if accMont >= p {
+				accMont -= p
+			}
+			basePowMont = montMul63(basePowMont, r2, p, nInv)
+
+			termRef := mulMod64(w%p, basePowRef, p)
+			sumRef, c := bits.Add64(accRef, termRef, 0)
+			if c != 0 || sumRef >= p {
+				sumRef -= p
+			}
+			accRef = sumRef
+			basePowRef = mulMod64(basePowRef, r1, p)
+		}
+		if accMont != accRef {
+			t.Fatalf("Montgomery residue mismatch for p=%d: got %d, want %d", p, accMont, accRef)
+		}
+	}
+
+	// Verify end-to-end parity against fibc.InspectSingleFrame on multi-limb F(50000) with unaligned splits.
+	fn, _ := buildTestFibAndLucas(50_000)
+	limbs, bl := bigIntToLimbs(fn)
+	var raw bytes.Buffer
+	if _, wErr := fibc.WriteFrame(&raw, 50_000, bl, limbs); wErr != nil {
+		t.Fatalf("WriteFrame(50000): %v", wErr)
+	}
+	frameBytes := raw.Bytes()
+
+	fv, err := NewFrameVerifier("fibc", fibc.DefaultMerkleChunkBytes, "")
+	if err != nil {
+		t.Fatalf("NewFrameVerifier: %v", err)
+	}
+	refSum, err := fibc.InspectSingleFrame(bytes.NewReader(frameBytes), fv.primes)
+	if err != nil {
+		t.Fatalf("InspectSingleFrame: %v", err)
+	}
+
+	// Feed odd-sized chunks to exercise both aligned and unaligned body paths.
+	for off := 0; off < len(frameBytes); off += 37 {
+		end := min(off+37, len(frameBytes))
+		if pErr := fv.PushChunk(frameBytes[off:end]); pErr != nil {
+			t.Fatalf("PushChunk(%d..%d): %v", off, end, pErr)
+		}
+	}
+	res := fv.Finish(oracle.MaxChallengePrimes)
+	if !res.OK || res.Status != oracle.StatusVerifiedEndToEnd {
+		t.Fatalf("FrameVerifier.Finish failed: %+v", res)
+	}
+	if res.FIBCSHA256 != refSum.FIBCSHA256 || res.BoundarySHA256 != refSum.BoundarySHA256 {
+		t.Fatalf("SHA parity mismatch: got (%s,%s) want (%s,%s)", res.FIBCSHA256, res.BoundarySHA256, refSum.FIBCSHA256, refSum.BoundarySHA256)
+	}
+	if res.MerkleProofOmittedReason != "" {
+		t.Fatalf("unexpected MerkleProofOmittedReason on 1-chunk stream: %q", res.MerkleProofOmittedReason)
+	}
+}
+
+func TestFrameVerifierMerkleLeafCapExplicitReason(t *testing.T) {
+	t.Parallel()
+
+	// Build a valid > 1 MiB stream of F(0) frames (24 bytes each) so 2 Merkle chunks
+	// exceed a 1-leaf proof tracking cap, forcing explicit omission reporting while
+	// preserving O(1) RAM Merkle root verification.
+	var frame0 bytes.Buffer
+	if _, wErr := fibc.WriteFrame(&frame0, 0, 0, nil); wErr != nil {
+		t.Fatalf("WriteFrame(0): %v", wErr)
+	}
+	const count = (fibc.MinMerkleChunkBytes / fibc.HeaderSize) + 2
+	stream := bytes.Repeat(frame0.Bytes(), int(count))
+
+	mbRef, err := fibc.NewMerkleBuilder(fibc.MinMerkleChunkBytes)
+	if err != nil {
+		t.Fatalf("NewMerkleBuilder: %v", err)
+	}
+	_, _ = mbRef.Write(stream)
+	wantRoot, totalChunks, err := mbRef.Sum()
+	if err != nil || totalChunks < 2 {
+		t.Fatalf("unexpected reference Merkle sum: chunks=%d err=%v", totalChunks, err)
+	}
+	wantRootHex := hex.EncodeToString(wantRoot[:])
+
+	fv, err := NewFrameVerifier("fibc", fibc.MinMerkleChunkBytes, wantRootHex)
+	if err != nil {
+		t.Fatalf("NewFrameVerifier: %v", err)
+	}
+	fv.merkleBuilder.EnableProofTracking(1)
+	if pErr := fv.PushChunk(stream); pErr != nil {
+		t.Fatalf("PushChunk: %v", pErr)
+	}
+	res := fv.Finish(oracle.DefaultChallengePrimes)
+	if !res.OK || !res.MerkleVerified || res.MerkleRootSHA256 != wantRootHex {
+		t.Fatalf("expected O(1) Merkle root verification to succeed under leaf cap: %+v", res)
+	}
+	if res.MerkleProof != nil {
+		t.Fatalf("expected MerkleProof == nil when leaf cap exceeded, got %+v", res.MerkleProof)
+	}
+	if !strings.Contains(res.MerkleProofOmittedReason, "RFC 6962 inclusion proof omitted") {
+		t.Fatalf("expected explicit MerkleProofOmittedReason, got %q", res.MerkleProofOmittedReason)
+	}
+}

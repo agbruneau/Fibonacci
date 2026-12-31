@@ -1,0 +1,11 @@
+{
+  "name": "fib-wasm-verifier-e2e",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone offline TypeScript + Playwright E2E toolchain for GPU/cmd/titancert-wasm and GPU/web/verifier (decoupled from Cockpit/web).",
+  "devDependencies": {
+    "@playwright/test": "^1.58.2",
+    "typescript": "^5.9.3"
+  }
+}

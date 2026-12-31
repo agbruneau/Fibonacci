@@ -102,6 +102,41 @@ func TestPreflightMemoryBudget(t *testing.T) {
 		}
 	})
 
+	t.Run("algo all and sequence pair increase preflight memory envelope", func(t *testing.T) {
+		t.Parallel()
+		const n uint64 = 100_000_000
+		estFast := estimateEffectiveMemory(AppConfig{N: n, Algo: "fast", Sequence: SequenceFib}, n)
+		estAll := estimateEffectiveMemory(AppConfig{N: n, Algo: "all", Sequence: SequenceFib}, n)
+		estPair := estimateEffectiveMemory(AppConfig{N: n, Algo: "fast", Sequence: SequencePair}, n)
+		estList := estimateEffectiveMemory(AppConfig{List: "10,100000000", Algo: "all", Sequence: SequenceFib}, n)
+
+		if estAll.TotalBytes <= estFast.TotalBytes {
+			t.Fatalf("algo=all estimate (%d) must exceed algo=fast (%d)", estAll.TotalBytes, estFast.TotalBytes)
+		}
+		if estPair.TotalBytes <= estFast.TotalBytes {
+			t.Fatalf("sequence=pair estimate (%d) must exceed sequence=fib (%d)", estPair.TotalBytes, estFast.TotalBytes)
+		}
+		if estList.TotalBytes != estFast.TotalBytes {
+			t.Fatalf("list mode should stay single-algo: got %d, want %d", estList.TotalBytes, estFast.TotalBytes)
+		}
+
+		// Host RAM that fits single-algo fib must reject concurrent algo=all and sequence=pair.
+		tightLimit := estFast.TotalBytes + 1024
+		probes := preflightProbes{
+			hostAvailMem: func(uint64) (uint64, error) { return tightLimit, nil },
+		}
+		if _, err := validateMemoryBudget(AppConfig{N: n, Algo: "fast", Sequence: SequenceFib}, probes); err != nil {
+			t.Fatalf("single-algo fast should fit in tightLimit=%d, got %v", tightLimit, err)
+		}
+		var merr fib.MemoryError
+		if _, err := validateMemoryBudget(AppConfig{N: n, Algo: "all", Sequence: SequenceFib}, probes); !errors.As(err, &merr) {
+			t.Fatalf("concurrent algo=all must fail preflight under tightLimit=%d, got %v", tightLimit, err)
+		}
+		if _, err := validateMemoryBudget(AppConfig{N: n, Algo: "fast", Sequence: SequencePair}, probes); !errors.As(err, &merr) {
+			t.Fatalf("sequence=pair must fail preflight under tightLimit=%d, got %v", tightLimit, err)
+		}
+	})
+
 	t.Run("default probes smoke", func(t *testing.T) {
 		t.Parallel()
 		p := defaultPreflightProbes()

@@ -252,13 +252,13 @@ bench-baseline:
 	@tmp_raw=$$(mktemp) && tmp_out=$$(mktemp) && \
 		trap 'rm -f "$$tmp_raw" "$$tmp_out"' EXIT && \
 		$(GO) test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp)/(100K|1M|10M)$$' \
-			-benchmem -run='^$$' -count=8 -benchtime=3x ./internal/fib/ > "$$tmp_raw" && \
+			-benchmem -run='^$$' -count=8 -benchtime=500ms ./internal/fib/ > "$$tmp_raw" && \
 		{ \
 			echo "# FibCPU regression baseline (ADR-0015 D7, PERF-15)"; \
 			echo "# date: $$(date -u +%Y-%m-%dT%H:%M:%SZ)"; \
 			echo "# go_version: $$($(GO) version)"; \
 			echo "# commit: $$(git rev-parse HEAD 2>/dev/null || echo unknown)"; \
-			echo "# command: $(GO) test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp)/(100K|1M|10M)$$' -benchmem -run='^$$' -count=8 -benchtime=3x ./internal/fib/"; \
+			echo "# command: $(GO) test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp)/(100K|1M|10M)$$' -benchmem -run='^$$' -count=8 -benchtime=500ms ./internal/fib/"; \
 			grep -E '^(goos:|goarch:|pkg:|cpu:|Benchmark)' "$$tmp_raw"; \
 		} > "$$tmp_out" && \
 		mv "$$tmp_out" docs/audits/bench-baseline.txt

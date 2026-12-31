@@ -27,9 +27,6 @@ func BenchmarkFibonacci(b *testing.B) {
 		{"FastDoubling", AlgorithmFast},
 	}
 
-	eng := arith.NewEngine(arith.EngineConfig{})
-	defer func() { _ = eng.Close() }()
-	runner := NewRunner(eng)
 	ctx := context.Background()
 
 	for _, bm := range benchmarks {
@@ -41,6 +38,17 @@ func BenchmarkFibonacci(b *testing.B) {
 				StrassenThreshold: DefaultStrassenThreshold,
 			}
 			b.Run(fmt.Sprintf("%s/%s", entry.name, bm.name), func(b *testing.B) {
+				// Isolate one arith.Engine + sync.Pool per sub-benchmark so prior
+				// sub-benchmarks cannot pollute allocations/op or B/op across runs.
+				eng := arith.NewEngine(arith.EngineConfig{})
+				defer func() {
+					b.StopTimer()
+					_ = eng.Close()
+				}()
+				runner := NewRunner(eng)
+				if warm, err := runner.Calculate(ctx, bm.n, opts, nil); err != nil || len(warm.Fib) == 0 {
+					b.Fatalf("warmup failed: err=%v len=%d", err, len(warm.Fib))
+				}
 				b.ReportAllocs()
 				b.ResetTimer()
 				for range b.N {
