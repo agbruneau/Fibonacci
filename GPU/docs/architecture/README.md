@@ -17,11 +17,11 @@ Ce répertoire regroupe les diagrammes C4, le graphe de dépendances Go/IPC, les
 - **Exécution CLI (`8` sous-commandes)** : [`ARCH.md` §6](../ARCH.md#6-flux-dexécution-cli)
 - **[Sonde matérielle et planification pré-vol (`doctor` / `plan`)](flows/plan-probe-flow.md)** — *légende : [`ARCH.md` §8](../ARCH.md#8-planification-pré-vol-et-profils-matériels)*
 - **[Protocole IPC JSONL v4 `Commit-Then-Challenge`](flows/ipc-commit-challenge.md)** — *légende : [`ARCH.md` §7D](../ARCH.md#7d-protocole-ipc-jsonl-v4-titancert-et-vérificateur-wasm)*
-- **[Pipeline Out-of-Core Toom-Cook, `SlabFile` et purge `D-08`](flows/ooc-toom-pipeline.md)** — *légende : [`ARCH.md` §7B](../ARCH.md#7b-feuille-ntt-15-smooth-3x64-bits-et-crt-garner-192-bits-r2) et [§7C](../ARCH.md#7c-pipeline-out-of-core-toom-cook-slabfile-et-d-08-r3)*
+- **[Pipeline Out-of-Core Toom-Cook, `SlabFile` et purge zéro résidu (`D-08`)](flows/ooc-toom-pipeline.md)** — *légende : [`ARCH.md` §7B](../ARCH.md#7b-feuille-ntt-15-smooth-3x64-bits-et-crt-garner-192-bits-r2) et [§7C](../ARCH.md#7c-pipeline-out-of-core-toom-cook-slabfile-et-d-08-r3)*
 - **[Vérificateur WebAssembly hors-ligne (`titancert-wasm`)](flows/wasm-verifier-flow.md)** — *légende : [`ARCH.md` §7D](../ARCH.md#7d-protocole-ipc-jsonl-v4-titancert-et-vérificateur-wasm)*
 
 ## 4. Patrons de conception et validation
 
 - **[Inventaire des patrons de conception](patterns/design-patterns.md)** — *légende : [`ARCH.md` §5](../ARCH.md#5-patrons-de-conception)*
 - **[Hiérarchie des interfaces et contrats](patterns/interface-hierarchy.md)** — *légende : [`ARCH.md` §5](../ARCH.md#5-patrons-de-conception)*
-- **[Rapport de validation architecturale](validation/validation-report.md)** — reproduction `go list`, invariants AST et gardes natives C++20/CUDA/WASM.
+- **[Rapport de validation architecturale](validation/validation-report.md)** — reproduction `go list`, `14` invariants AST et gardes natives C++20/CUDA/WASM.

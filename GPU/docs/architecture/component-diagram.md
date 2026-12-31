@@ -1,12 +1,13 @@
 # Diagramme de composants — Types principaux et collaborations (`GPU/`)
 
-Vue `classDiagram` des structures principales de l'orchestrateur Go et du vérificateur WebAssembly (`internal/{cli,sysinfo,protocol,fastpath,dag,fibc,oracle}` et `cmd/titancert-wasm`).
+Vue `classDiagram` des structures principales (`Command`, `HostInfo`, `ExecutionPlan`, `Plan`, `SessionConfig`, `TitanCertificate`, `FrameVerifier`) et façades fonctionnelles de paquet (`Fastpath`, `FIBCCodec`) de l'orchestrateur Go et du vérificateur WebAssembly (`internal/{cli,sysinfo,protocol,fastpath,dag,fibc,oracle}` et `cmd/titancert-wasm`).
 
 ```mermaid
 classDiagram
     direction LR
 
     class Command {
+        <<internal/cli>>
         +Subcommand string
         +Sequence string
         +Targets []uint64
@@ -17,6 +18,7 @@ classDiagram
     }
 
     class HostInfo {
+        <<internal/sysinfo>>
         +CPUCores int
         +RAMAvailBytes uint64
         +DiskUsableBytes uint64
@@ -28,6 +30,7 @@ classDiagram
     }
 
     class ExecutionPlan {
+        <<internal/sysinfo>>
         +Regime string
         +Engine string
         +LeafLimbs uint64
@@ -39,59 +42,72 @@ classDiagram
         +PlanExecution(opts, host) *ExecutionPlan, error
     }
 
-    class DAGPlan {
+    class Plan {
+        <<internal/dag>>
         +Targets []uint64
+        +TargetNodeIDs []int
         +Nodes []Node
         +PeakLiveNodes int
         +BuildPlan(targets) *Plan, error
     }
 
-    class FastpathRunner {
+    class Fastpath {
+        <<package internal/fastpath>>
         +ComputeSingle(ctx, n, opts) *Result, error
         +ComputeDAG(ctx, plan, opts) []*Result, error
         +EstimateR1RAMBytes(n) uint64
     }
 
-    class ProtocolSession {
+    class SessionConfig {
+        <<internal/protocol>>
         +WorkerBinaryPath string
+        +Init InitMessage
         +ChallengePrimes int
+        +FinalOutputPath string
         +RunWorkerProcess(ctx, cfg) *SessionResult, error
+        +RunSessionStreams(ctx, w, r, cfg) *SessionResult, error
     }
 
     class FIBCCodec {
-        +WriteFrame(w, n, bitlen, limbs) int64, error
-        +WriteLucasFrame(w, n, bitlen, limbs) int64, error
-        +InspectMixedFrameStream(r, primes, fn) error
-        +FormatScientific61(bitlen, top, exact, p) string, error
-        +VerifyMerkleInclusion(proof) error
+        <<package internal/fibc>>
+        +WriteFrame(w, n, bitlen, limbs) string, error
+        +WriteLucasFrame(w, n, bitlen, limbs) string, error
+        +InspectMixedFrameStream(r, primes, onFrame) int, error
+        +FormatScientific61(bitlen, topLimbs, exactIn, precision) string, error
+        +VerifyMerkleInclusion(chunkData, proof, expectedRoot) error
     }
 
     class TitanCertificate {
+        <<internal/oracle>>
         +CertVersion string
         +N uint64
         +Sequence string
         +ComputeCertSHA256(c) string, error
         +VerifyCertJSON(raw, opts) *TitanCertificate, error
-        +CompareCerts(left, right) []CertDiff, error
+        +CompareCerts(a, b) *CompareReport, error
     }
 
-    class WASMFrameVerifier {
+    class FrameVerifier {
+        <<cmd/titancert-wasm>>
+        +NewFrameVerifier(expectedKind, merkleChunkBytes, expectedRootHex) *FrameVerifier, error
         +PushChunk(chunk []byte) error
-        +Finish() FrameVerifyResult
-        +VerifyCertJSON(jsonStr, pubHex, reqSig) CertVerifyResult
+        +Finish(challengePrimes int) FrameVerifyResult
+        +VerifyCertJSON(jsonStr, pubkeyHex, requireEd25519) CertVerifyResult
+        +CompareCertsJSON(aStr, bStr) CompareCertsResult
+        +VerifyMerkleInclusionJSON(chunkData, proofJSON, expectedRootHex) MerkleInclusionResult
     }
 
     Command --> ExecutionPlan : paramètre PlanOptions
     HostInfo --> ExecutionPlan : alimente budgets RAM/VRAM/NVMe
-    Command --> DAGPlan : construit pour list
-    Command --> FastpathRunner : délègue R0 / R1
-    Command --> ProtocolSession : délègue R2 / R3
-    FastpathRunner --> FIBCCodec : encode & sci61
-    FastpathRunner --> TitanCertificate : scelle preuve
-    ProtocolSession --> FIBCCodec : vérifie trames/Merkle
-    ProtocolSession --> TitanCertificate : vérifie défis CSPRNG
-    WASMFrameVerifier --> FIBCCodec : streaming File.slice 16 MiB
-    WASMFrameVerifier --> TitanCertificate : valide certificats v1..v1.2
+    Command --> Plan : construit pour list
+    Command --> Fastpath : délègue R0 / R1
+    Command --> SessionConfig : délègue R2 / R3
+    Fastpath --> FIBCCodec : encode et sci61
+    Fastpath --> TitanCertificate : scelle preuve
+    SessionConfig --> FIBCCodec : vérifie trames/Merkle
+    SessionConfig --> TitanCertificate : vérifie défis CSPRNG
+    FrameVerifier --> FIBCCodec : streaming File.slice 16 MiB
+    FrameVerifier --> TitanCertificate : valide certificats v1..v1.2
 ```
 
 ---

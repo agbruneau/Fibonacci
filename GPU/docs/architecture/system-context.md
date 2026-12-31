@@ -11,13 +11,13 @@ C4Context
 
     System(fibtitan, "FibTitan (GPU/)", "Moteur autonome Fibonacci & Lucas R0..R3 (Go 0-dep + workers C++20 / CUDA + vérificateur WASM hors-ligne, 0 CU local)")
 
-    System_Ext(osfs, "OS Linux / WSL2 / Windows & NVMe", "Signaux OS, sonde RAM/statfs, ext4 VHDX SparseFile, io_uring / O_DIRECT, PUNCH_HOLE (D-08)")
-    System_Ext(gpu, "GPU NVIDIA (sm_80..sm_120)", "Accélérateur CUDA pour feuilles NTT 15-smooth 3x64 bits et CRT GPU-Garner 192 bits")
+    System_Ext(osfs, "OS Linux / WSL2 / Windows & NVMe", "Signaux OS, sonde RAM/statfs, ext4 VHDX SparseFile, io_uring / O_DIRECT, perforation PUNCH_HOLE et purge zéro résidu (D-08)")
+    System_Ext(gpu, "GPU NVIDIA (sm_80..sm_120)", "Accélérateur CUDA pour feuilles NTT 15-smooth 3×64 bits et CRT GPU-Garner 192 bits")
     System_Ext(browser, "Navigateur Web local (100 % hors-ligne)", "Exécute titancert.wasm + File.slice() 16 MiB en RAM O(1) (0 CDN, 0 requête externe)")
 
-    Rel(user, fibtitan, "Invoque calc, list, verify, plan, doctor, campaign")
+    Rel(user, fibtitan, "Invoque calc, list, verify, plan, doctor, campaign, version, help")
     Rel(orch, fibtitan, "Invoque CLI --json et lit les rapports/certificats")
-    Rel(fibtitan, osfs, "Sonde RAM/disque, gère les dalles OOC SlabFile et purge 100 % du spill (D-08)")
+    Rel(fibtitan, osfs, "Sonde RAM/disque, gère les dalles OOC SlabFile et purge 100 % des fichiers temporaires (D-08)")
     Rel(fibtitan, gpu, "Exécute les 12 kernels CUDA 0-spill et sonde nvidia-smi")
     Rel(user, browser, "Vérifie localement .cert.json, .fibc et .lucc via build/verifier/")
 ```

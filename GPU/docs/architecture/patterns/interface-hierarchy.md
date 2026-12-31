@@ -1,34 +1,53 @@
 # Hiérarchie des interfaces et contrats publics (`GPU/`)
 
-Contrats structurants entre la couche CLI, les 4 feuilles pures Go, le module WebAssembly `titancert-wasm` et le moteur natif C++20/CUDA.
+Contrats structurants entre la couche CLI, les 4 feuilles pures Go (`internal/dag`, `internal/fibc`, `internal/oracle`, `internal/sysinfo`), la couche IPC `internal/protocol`, le module WebAssembly `titancert-wasm` et le moteur natif C++20/CUDA.
 
 ```mermaid
 classDiagram
     direction TB
 
     class CLIRunner {
-        internal/cli/run.go
+        <<package internal/cli>>
         +Run(ctx, args, stdout, stderr) int
         +ParseArgs(args) *Command, error
         +ParseIndex(raw) uint64, error
     }
 
     class SysinfoPlanner {
-        internal/sysinfo/plan.go
+        <<package internal/sysinfo>>
         +ShouldUseInproc(engine, maxN, leafLimbs) bool
         +Probe(ctx, spillDir, workerDir) *HostInfo, error
         +PlanExecution(opts, host) *ExecutionPlan, error
         +SolveOptimalToomChain(req) ToomPlan, error
     }
 
+    class DAGPlanner {
+        <<package internal/dag>>
+        +BuildPlan(targets) *Plan, error
+        +Plan
+        +Node
+    }
+
+    class FIBCContracts {
+        <<package internal/fibc>>
+        +WriteFrame(w, n, bitlen, limbs) string, error
+        +WriteLucasFrame(w, n, bitlen, limbs) string, error
+        +InspectMixedFrameStream(r, primes, onFrame) int, error
+        +VerifyMerkleInclusion(chunkData, proof, expectedRoot) error
+        +FormatScientific61(bitlen, topLimbs, exactIn, precision) string, error
+    }
+
     class ProtocolIPC {
-        internal/protocol/protocol.go
+        <<package internal/protocol>>
         +RunWorkerProcess(ctx, cfg) *SessionResult, error
+        +RunSessionStreams(ctx, w, r, cfg) *SessionResult, error
         +InitMessage
+        +ProgressMessage
         +CommitItemMessage
         +ChallengeItemMessage
         +ProofItemMessage
         +DoneMessage
+        +ErrorMessage
     }
 
     class NativeLeafMulHook {
@@ -38,26 +57,32 @@ classDiagram
     }
 
     class OracleContracts {
-        internal/oracle/oracle.go
+        <<package internal/oracle>>
         +ExactBitlen(n) uint64
         +ExactBitlenLucas(n) uint64
-        +DrawChallengePrimes(r, count) []uint64, error
+        +DrawChallengePrimes(count) []uint64, error
+        +DrawChallengePrimesFrom(rng, count) []uint64, error
         +VerifyCertJSON(raw, opts) *TitanCertificate, error
-        +CompareCerts(left, right) []CertDiff, error
+        +CompareCerts(a, b) *CompareReport, error
     }
 
     class WASMExports {
-        cmd/titancert-wasm/verifier.go
+        <<package cmd/titancert-wasm>>
         +VerifyCertJSON(jsonStr, pubkeyHex, requireEd25519) CertVerifyResult
-        +CompareCertsJSON(leftJSON, rightJSON) CompareCertsResult
-        +VerifyMerkleInclusionJSON(proofJSON) MerkleInclusionResult
-        +NewFrameVerifier(chunkBytes, challengeCount, pubkeyHex) *FrameVerifier
+        +CompareCertsJSON(aStr, bStr) CompareCertsResult
+        +VerifyMerkleInclusionJSON(chunkData, proofJSON, expectedRootHex) MerkleInclusionResult
+        +NewFrameVerifier(expectedKind, merkleChunkBytes, expectedRootHex) *FrameVerifier, error
     }
 
     CLIRunner --> SysinfoPlanner : planifie R0..R3
+    CLIRunner --> DAGPlanner : planifie list
     CLIRunner --> ProtocolIPC : pilote R2 / R3
-    CLIRunner --> OracleContracts : vérifie & scelle
+    CLIRunner --> FIBCContracts : encode et inspecte
+    CLIRunner --> OracleContracts : vérifie et scelle
+    ProtocolIPC --> FIBCContracts : valide trames .tmp
+    ProtocolIPC --> OracleContracts : tire et vérifie défis
     ProtocolIPC ..> NativeLeafMulHook : pilote subprocess JSONL v4
+    WASMExports --> FIBCContracts : streaming et Merkle RFC 6962
     WASMExports --> OracleContracts : réutilise 0-dep en navigateur
 ```
 
