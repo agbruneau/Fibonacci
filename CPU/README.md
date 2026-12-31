@@ -58,10 +58,10 @@ make test     # go test -v -race -shuffle=on -count=1 -cover ./...
 | `-algo` | Coût de $F(n)$ | Notes |
 |---|---|---|
 | `all` (défaut) | Exécute `fast` et `matrix` | Lance les deux moteurs sur un `*arith.Engine` partagé et vérifie l'égalité exacte de $F(n)$ et $L(n)$ |
-| `fast` | $\Theta(M(n))$ — $O(\log n)$ carrés | Récurrence de **Takahashi à 2 carrés** (`takahashiCombine` parallèle en 2 passes), 1 produit au bit final, préfixe pur `uint64` (`<= 93` fib / `<= 92` lucas/pair) ; bascule Karatsuba (`<= 220k` bits) → Fermat FFT (`<= 192M` limbs) → NTT 3×64 bits `5-smooth` (`> 192M` limbs, Direct ou Compact) |
+| `fast` | $\Theta(M(n))$ — $O(\log n)$ carrés | Récurrence de **Takahashi à 2 carrés** (`takahashiCombine` parallèle en 2 passes), 1 produit au bit final, préfixe pur `uint64` (`<= 93` fib / `<= 92` lucas/pair) ; bascule Karatsuba (`<= 220k` bits) → Fermat FFT (`< 192 Mi` limbs) → NTT 3×64 bits `5-smooth` (`>= 192 Mi` limbs, Direct ou Compact) |
 | `matrix` | $\Theta(M(n))$ — $O(\log n)$ produits matriciels | Exponentiation de $Q^{n-1}$ avec `signedNat`, produit symétrique `FibSym` (3 produits), carré `Q^(2^i)` à 2 carrés, repli Strassen-Winograd (`> 1024` bits) et partage `LocalFFTCache` |
 
-$M(n)$ désigne le coût d'une multiplication de $n$ bits : Palier 1 `arith` (Schoolbook + `basicSqr` + Karatsuba symétrique, `11` noyaux `amd64` dont `addMulVVWBMI2` et `10` noyaux `arm64`) sous `220 000` bits, Palier 2 Fermat FFT récursive (`internal/arith/fermat.go`, récursion négacyclique $O(n \log n \log \log n)$ au-delà de `704` limbs) jusqu'à `192M` limbs, et Palier 3 NTT 4-step à 3 premiers 64 bits `5-smooth` + Garner 192 bits (`20` noyaux `amd64` BMI2/ADX et `20` noyaux `arm64`) au-delà. Détails du routage : [`docs/algorithms/FFT.md`](docs/algorithms/FFT.md#fft-routing).
+$M(n)$ désigne le coût d'une multiplication de $n$ bits : Palier 1 `arith` (Schoolbook + `basicSqr` + Karatsuba symétrique, `11` noyaux `amd64` dont `addMulVVWBMI2` et `10` noyaux `arm64`) sous `220 000` bits, Palier 2 Fermat FFT récursive (`internal/arith/fermat.go`, récursion négacyclique $O(n \log n \log \log n)$ au-delà de `704` limbs) sous `192 Mi` limbs (`192 << 20`), et Palier 3 NTT 4-step à 3 premiers 64 bits `5-smooth` + Garner 192 bits (`20` noyaux `amd64` BMI2/ADX et `20` noyaux `arm64`) à partir de `192 Mi` limbs. Détails du routage : [`docs/algorithms/FFT.md`](docs/algorithms/FFT.md#fft-routing).
 
 ### Ingénierie et formats
 

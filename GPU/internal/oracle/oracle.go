@@ -142,7 +142,7 @@ var (
 )
 
 // TitanCertificate holds the TitanCert v1 / v1.1 / v1.2 cryptographic execution
-// integrity attestation, wire-identical to CPU/internal/oracle.TitanCertificate.
+// integrity attestation, wire-identical to CPU/internal/cert.TitanCertificate.
 type TitanCertificate struct {
 	CertVersion           string   `json:"cert_version"`
 	ProtocolVersion       int      `json:"protocol_version"`

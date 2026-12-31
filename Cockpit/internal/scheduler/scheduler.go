@@ -1,5 +1,5 @@
 // Package scheduler orchestrates FIFO job queueing, hardware/Colab concurrency
-// locks (gpuLocalMu, heavyLocalMu, colabMu, per-engine build RWMutex),
+// locks (gpuLocalSem, heavyLocalSem, colabSem, engineBuildMu per-engine RWMutex),
 // cooperative cancellation, and compute history persistence.
 package scheduler
 

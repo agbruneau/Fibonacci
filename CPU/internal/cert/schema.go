@@ -49,7 +49,7 @@ const (
 )
 
 // TitanCertificate holds the TitanCert v1 / v1.1 / v1.2 cryptographic execution
-// integrity attestation, wire-identical to CPU/internal/oracle.TitanCertificate.
+// integrity attestation, wire-identical to GPU/internal/oracle.TitanCertificate.
 type TitanCertificate struct {
 	CertVersion           string   `json:"cert_version"`
 	ProtocolVersion       int      `json:"protocol_version"`
@@ -261,7 +261,7 @@ func validateRawJSONKeys(raw []byte, c *TitanCertificate) error {
 }
 
 // ComputeSHA256 computes the canonical SHA-256 transcript digest for
-// TitanCert v1, v1.1, or v1.2 (wire-identical to CPU/internal/oracle).
+// TitanCert v1, v1.1, or v1.2 (wire-identical to GPU/internal/oracle).
 func ComputeSHA256(c *TitanCertificate) (string, error) {
 	if c == nil {
 		return "", errors.New("cert: nil certificate")
