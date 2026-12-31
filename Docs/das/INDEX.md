@@ -1,6 +1,7 @@
 # Dossier d'Architecture de Solution (DAS 2027) — Plateforme `Fib`
 
 > **Point d'entrée et assemblage normatif (`INDEX.md`)** · **Schéma** : `2027.1-final` ([`DAS - Document Architecture Solution.md`](../../DAS%20-%20Document%20Architecture%20Solution.md)) · **Solution** : Plateforme `Fib` ([`agbruneau/Fibonacci`](../../README.md), modules Go `github.com/agbruneau/Fib/*`) · **Baseline alignée** : [`Docs/SAD.md`](../SAD.md) v`3.0.0`.
+> **Exports consolidés (édition reliée)** : [**Version Web HTML5 autonome (`DAS-2027-Plateforme-Fib.html`)**](DAS-2027-Plateforme-Fib.html) *(0 CDN, 13 SVGs vectoriels inline, recherche plein texte, thème clair/sombre, filtre interactif des 80 sentinelles)* · [**Version PDF A4 vectorielle (`DAS-2027-Plateforme-Fib.pdf`)**](DAS-2027-Plateforme-Fib.pdf) *(couverture, sommaire, signets, liens internes cliquables et pagination `Page X / Y`)*.
 > **En un coup d'œil** : Ce dossier assemble **`18` fichiers** (`INDEX.md`, `13` chapitres `00` à `12` et `4` annexes `A1` à `A4`) rédigés selon le protocole par vagues `V0 -> V1 -> V2 -> V3` pour une fédération boîte noire `100 %` déterministe de `4` modules Go `1.26.1` (`0 CU / 0 USD` par défaut, profil **`T2_IMPORTANT`**, **`GREENFIELD`**, `has_cognitive_components: false`). Il consolide **`31` ADRs versionnées**, **`6` `ADR-REQ`**, **`12` `INV`**, **`12` `QAS`**, **`9` `REG`**, **`12` `THR`**, **`7` `DER`** et **`80` sentinelles ouvertes** (`47` `À_ENTRER`, `27` `À_VALIDER`, `6` `ADR_REQUIS`) extraites mécaniquement des `17` chapitres et annexes pour revue humaine.
 
 ---
