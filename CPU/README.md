@@ -97,7 +97,7 @@ Vue détaillée : [`docs/ARCH.md`](docs/ARCH.md) et [`docs/architecture/README.m
 
 Station Intel Core Ultra 9 275HX (24 threads, 63,38 Gio DDR5, Windows 11 `go1.27.5`), parité SHA-256 `"FIBC"` v1 **64/64 exacte** :
 
-| Jalon ($N$) | Mode | Durée (`CPU_new/`) | `PeakWorkingSet64` | `gc_cycles` | `SHA-256[:12]` (`"FIBC"` v1) |
+| Jalon ($N$) | Mode | Durée (`v6.0.0`) | `PeakWorkingSet64` | `gc_cycles` | `SHA-256[:12]` (`"FIBC"` v1) |
 |---:|---|---:|---:|---:|---|
 | `1B` | Fermat | `0,695 s` *(pré-PGO)* | `1,651 GiB` | `0` | `c084099bdc04` |
 | `10B` | Fermat | `7,374 s` *(pré-PGO)* | `9,977 GiB` | `0` | `725499faec5b` |
@@ -105,7 +105,7 @@ Station Intel Core Ultra 9 275HX (24 threads, 63,38 Gio DDR5, Windows 11 `go1.27
 | **`100B`** | **NTT Direct** | `104,375 s` | **`40,511 GiB`** (`<= 41 GiB`) | `—` | **`a958718e6c54`** |
 | **`100B`** | **NTT Compact (`-memory-limit 44G`)** | `130,519 s` | **`28,335 GiB`** (`<= 32 GiB`) | `—` | **`a958718e6c54`** |
 
-### Comparaison ABBA froid-vs-froid (`CPU/` v5 vs `CPU_new/`, `n = 8`, `benchstat -ignore pkg`)
+### Comparaison ABBA froid-vs-froid (`v5` vs `v6.0.0`, `n = 8`, `benchstat -ignore pkg`)
 
 - **`BenchmarkFibonacci` (`FastDoubling`/`MatrixExp` × `100K..100M`)** : geomean `sec/op` **`−6,37 %`** (`5,823 ms → 5,452 ms`), `allocs/op` **`−12,92 %`**, `0` régression significative (`> +2 %`, `p < 0,05`) ; `FastDoubling/1M` `−35,54 %`, `FastDoubling/100M` `−11,16 %`.
 - **`BenchmarkNTT` (`4K`/`32K`/`128K` mots)** : geomean `sec/op` **`−22,97 %`** (`3,708 ms → 2,856 ms`), `allocs/op` **`−94,57 %`** (`78,00 / 32,00 / 40,50 < 100` sur `32K_words`).
