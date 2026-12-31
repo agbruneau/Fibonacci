@@ -1,0 +1,77 @@
+# Documentation d'architecture de solution — Plateforme `Fib`
+
+> **Portail exécutif du monorepo [`agbruneau/Fibonacci`](../README.md)** (`github.com/agbruneau/Fib/*`)
+> Cadre méthodologique : *Solutions Architect's Handbook (Fourth Edition)* — S. Shrivastava & N. Srivastav (Packt, 2026) [[1]](REFERENCES.md#ref-1), modèle multi-vues `4+1` de Kruchten [[2]](REFERENCES.md#ref-2) et modèle `C4` [[3]](REFERENCES.md#ref-3).
+
+Ce répertoire `Docs/` fournit la **synthèse architecturale globale et de haut niveau** de la plateforme `Fib`. Conformément au principe de documentation en couches (*Solutions Architect's Handbook*, ch. 17), il gouverne la stratégie, les attributs de qualité, les contrats transversaux et les décisions structurantes sans dupliquer les détails d'implantation internes propres à chaque module.
+
+---
+
+## 1. Architecture documentaire en trois niveaux
+
+```mermaid
+flowchart TB
+    subgraph L_SOL["Niveau 1 — Architecture de solution globale (Docs/)"]
+        D_SAD["SAD.md — Document d'architecture de solution"]
+        D_PAT["PRINCIPLES_AND_PATTERNS.md — Principes & patrons"]
+        D_PIL["QUALITY_PILLARS.md — 5 piliers Well-Architected"]
+        D_DAT["DATA_AND_CONTRACTS.md — Données & contrats"]
+        D_DEV["DEVOPS_AND_VERIFICATION.md — DevSecOps & preuves"]
+        D_ADR["adr/README.md — ADR-001..010 & fédération"]
+        D_ARC["architecture/README.md — Vues C4, flux, hybride & sécurité"]
+    end
+
+    subgraph L_MOD["Niveau 2 — Documentation d'ingénierie par module"]
+        M_CPU["CPU/docs/ — FibCalc v6.0.0 (DAG 9/7, ADR 0001-0019)"]
+        M_GPU["GPU/docs/ — FibTitan (DAG 11/13/4, R0..R3, ADR 0001-0002)"]
+        M_COL["Colab/README.md — FibColab (DAG 9/10/5, Colab CU & SSH USD)"]
+        M_CKP["Cockpit/README.md — FibCockpit v1.3 (DAG 10/22/2, SPA & SSE)"]
+    end
+
+    subgraph L_PRF["Niveau 3 — Gouvernance exécutable (Policy-as-Code, 0 CU / 0 USD)"]
+        P_DOC["scripts/verify_docs.go — Cohérence AST doc <-> code (7/7)"]
+        P_INV["scripts/verify_invariants.go & arch_test.go — Invariants & DAGs"]
+        P_FRM["formal/ — Preuves SMT Z3 QF_BV, TLA+ TLC, rapid & 14 mutations"]
+    end
+
+    L_SOL --> L_MOD
+    L_MOD --> L_PRF
+    L_SOL --> L_PRF
+```
+
+---
+
+## 2. Parcours de lecture par partie prenante
+
+| Partie prenante (ch. 1 & ch. 18) | Préoccupations principales | Point d'entrée recommandé |
+|---|---|---|
+| **Commanditaire / Décideur exécutif** | Proposition de valeur, périmètre MVP, TCO `0 CU / 0 USD`, risques résiduels et feuille de route | [`SAD.md` §1–§2](SAD.md#1-vue-densemble-de-la-solution) · [`QUALITY_PILLARS.md` §5](QUALITY_PILLARS.md#5-optimisation-des-coûts-finops-et-green-it-chapitre-13) |
+| **Architecte de solutions / Entreprise** | Découplage boîte noire, principes, patrons, compromis ADR et gouvernance AI-DLC / HITL | [`SAD.md`](SAD.md) · [`PRINCIPLES_AND_PATTERNS.md`](PRINCIPLES_AND_PATTERNS.md) · [`adr/README.md`](adr/README.md) · [`architecture/README.md`](architecture/README.md) |
+| **Ingénieur HPC, Systèmes ou Web** | Contrats binaires `FIBC`/`LUCC` v1, `TitanCert v1.1/v1.2`, `error_code`, DAGs et détails moteurs | [`DATA_AND_CONTRACTS.md`](DATA_AND_CONTRACTS.md) · [`../CPU/docs/ARCH.md`](../CPU/docs/ARCH.md) · [`../GPU/docs/ARCH.md`](../GPU/docs/ARCH.md) · [`../Colab/README.md`](../Colab/README.md) · [`../Cockpit/README.md`](../Cockpit/README.md) |
+| **Auditeur Sécurité, Qualité & Preuves formelles** | Modèle STRIDE, confinement `127.0.0.1` / `os.Root` / `SEC-EXEC-01`, chaîne logistique `0-dep`, Z3 & TLA+ | [`QUALITY_PILLARS.md` §2–§3](QUALITY_PILLARS.md#2-sécurité-et-modèle-stride-chapitre-10) · [`architecture/security-and-governance.md`](architecture/security-and-governance.md) · [`DEVOPS_AND_VERIFICATION.md`](DEVOPS_AND_VERIFICATION.md) |
+
+---
+
+## 3. Sommaire du répertoire `Docs/`
+
+| Document | Portée architecturale | Ancrage *Solutions Architect's Handbook (4e éd.)* |
+|---|---|---|
+| **[`SAD.md`](SAD.md)** | Document d'architecture de solution maître : contexte, NFRs, vue conceptuelle, 6 domaines d'architecture, livraison, exploitation et cycle de vie | Chapitres 1, 17, 18 |
+| **[`PRINCIPLES_AND_PATTERNS.md`](PRINCIPLES_AND_PATTERNS.md)** | Principes directeurs, patrons de conception appliqués (Clean Architecture, Bulkhead, Circuit Breaker, Streaming, WASM Edge) et positionnement déterministe vs IA | Chapitres 2, 3, 4, 6, 7, 8 |
+| **[`QUALITY_PILLARS.md`](QUALITY_PILLARS.md)** | Évaluation des 5 piliers Well-Architected : Performance, Sécurité (STRIDE), Fiabilité, Excellence opérationnelle, Coûts/FinOps & Green IT | Chapitres 9, 10, 11, 12, 13 |
+| **[`DATA_AND_CONTRACTS.md`](DATA_AND_CONTRACTS.md)** | Gouvernance des données, trames binaires `FIBC`/`LUCC` v1, notation `sci61` $O(1)$, protocole `TitanCert v1.1/v1.2`, taxonomie `error_code` et règle `D-08` | Chapitres 15, 17 |
+| **[`DEVOPS_AND_VERIFICATION.md`](DEVOPS_AND_VERIFICATION.md)** | Ingénierie de plateforme locale, DevSecOps, *Policy-as-Code* AST, tests E2E/interop et pyramide de preuves formelles (`Z3`, `TLA+`, `rapid`, mutations) | Chapitres 14, 17 |
+| **[`REFERENCES.md`](REFERENCES.md)** | Bibliographie normative d'architecture de solution, standards cryptographiques/Web et méthodes formelles | Chapitres 1–18 + normes RFC/NIST |
+| **[`adr/README.md`](adr/README.md)** | Registre des **10 ADRs transversales** (`ADR-001`..`ADR-010`) et index fédéré des **21 ADRs locales** (`CPU/` `0001`–`0019`, `GPU/` `0001`–`0002`) | Chapitres 1, 4, 17 |
+| **[`architecture/README.md`](architecture/README.md)** | Hub visuel des vues C4, intégration/processus, déploiement hybride local + cloud éphémère et sécurité/gouvernance | Chapitres 5, 10, 17 |
+
+---
+
+## 4. Référentiels détaillés des modules du monorepo
+
+- **Guide opérationnel racine** : [`../README.md`](../README.md) · [`../Makefile`](../Makefile) · [`../scripts/check.ps1`](../scripts/check.ps1) · [`../scripts/check.sh`](../scripts/check.sh)
+- **`CPU/` — FibCalc v6.0.0** : [`../CPU/README.md`](../CPU/README.md) · [`../CPU/docs/ARCH.md`](../CPU/docs/ARCH.md) · [`../CPU/docs/architecture/README.md`](../CPU/docs/architecture/README.md) · [`../CPU/docs/adr/`](../CPU/docs/adr/)
+- **`GPU/` — FibTitan** : [`../GPU/README.md`](../GPU/README.md) · [`../GPU/docs/ARCH.md`](../GPU/docs/ARCH.md) · [`../GPU/docs/architecture/README.md`](../GPU/docs/architecture/README.md) · [`../GPU/docs/adr/`](../GPU/docs/adr/)
+- **`Colab/` — FibColab** : [`../Colab/README.md`](../Colab/README.md) · [`../Colab/notebooks/fibcolab_ondemand.ipynb`](../Colab/notebooks/fibcolab_ondemand.ipynb)
+- **`Cockpit/` — FibCockpit v1.3** : [`../Cockpit/README.md`](../Cockpit/README.md)
+- **Vérification formelle** : [`../formal/tools.env`](../formal/tools.env) · [`../.agents/skills/verify-formal-arith/SKILL.md`](../.agents/skills/verify-formal-arith/SKILL.md) · [`../.agents/skills/verify-formal-states/SKILL.md`](../.agents/skills/verify-formal-states/SKILL.md) · [`../.agents/skills/verify-formal-concurrency/SKILL.md`](../.agents/skills/verify-formal-concurrency/SKILL.md)

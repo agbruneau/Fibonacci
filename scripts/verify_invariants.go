@@ -999,10 +999,46 @@ func runSingleCheck(repoRoot, modRoot string, prof moduleProfile, checkName stri
 func runMonorepoExtraChecks(repoRoot string) error {
 	var errs []error
 
-	// Always forbid .agents/skills.json at monorepo root.
+	// Always forbid .agents/skills.json and legacy Architecture/ at monorepo root.
 	monoSkillsJSON := filepath.Join(repoRoot, ".agents", "skills.json")
 	if _, err := os.Stat(monoSkillsJSON); !errors.Is(err, os.ErrNotExist) {
 		errs = append(errs, fmt.Errorf("%s must not exist (stat err=%v)", monoSkillsJSON, err))
+	}
+	legacyArchDir := filepath.Join(repoRoot, "Architecture")
+	if _, err := os.Stat(legacyArchDir); !errors.Is(err, os.ErrNotExist) {
+		errs = append(errs, fmt.Errorf("%s must not exist (superseded by Docs/; stat err=%v)", legacyArchDir, err))
+	}
+
+	// Scan Docs/** whenever Docs/ exists (EncodingAndLF + MarkdownLinksValid).
+	docsRoot := filepath.Join(repoRoot, "Docs")
+	if info, err := os.Stat(docsRoot); err == nil && info.IsDir() {
+		docsWalk := walkConfig{
+			skipDirs:       []string{".git"},
+			binarySuffixes: []string{".png", ".ico", ".pdf", ".zip", ".tar.gz"},
+		}
+		files, wErr := walkFiles(docsRoot, docsWalk)
+		if wErr != nil {
+			errs = append(errs, wErr)
+		} else {
+			for _, rel := range files {
+				if hasAnySuffix(rel, docsWalk.binarySuffixes) {
+					continue
+				}
+				data, rErr := os.ReadFile(filepath.Join(docsRoot, filepath.FromSlash(rel)))
+				if rErr != nil {
+					errs = append(errs, fmt.Errorf("read Docs/%s: %w", rel, rErr))
+					continue
+				}
+				if vErr := checkEncodingAndLF("Docs/"+rel, data); vErr != nil {
+					errs = append(errs, vErr)
+				}
+				if strings.HasSuffix(rel, ".md") {
+					if vErr := checkMarkdownLinks(realFS{}, docsRoot, rel, data, nil); vErr != nil {
+						errs = append(errs, vErr)
+					}
+				}
+			}
+		}
 	}
 
 	// Scan formal/** whenever formal/ exists (EncodingAndLF + PowerShell51Rules on formal/scripts/*.ps1).

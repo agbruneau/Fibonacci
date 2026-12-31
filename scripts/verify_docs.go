@@ -38,7 +38,7 @@ import (
 
 const (
 	canonicalFIBCHeaderSize = 24
-	sadRelPath              = "Architecture/Solution Architecture Document - SAD.md"
+	sadRelPath              = "Docs/SAD.md"
 )
 
 type dagStats struct {
@@ -92,6 +92,7 @@ type repoSnapshot struct {
 	ReadmeMD            []byte
 	SadMD               []byte
 	CPUDocs             map[string][]byte
+	GPUDocs             map[string][]byte
 	CPUArithNatGo       []byte
 	CPUInternalGo       map[string][]byte
 	LinkDocs            map[string][]byte
@@ -188,6 +189,7 @@ func loadRepoSnapshot(root string) (*repoSnapshot, error) {
 
 	snap := &repoSnapshot{
 		CPUDocs:       make(map[string][]byte),
+		GPUDocs:       make(map[string][]byte),
 		CPUInternalGo: make(map[string][]byte),
 		LinkDocs:      make(map[string][]byte),
 		RootPS1:       make(map[string][]byte),
@@ -336,6 +338,37 @@ func loadRepoSnapshot(root string) (*repoSnapshot, error) {
 		return nil, err
 	}
 
+	// Collect GPU/docs/**/*.md excluding GPU/docs/adr/.
+	gpuDocsRoot := filepath.Join(root, "GPU", "docs")
+	err = filepath.WalkDir(gpuDocsRoot, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, rErr := filepath.Rel(root, p)
+		if rErr != nil {
+			return rErr
+		}
+		relSlash := filepath.ToSlash(rel)
+		if d.IsDir() {
+			if relSlash == "GPU/docs/adr" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(strings.ToLower(d.Name()), ".md") {
+			data, fErr := os.ReadFile(p)
+			if fErr != nil {
+				return fmt.Errorf("read %s: %w", relSlash, fErr)
+			}
+			snap.GPUDocs[relSlash] = data
+			snap.LinkDocs[relSlash] = data
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
 	// Collect CPU/internal/**/*.go.
 	cpuInternalRoot := filepath.Join(root, "CPU", "internal")
 	err = filepath.WalkDir(cpuInternalRoot, func(p string, d fs.DirEntry, walkErr error) error {
@@ -361,7 +394,7 @@ func loadRepoSnapshot(root string) (*repoSnapshot, error) {
 		return nil, err
 	}
 
-	// Collect root *.md + SAD for Rule 5.
+	// Collect root *.md + Docs/**/*.md (including SAD) for Rule 5.
 	rootEntries, err := os.ReadDir(root)
 	if err != nil {
 		return nil, fmt.Errorf("readdir %s: %w", root, err)
@@ -375,6 +408,29 @@ func loadRepoSnapshot(root string) (*repoSnapshot, error) {
 			return nil, fErr
 		}
 		snap.LinkDocs[e.Name()] = data
+	}
+	docsRoot := filepath.Join(root, "Docs")
+	err = filepath.WalkDir(docsRoot, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() || !strings.HasSuffix(strings.ToLower(d.Name()), ".md") {
+			return nil
+		}
+		rel, rErr := filepath.Rel(root, p)
+		if rErr != nil {
+			return rErr
+		}
+		relSlash := filepath.ToSlash(rel)
+		data, fErr := os.ReadFile(p)
+		if fErr != nil {
+			return fmt.Errorf("read %s: %w", relSlash, fErr)
+		}
+		snap.LinkDocs[relSlash] = data
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	snap.LinkDocs[sadRelPath] = snap.SadMD
 
@@ -894,6 +950,35 @@ func checkRule3DAGCounters(snap *repoSnapshot) (string, error) {
 		}
 	}
 
+	// Check living GPU/docs/**/*.md (excluding GPU/docs/adr/).
+	gpuDocKeys := sortedKeys(snap.GPUDocs)
+	for _, rel := range gpuDocKeys {
+		collapsed := collapseDocText(string(snap.GPUDocs[rel]))
+		for _, m := range directImportsRe.FindAllStringSubmatch(collapsed, -1) {
+			gotEdges, pErr := strconv.Atoi(m[1])
+			if pErr == nil && gotEdges != gpuDAG.Edges {
+				errs = append(errs, fmt.Errorf("  - %s claims %q (want %d direct internal imports from GPU/internal/arch_test.go)", rel, m[0], gpuDAG.Edges))
+			}
+		}
+		if gpuDAG.Packages != 10 || gpuDAG.Edges != 11 {
+			if m := findStaleGPUDAG(collapsed); m != "" {
+				errs = append(errs, fmt.Errorf("  - %s contains stale GPU DAG reference %q (want %d/%d/%d)", rel, m, gpuDAG.Packages, gpuDAG.Edges, gpuDAG.Leaves))
+			}
+		}
+	}
+
+	// Positive assertion on authoritative GPU architecture docs.
+	for _, mustDoc := range []string{"GPU/docs/ARCH.md", "GPU/docs/architecture/dependency-graph.md"} {
+		data, ok := snap.GPUDocs[mustDoc]
+		if !ok {
+			errs = append(errs, fmt.Errorf("  - missing %s", mustDoc))
+			continue
+		}
+		if !docContainsDAGTriplet(collapseDocText(string(data)), gpuDAG.Packages, gpuDAG.Edges, gpuDAG.Leaves) {
+			errs = append(errs, fmt.Errorf("  - %s does not state current GPU DAG count (%d/%d/%d)", mustDoc, gpuDAG.Packages, gpuDAG.Edges, gpuDAG.Leaves))
+		}
+	}
+
 	if len(errs) > 0 {
 		return "", errors.Join(errs...)
 	}
@@ -1121,6 +1206,7 @@ func matchStaleFermat(s string) string {
 
 var (
 	mdHeadingRe    = regexp.MustCompile(`^(#{1,6})\s+(.+?)\s*#*\s*$`)
+	mdHTMLAnchorRe = regexp.MustCompile(`<a\s+id=["']([^"']+)["']\s*>`)
 	mdInlineLinkRe = regexp.MustCompile(`\[([^\]]+)\]\([^)]+\)`)
 	mdLineAnchorRe = regexp.MustCompile(`^L(\d+)(?:-L(\d+))?$`)
 )
@@ -1288,6 +1374,12 @@ func buildGFMSlugSet(markdown string) map[string]bool {
 		}
 		if inFence {
 			continue
+		}
+		for _, am := range mdHTMLAnchorRe.FindAllStringSubmatch(line, -1) {
+			if am[1] != "" {
+				slugs[am[1]] = true
+				slugs[strings.ToLower(am[1])] = true
+			}
 		}
 		m := mdHeadingRe.FindStringSubmatch(line)
 		if m == nil {
@@ -2473,6 +2565,11 @@ func runSelfTest() error {
 	if _, err := checkRule3DAGCounters(s3c); err == nil {
 		return errors.New("self-test 3/7 FAILED: expected README.md stale GPU 10 paquets / 11 arêtes / 4 feuilles to be rejected")
 	}
+	s3d := makeCleanSyntheticSnapshot()
+	s3d.GPUDocs["GPU/docs/ARCH.md"] = []byte("# ARCH\nDAG 10 paquets / 11 arêtes / 4 feuilles.\n")
+	if _, err := checkRule3DAGCounters(s3d); err == nil {
+		return errors.New("self-test 3/7 FAILED: expected GPU/docs/ARCH.md stale GPU 10/11/4 to be rejected")
+	}
 	fmt.Println("[self-test 3/7] 23/48 & 24/50 CPU and 10/11/4 GPU DAG drift rejected: PASS")
 
 	// 4. Negative case (d): 1 152 mots/limbs Fermat in doc AND 1,152 words in .go comment.
@@ -2553,13 +2650,13 @@ func runSelfTest() error {
 
 func makeCleanSyntheticSnapshot() *repoSnapshot {
 	readme := []byte(`# Fib
-## Vue d'ensemble — Architecture
-- Voir [Architecture](#vue-densemble--architecture) et [SAD](Architecture/Solution%20Architecture%20Document%20-%20SAD.md).
+## Vue d'ensemble — Docs
+- Voir [Docs](#vue-densemble--docs) et [SAD](Docs/SAD.md).
 - CPU: 9 paquets / 7 arêtes; GPU: 11 paquets / 13 arêtes / 4 feuilles; Colab: 9 paquets / 10 arêtes / 5 feuilles; Cockpit: 10 paquets / 22 arêtes / 2 feuilles.
 `)
 	sad := []byte(`# SAD
 ## 1. Contrats
-- Voir [README](../README.md#vue-densemble--architecture).
+- Voir [README](../README.md#vue-densemble--docs).
 - DAGs: 9/7, 11/13/4, 9/10/5, 10/22/2.
 `)
 	files := map[string][]byte{
@@ -2929,6 +3026,10 @@ export const COLAB_PROFILES = [
 			"CPU/docs/ARCH.md":                          []byte("# ARCH\nThe module has **7 direct internal imports** across **9 packages**; recursive Fermat FFT above 704 limbs.\n"),
 			"CPU/docs/architecture/dependency-graph.md": []byte("# Graph\n**7 direct internal imports** across **9 packages**.\n"),
 			"CPU/docs/algorithms/FFT.md":                []byte("# FFT\nRecursive negacyclic FFT above 704 limbs (DefaultFermatRecLimbs).\n"),
+		},
+		GPUDocs: map[string][]byte{
+			"GPU/docs/ARCH.md":                          []byte("# ARCH\nLe module compte **11 paquets / 13 arêtes / 4 feuilles** (**13 direct internal imports**).\n"),
+			"GPU/docs/architecture/dependency-graph.md": []byte("# Graph\n**11 paquets / 13 arêtes / 4 feuilles** (**13 direct internal imports**).\n"),
 		},
 		CPUArithNatGo: []byte("package arith\nconst DefaultFermatRecLimbs = 704\n"),
 		CPUInternalGo: map[string][]byte{

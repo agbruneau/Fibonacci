@@ -88,8 +88,7 @@ Validation croisée locale `[MESURÉ]` (`0 CU`, `0 o` résiduel `D-08`) du mode 
 Fibonacci/                            # Dépôt GitHub agbruneau/Fibonacci (modules Go github.com/agbruneau/Fib/*)
 ├── .agents/
 │   └── skills/                       # 3 skills locaux de vérification formelle (verify-formal-{arith,concurrency,states}/SKILL.md)
-├── Architecture/
-│   └── Solution Architecture Document - SAD.md  # Document d'architecture de solution (SAD v2.2.0, vérifié par verify_docs.go 7/7)
+├── Docs/                             # Architecture de solution globale (SAD, principes/patrons, 5 piliers Well-Architected, contrats, DevSecOps, ADRs, vues C4/Kruchten)
 ├── .gitattributes                    # Normalisation LF (*.py, *.ipynb inclus) et règles binaires monorepo
 ├── .gitignore                        # Exclusions monorepo (go.work, secrets, builds, coverage, résultats tests, artefacts locaux)
 ├── LICENSE                           # Licence Apache-2.0 (racine)
@@ -144,7 +143,7 @@ Fibonacci/                            # Dépôt GitHub agbruneau/Fibonacci (modu
 │   ├── web/verifier/                 # Portail statique hors-ligne ES2022 @ts-check (Black Dark Orange Brûlé, 0 CDN, 0 package.json)
 │   ├── contracts/                    # Tests de contrat E2E (M0–M2) + 12 vecteurs dorés (6 .fibc + 6 .lucc)
 │   ├── scripts/                      # check.ps1, check.sh, tools.env
-│   ├── docs/adr/                     # ADR-0001 architecture FibTitan & ADR-0002 Lucas/LUCC v1/TitanCert v1.2
+│   ├── docs/                         # Architecture, algorithmes, ADR 0001–0002, audits
 │   └── Makefile                      # Orchestration build/test Go, CPU, CUDA et build-wasm (-> GPU/build/verifier/)
 ├── Colab/                            # FibColab (module github.com/agbruneau/Fib/Colab, go 1.26.1, 0 dep)
 │   ├── cmd/fibcolab/                 # Point d'entrée CLI Go (0 dépendance tierce, 0 unsafe)
@@ -177,7 +176,7 @@ Fibonacci/                            # Dépôt GitHub agbruneau/Fibonacci (modu
     └── Makefile                      # build-web, build, build-win, build-dev, check, check-go, test, lint, vulncheck, clean
 ```
 
-Accès rapide : [`Architecture/`](Architecture/) · [`Makefile`](Makefile) · [`formal/`](formal/) · [`scripts/`](scripts/) · [`scripts/check.ps1`](scripts/check.ps1) · [`scripts/check.sh`](scripts/check.sh) · [`CPU/`](CPU/) · [`GPU/`](GPU/) · [`Colab/`](Colab/) · [`Cockpit/`](Cockpit/).
+Accès rapide : [`Docs/`](Docs/) · [`Makefile`](Makefile) · [`formal/`](formal/) · [`scripts/`](scripts/) · [`scripts/check.ps1`](scripts/check.ps1) · [`scripts/check.sh`](scripts/check.sh) · [`CPU/`](CPU/) · [`GPU/`](GPU/) · [`Colab/`](Colab/) · [`Cockpit/`](Cockpit/).
 
 ## Orchestration racine et portes locales
 
@@ -433,9 +432,11 @@ Autres cibles de [`Cockpit/Makefile`](Cockpit/Makefile) : `build-web`, `build`, 
 
 ## Index de la documentation
 
-### Architecture
+### `Docs/` (Architecture de solution globale)
 
-- **Document d'architecture de solution** : [`Architecture/`](Architecture/) *(contient `Solution Architecture Document - SAD.md`, vérifié mécaniquement par [`scripts/verify_docs.go`](scripts/verify_docs.go))*
+- **Portail et SAD exécutif** : [`Docs/README.md`](Docs/README.md) · [`Docs/SAD.md`](Docs/SAD.md) *(vérifiés mécaniquement par [`scripts/verify_docs.go`](scripts/verify_docs.go) et [`scripts/verify_invariants.go`](scripts/verify_invariants.go))*
+- **Principes, piliers et contrats** : [`PRINCIPLES_AND_PATTERNS.md`](Docs/PRINCIPLES_AND_PATTERNS.md) · [`QUALITY_PILLARS.md`](Docs/QUALITY_PILLARS.md) · [`DATA_AND_CONTRACTS.md`](Docs/DATA_AND_CONTRACTS.md) · [`DEVOPS_AND_VERIFICATION.md`](Docs/DEVOPS_AND_VERIFICATION.md) · [`REFERENCES.md`](Docs/REFERENCES.md)
+- **Décisions et vues globales** : [`Docs/adr/README.md`](Docs/adr/README.md) (`ADR-001`–`ADR-010` + fédération) · [`Docs/architecture/README.md`](Docs/architecture/README.md) (C4, flux, cloud hybride & sécurité)
 
 ### `CPU/` (FibCalc v6.0.0)
 
@@ -446,7 +447,10 @@ Autres cibles de [`Cockpit/Makefile`](Cockpit/Makefile) : `build-web`, `build`, 
 
 ### `GPU/` (FibTitan)
 
-- **Guide principal et ADRs** : [`GPU/README.md`](GPU/README.md) · [`0001-architecture-fibtitan.md`](GPU/docs/adr/0001-architecture-fibtitan.md) · [`0002-lucas-lucc-titancert-v12.md`](GPU/docs/adr/0002-lucas-lucc-titancert-v12.md)
+- **Guide général** : [`GPU/README.md`](GPU/README.md)
+- **Référence technique** : [`ARCH.md`](GPU/docs/ARCH.md) · [`BUILD.md`](GPU/docs/BUILD.md) · [`PERFORMANCE.md`](GPU/docs/PERFORMANCE.md) · [`PORTABILITY.md`](GPU/docs/PORTABILITY.md) · [`REFERENCES.md`](GPU/docs/REFERENCES.md) · [`TESTING.md`](GPU/docs/TESTING.md)
+- **Algorithmes et architecture** : [`COMPARISON.md`](GPU/docs/algorithms/COMPARISON.md) · [`TAKAHASHI_LUCAS.md`](GPU/docs/algorithms/TAKAHASHI_LUCAS.md) · [`NTT_15SMOOTH_GARNER.md`](GPU/docs/algorithms/NTT_15SMOOTH_GARNER.md) · [`OUT_OF_CORE_TOOM.md`](GPU/docs/algorithms/OUT_OF_CORE_TOOM.md) · [`TITANCERT_ORACLE.md`](GPU/docs/algorithms/TITANCERT_ORACLE.md) · [`architecture/README.md`](GPU/docs/architecture/README.md) · [`dependency-graph.md`](GPU/docs/architecture/dependency-graph.md)
+- **Décisions et audits** : [`GPU/docs/adr/`](GPU/docs/adr/) (`0001`–`0002`) · [`GPU/docs/audits/INDEX.md`](GPU/docs/audits/INDEX.md)
 
 ### `Colab/` (FibColab)
 
@@ -462,7 +466,7 @@ L'unification du monorepo `agbruneau/Fibonacci` (modules Go `github.com/agbrunea
 
 - **Modules Go unifiés et alignés** : `github.com/agbruneau/Fib/CPU`, `github.com/agbruneau/Fib/GPU`, `github.com/agbruneau/Fib/Colab` et `github.com/agbruneau/Fib/Cockpit` déclarent tous `go 1.26.1` avec isolation mutuelle bidirectionnelle vérifiée par AST (`NoNeighborInternalImports` / `NoNeighborModuleImports`) et outils épinglés synchronisés à 4 voies (`tools.env`).
 - **Portes qualité et orchestration racine actives** : [`Makefile`](Makefile), [`scripts/check.ps1`](scripts/check.ps1), [`scripts/check.sh`](scripts/check.sh), [`scripts/verify_docs.go`](scripts/verify_docs.go), [`scripts/verify_invariants.go`](scripts/verify_invariants.go), `make verify-formal` ([`formal/scripts/bootstrap.ps1`](formal/scripts/bootstrap.ps1), [`formal/scripts/verify-formal.ps1`](formal/scripts/verify-formal.ps1) / [`formal/scripts/verify-formal.sh`](formal/scripts/verify-formal.sh), [`formal/scripts/test-mutations.ps1`](formal/scripts/test-mutations.ps1)), [`scripts/test-interop.ps1`](scripts/test-interop.ps1) / [`scripts/test-interop.sh`](scripts/test-interop.sh) et [`scripts/test-wasm-verifier.ps1`](scripts/test-wasm-verifier.ps1) / [`scripts/test-wasm-verifier.sh`](scripts/test-wasm-verifier.sh) fournissent les portes locales déterministes (`0 CU / 0 USD`) couvrant les 4 modules, la vérification formelle, l'interopérabilité croisée et le vérificateur WASM hors-ligne *(les anciens workflows `.github/workflows/ci.yml` et `.github/workflows/release.yml` ont été retirés dans `e4603dc`)*.
-- **Documentation et liens vérifiés** : zéro lien Markdown relatif brisé à la racine (`scripts/check.{ps1,sh}`), dans le SAD (`scripts/verify_docs.go`), dans `CPU/`, dans `GPU/`, dans `Colab/` et dans `Cockpit/` (`MarkdownLinksValid`).
+- **Documentation et liens vérifiés** : zéro lien Markdown relatif brisé à la racine (`scripts/check.{ps1,sh}`), dans `Docs/` (`scripts/verify_docs.go` & `scripts/verify_invariants.go`), dans `CPU/`, dans `GPU/`, dans `Colab/` et dans `Cockpit/` (`MarkdownLinksValid`).
 
 ## Licence et attributions tierces
 

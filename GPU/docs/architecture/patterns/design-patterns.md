@@ -1,0 +1,23 @@
+# Patrons de conception — FibTitan (`GPU/`)
+
+Inventaire autoritaire des patrons architecturaux et mécanismes système mis en œuvre dans `GPU/` ([`ADR-0001`](../../adr/0001-architecture-fibtitan.md), [`ADR-0002`](../../adr/0002-lucas-lucc-titancert-v12.md)).
+
+## Patrons en vigueur
+
+| Patron | Justification architecturale | Site d'implantation |
+|---|---|---|
+| **Aiguillage multi-régimes paresseux ($\mathcal{R}_0..\mathcal{R}_3$)** | Évite tout subprocess et toute sonde `nvidia-smi` jusqu'à `N = 50M` (`< 1 ms` sur `R0`), puis bascule vers les workers natifs `15-smooth` et Out-of-Core | `sysinfo.ShouldUseInproc`, `sysinfo.PlanExecution` ([`internal/sysinfo/plan.go`](../../../internal/sysinfo/plan.go)) |
+| **Isolation processus sans CGO (`Commit-Then-Challenge` JSONL v4)** | Découple l'orchestrateur Go `0-dep` des moteurs C++20/CUDA, borne les trames IPC à `4096 o` et vérifie cryptographiquement le worker avant tout scellement | `protocol.RunWorkerProcess` ([`internal/protocol/protocol.go`](../../../internal/protocol/protocol.go)), [`engines/common/jsonl_v4.hpp`](../../../engines/common/jsonl_v4.hpp) |
+| **Liste blanche d'exécutables sans shell (`SEC-EXEC-01`)** | Élimine toute surface d'injection shell en restreignant par AST les binaires invocables à `fibtitan-cpu`, `fibtitan-cuda` et `nvidia-smi` | [`internal/protocol/protocol.go`](../../../internal/protocol/protocol.go), garde `NoShellInjection` |
+| **Planificateur `Milestone DAG` à libération par vivacité** | Factorise les listes d'indices via `ADD_DELTA <= 64` et `TRIPLE` et désalloue immédiatement les nœuds parents non-cibles (`FreeParents`) | `dag.BuildPlan` ([`internal/dag/planner.go`](../../../internal/dag/planner.go)), [`engines/common/dag_eval.hpp`](../../../engines/common/dag_eval.hpp) |
+| **Solveur de coût total `T_GPU + T_NVMe` sous budgets stricts** | Choisit dynamiquement la chaîne Toom-Cook `{6,5,4,3,2}` et les racines compactes `SB2x2`/`SB3x3` respectant `RAMAvail - 6 GiB` et `DiskFree - 35 GiB` | `sysinfo.SolveOptimalToomChain` ([`internal/sysinfo/toom.go`](../../../internal/sysinfo/toom.go)) |
+| **Chaîne de repli d'E/S Linux à 3 étages (`SlabFile`)** | Maintient `O_DIRECT` même lorsque `io_uring` est bloqué par `seccomp` (`DirectPreadPoolEngine`), sans `liburing` ni `libaio` | [`engines/common/slab_file.hpp`](../../../engines/common/slab_file.hpp), [`internal/sysinfo/probe_io_linux.go`](../../../internal/sysinfo/probe_io_linux.go) |
+| **Tampons `2 MiB` THP non initialisés (`HugeU64Vec`)** | Supprime les défauts de page mono-thread de `std::vector` sur multi-Gio et garantit l'alignement `O_DIRECT` zéro-copie | `titan::common::HugeU64Vec` ([`engines/common/slab_file.hpp`](../../../engines/common/slab_file.hpp)) |
+| **Perforation progressive & zéro résidu disque (`D-08`)** | Libère les blocs physiques en cours de calcul par `FALLOC_FL_PUNCH_HOLE` (`4–16 MiB`) et purge `100 %` du spill/checkpoints en sortie normale ou anormale | [`engines/common/slab_file.hpp`](../../../engines/common/slab_file.hpp), [`engines/common/toom_ooc.hpp`](../../../engines/common/toom_ooc.hpp), [`internal/cli/artifacts.go`](../../../internal/cli/artifacts.go) |
+| **Crochet d'évaluation feuille unifié (`LeafMulHook`)** | Partage 100 % de la logique Takahashi, Toom-Cook OOC, checkpoints et Merkle entre `fibtitan-cpu` et `fibtitan-cuda` | `titan::common::LeafMulHook` ([`engines/common/ntt_15smooth_3p64.hpp`](../../../engines/common/ntt_15smooth_3p64.hpp)) |
+| **CRT `GPU-Garner` résident VRAM à double tampon épinglé** | Exécute la reconstruction 192 bits et la propagation des retenues directement sur GPU (`19,35 ms`), réduisant `VmHWM` hôte de `10×` à `4×` la feuille | [`engines/cuda/src/cuda_leaf_15smooth.cu`](../../../engines/cuda/src/cuda_leaf_15smooth.cu) |
+| **Coupe-circuits de campagne *fail-closed* (`fibtitan campaign`)** | Interrompt automatiquement une campagne OOC si le plafond TBW SSD, le débit NVMe `>= 3,0 Go/s` ou le ratio de restitution VHDX `>= 0,90` dérive | [`internal/cli/campaign.go`](../../../internal/cli/campaign.go), [`../scripts/campaign-win.ps1`](../../../../scripts/campaign-win.ps1) |
+| **Vérificateur streaming $O(1)$ multi-cible (CLI & WASM)** | Partage les feuilles pures `internal/fibc` et `internal/oracle` entre le binaire CLI et `titancert.wasm` (`File.slice()` `16 MiB`, statuts honnêtes `SEC-CERT-01`) | [`internal/cli/verify.go`](../../../internal/cli/verify.go), [`cmd/titancert-wasm/verifier.go`](../../../cmd/titancert-wasm/verifier.go) |
+
+---
+[← Retour au hub d'architecture](../README.md) · Légende narrative : [`ARCH.md` §5](../../ARCH.md#5-patrons-de-conception).
