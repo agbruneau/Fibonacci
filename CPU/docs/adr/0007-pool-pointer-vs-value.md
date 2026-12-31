@@ -1,8 +1,10 @@
 # ADR-0007: SA6002 (`sync.Pool.Put` de slice) — décision mesurée
 
-- **Status**: Accepted
+- **Status**: Superseded by [ADR-0016](0016-audit-2026-12-08-scale-10b-decisions.md) (D1) et [ADR-0019](0019-native-uint64-stateless-rewrite.md) (D3, D5). Statut d'origine : Accepted.
 - **Date**: 2026-05-28
 - **Context source**: audit mai 2026, constat `A4-01` (MAJEUR), axe 4 Idiomatique (rapport archivé en historique git).
+
+> **Note de remplacement (`2026-12-30`, [ADR-0016](0016-audit-2026-12-08-scale-10b-decisions.md) D1 & [ADR-0019](0019-native-uint64-stateless-rewrite.md) D3/D5)** : les pools de tranches sont passés en pointeurs réutilisés (zéro boxing SA6002) dès `ADR-0016 D1`, puis encapsulés par instance dans `scratchPools` sur `*arith.Engine` (`internal/arith/pools.go`) en `v6.0.0` ; `.golangci.yml` ne comporte plus aucune exclusion SA6002. Le corps historique ci-dessous est conservé intact.
 
 > **État courant (annoté le 2026-09-04 ; le `Status` ci-dessus et le corps sont
 > conservés tels qu'ils ont été écrits le 2026-05-28)** : la décision — ne pas

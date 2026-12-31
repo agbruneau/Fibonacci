@@ -1,11 +1,13 @@
 # ADR-0014: Suivi 2026-10 — horloge, `go:linkname`, défauts, porte d'architecture, ménage
 
-- **Status**: Accepted *(D1 et D2 amendées le 2026-12-17 pour l'invariant `0 unsafe` en production : `GetSystemTimePreciseAsFileTime` typé dans `clock_windows.go`, et noyaux natifs `arith_amd64.s` + `arith_purego.go` sans `go:linkname` ni `unsafe`)*
+- **Status**: Partially superseded by [ADR-0019](0019-native-uint64-stateless-rewrite.md) (D1, D2, D4 topologie, D6 ; D3 et principe bijectif D4 maintenus). Statut d'origine : Accepted *(D1 et D2 amendées le 2026-12-17 pour l'invariant `0 unsafe` en production)*.
 - **Date**: 2026-10-10
 - **Deciders**: André-Guy Bruneau (mainteneur)
 - **Context source**: constats laissés ouverts par l'évaluation du 2026-09-15
   (`docs/audits/evaluation-academique-2026-09-15.md` § 7, archivé dans l'historique Git — voir [`INDEX.md`](../audits/INDEX.md)) et analyse du dépôt du
   2026-10-10. Base : `main` à `5c4d765`.
+
+> **Note de remplacement (`2026-12-30`, [ADR-0019](0019-native-uint64-stateless-rewrite.md) D1/D2/D5)** : en `v6.0.0`, `internal/clock` (`D1`) est replié dans `internal/cli/clock_windows.go` (`GetSystemTimePreciseAsFileTime` typé sans `unsafe`) et `clock_other.go` ; `go:linkname` (`D2`) est interdit partout (`NoLinkname`) et remplacé par `31`/`30` noyaux assembleur natifs `[]uint64` dans `internal/arith/` ; la liste blanche `allowedImports` (`D4`) conserve son principe bijectif mais est réduite à **`9` packages / `7` arêtes** ; et `D6` (dette acceptée sans refonte) est levée par la réécriture intégrale. `D3` (défauts `-n 100000000 -algo all`, désormais `fast` + `matrix`) reste en vigueur. Le corps historique ci-dessous est conservé intact.
 
 ## Context
 

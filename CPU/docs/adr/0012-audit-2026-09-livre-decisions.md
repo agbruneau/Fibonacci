@@ -1,6 +1,6 @@
 # ADR-0012: Audit 2026-09-07 « livre » — décisions D1 à D5
 
-- **Status**: Accepted
+- **Status**: Accepted *(D4 amendée par [ADR-0013](0013-evaluation-2026-09-decisions.md) D2 ; D3 rendue caduque par [ADR-0019](0019-native-uint64-stateless-rewrite.md) D1)*
 - **Date**: 2026-09-07
 - **Deciders**: André-Guy Bruneau (mainteneur)
 - **Context source**: `docs/audits/audit-2026-09-livre.md` *(archivé dans l'historique Git, voir [`docs/audits/INDEX.md`](../audits/INDEX.md))* — audit du dépôt à l'aune de
@@ -8,6 +8,8 @@
   chapitres). Gate rejoué le 2026-09-07 sur `c6ce7fb` : build / vet /
   `golangci-lint` / `gofmt` / `go mod tidy -diff` à zéro, 21 paquets verts,
   couverture 96,7 %.
+
+> **Note `v6.0.0` (`2026-12-30`, [ADR-0019](0019-native-uint64-stateless-rewrite.md) D1)** : `internal/apperrors` (`D3`) a été fusionné dans `internal/cli/errors.go` lors de la réduction du graphe à `9` packages / `7` arêtes. L'épinglage des outils dans `scripts/tools.env` (`D1`), la journalisation `log/slog` injectée (`D2`), la règle de langue amendée (`D4` / `ADR-0013 D2`) et le rendu de progression interne (`D5`, `internal/cli/progress.go`) restent en vigueur. Le corps historique ci-dessous est conservé intact.
 
 ## Context
 

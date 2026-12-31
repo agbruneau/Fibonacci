@@ -1,8 +1,10 @@
 # ADR-0004: Décisions de backlog formelles post-hardening
 
-- **Status**: Accepted
+- **Status**: Partially superseded by [ADR-0012](0012-audit-2026-09-livre-decisions.md) (B3 CI), [ADR-0013](0013-evaluation-2026-09-decisions.md) (B2 DTM) et [ADR-0019](0019-native-uint64-stateless-rewrite.md) (B1, B2) — B5 maintenue. Statut d'origine : Accepted.
 - **Date**: 2026-05-21
 - **Context source**: clôture du hardening sprint (commits `c0cc530` → `3d8b977`).
+
+> **Note de mise à jour (`2026-12-30`, [ADR-0019](0019-native-uint64-stateless-rewrite.md) D3/D4)** : en `v6.0.0`, `B1` est remplacé par la suppression intégrale des globaux `bigfft` au profit de `*arith.Engine`, et `B2` est rendu caduc par le retrait complet de `internal/calibration/` (après celui du DTM en `ADR-0013 D1`). `B5` (immuabilité du fichier golden sans accord explicite) demeure en vigueur pour `internal/fib/testdata/fibonacci_golden.json` (`26` entrées générées par `cmd/generate-golden`). Le corps historique ci-dessous est conservé intact.
 
 ## Context
 

@@ -1,6 +1,6 @@
 # ADR-0017: Moteur hybride Fermat + NTT 3×64 bits `5-smooth` — mise à l'échelle `F(50B)` et `F(100B)`
 
-- **Status**: Accepted
+- **Status**: Accepted *(porté en `v6.0.0` dans `internal/{arith,fib,fibc}` par [ADR-0019](0019-native-uint64-stateless-rewrite.md) D1/D2 ; adaptateurs `big.Word` et topologie `D5` remplacés)*
 - **Date**: 2026-12-15
 - **Deciders**: André-Guy Bruneau (mainteneur)
 - **Context source**: Campagne Piste C (`FibCPU`) et campagne de vérification séquentielle croisée `FibCPU` ≡ `FibCPUGPU` (`0 CU`, `0` swap, Intel Core Ultra 9 275HX 24 threads, 63,38 Gio DDR5, WSL2 `52G` RAM + Windows 11 natif).
@@ -8,6 +8,8 @@
 > **Note de mise à jour (`2026-12-28`, jalon `J1` / `ISS-05b`, mise à jour Phase 3b)** : cet ADR conserve intact l'enregistrement du `2026-12-15` (`23` paquets / `48` arêtes en `D5`). Depuis l'unification `TitanCert v1.1` (ajout de `internal/oracle` importé par `internal/cli`, `24/49`), puis l'unification de la notation scientifique dans `internal/fibc/scientific_words.go` (Phase 3b, ajout de `internal/tui -> internal/fibc`), le graphe du module est à **`24` paquets / `50` arêtes** dans `internal/arch_test.go`, et `defaultFermatRecursiveFFTThreshold` / `defaultFermatRecursiveFFTSqrThreshold` valent **`704` mots** dans `internal/bigfft/fermat.go`.
 
 > **Addendum `D4` (`2026-12-29`, alignement coude mémoire NTT `1536 MiB`)** : le genou budgétaire de `internal/fibonacci/memory/budget.go` est aligné avec `bigfft.DefaultNTTThresholdWords() * 8` via `const NTTBudgetKneeBytes uint64 = 1536 << 20` (`~F(18,56B)`, également reflété dans `Colab/internal/remoteprobe` et `Cockpit/internal/domain`) avec un modèle séquentiel en 2 régimes à enveloppe monotone (`nttStateMultiplier = 1`, `nttFFTMultiplier = 3`, pente asymptotique `4×`), donnant `15,81 GiB` à `10B`, `28,25 GiB` à `18,55B`, `28,26 GiB` à `50B`, `37,51 GiB` à `100B` et `68,91 GiB` à `200B`. **Portée ratifiée (`PRD` §6.3 point 2)** : au-dessus du coude, l'estimateur borne le mode **Compact** (`<= 40 GiB` à `F(100B)`, préservant `TestCompactModeReachableAt100B`) et se situe volontairement sous le pic mesuré du mode **Direct** (`40,39 GiB` VmHWM à `F(100B)`).
+>
+> **Addendum `v6.0.0` (`2026-12-30`, [ADR-0019](0019-native-uint64-stateless-rewrite.md) D1/D2)** : `D1`–`D4` et le streaming `256 KiB` déroulé `4×` (`0 unsafe`) de `D5` sont intégralement conservés dans `internal/arith/ntt_*.go`, `internal/fib/budget.go` (`NTTBudgetKneeBytes = 1536 << 20`, seuil `DefaultNTTThresholdLimbs = 192 << 20`) et `internal/fibc/format.go`. La représentation native `[]uint64` élimine les adaptateurs `ntt_words_{64,32}.go` et `limbs_{64,32}.go`, et le graphe du module passe à **`9` packages / `7` arêtes** dans `internal/arch_test.go`. Le corps historique ci-dessous est conservé intact.
 
 ## Context
 

@@ -1,0 +1,40 @@
+# Registre des décisions d'architecture (ADR) — `FibCalc` (`CPU/`)
+
+Ce répertoire consigne les **19 décisions d'architecture locales** (`ADR-0001` à `ADR-0019`) du module `github.com/agbruneau/Fib/CPU`, complétant le registre transversal de la plateforme (`Docs/adr/README.md` à la racine du monorepo).
+
+## Gouvernance et immuabilité
+
+- **Enregistrement historique immuable** : une ADR acceptée conserve intacts son corps, ses dates et ses relevés de mesure historiques. Toute réorientation ultérieure fait l'objet d'une nouvelle ADR (ou d'un court addendum de remplacement sur l'ADR concernée) sans réécrire l'historique.
+- **Cycle de vie** : `Accepté` (en vigueur en `v6.0.0`), `Accepté (partiellement remplacé)` (clauses actives précisées), ou `Remplacé` (*Superseded*, conservé à titre d'archive historique).
+- **Numérotation et gabarit** : utiliser [`0000-template.md`](0000-template.md) (français canadien / technique, conformément à la règle de langue de [`CONTRIBUTING.md`](../../CONTRIBUTING.md)). Ne jamais réutiliser un numéro existant (voir la note historique sur `0010` dans le gabarit). **Prochain numéro libre : `0020`.**
+
+## Tableau de synthèse (`0001`–`0019`)
+
+| ADR | Date | Titre | Statut courant (`v6.0.0`) | Remplacé / amendé par |
+|---|---|---|---|---|
+| [`0001`](0001-dtm-decision.md) | 2026-05-21 | Sort de `DynamicThresholdManager` vs `internal/calibration/` | **Remplacé** | [`ADR-0013`](0013-evaluation-2026-09-decisions.md) (`D1`, DTM supprimé) · [`ADR-0019`](0019-native-uint64-stateless-rewrite.md) (`D4`, calibration supprimée) |
+| [`0002`](0002-recover-strategy.md) | 2026-05-21 | Stratégie `recover()` dans `bigfft` | **Remplacé** | [`ADR-0019`](0019-native-uint64-stateless-rewrite.md) (`D3`, erreurs sentinelles explicites et `recover()` confiné aux workers) |
+| [`0003`](0003-globals-vs-context.md) | 2026-05-21 | Globaux `bigfft` mutables → `atomic.Int64` | **Remplacé** | [`ADR-0019`](0019-native-uint64-stateless-rewrite.md) (`D3`, zéro état global, configuration portée par `*arith.Engine`) |
+| [`0004`](0004-backlog-decisions.md) | 2026-05-21 | Décisions de backlog formelles post-hardening (`B1`–`B5`) | **Partiellement remplacé** | [`ADR-0012`](0012-audit-2026-09-livre-decisions.md) (`B3` CI), [`ADR-0013`](0013-evaluation-2026-09-decisions.md) (`B2` DTM), [`ADR-0019`](0019-native-uint64-stateless-rewrite.md) (`B1`, `B2`) ; `B5` (immuabilité golden) active |
+| [`0005`](0005-gc-control-concurrent.md) | 2026-05-28 | Contrôle GC concurrency-safe (refcount package-level) | **Accepté** | Affiné par [`ADR-0015`](0015-perf-audit-2026-12-decisions.md) (`D5`) et [`ADR-0016`](0016-audit-2026-12-08-scale-10b-decisions.md) (`D2`) ; actif dans `internal/fib/gc_control.go` (`gcGlobalMu` en liste blanche) |
+| [`0006`](0006-fft-recursion-cancellation.md) | 2026-05-28 | Annulation de la récursion FFT — report au token par-appel | **Remplacé** | [`ADR-0019`](0019-native-uint64-stateless-rewrite.md) (`D3`, jeton `*atomic.Bool` par appel implémenté via `bindCancelToken` dans `internal/arith/`) |
+| [`0007`](0007-pool-pointer-vs-value.md) | 2026-05-28 | SA6002 (`sync.Pool.Put` de slice) — décision mesurée | **Remplacé** | [`ADR-0016`](0016-audit-2026-12-08-scale-10b-decisions.md) (`D1`, pools de pointeurs) · [`ADR-0019`](0019-native-uint64-stateless-rewrite.md) (`D3`/`D5`, `scratchPools` sur `*arith.Engine`, zéro exclusion SA6002) |
+| [`0008`](0008-audit-2026-06-rejected-candidates.md) | 2026-06-09 | Audit de refactorisation 2026-06 — candidats rejetés (`R1`–`R7`) | **Remplacé** | [`ADR-0013`](0013-evaluation-2026-09-decisions.md) (`R3`, `R7`) · [`ADR-0019`](0019-native-uint64-stateless-rewrite.md) (`R1`, `R2`, `R4`–`R6`) |
+| [`0009`](0009-audit-2026-07-cleanup-and-rejected-fib05.md) | 2026-07-03 | Purge `bigfft`, rétention oracle et rejet `FIB-05` (+ addendum `×10`) | **Partiellement remplacé** | [`ADR-0016`](0016-audit-2026-12-08-scale-10b-decisions.md) (`D2`, arène `~2,66×`), [`ADR-0019`](0019-native-uint64-stateless-rewrite.md) (`R3` oracles) ; `R1`/`R2` et protocole ABBA actifs |
+| [`0010`](0010-audit-2026-09-decisions.md) | 2026-09-03 | Audit 2026-09 — décisions structurantes (`D1`–`D4`, `R1`–`R4`) | **Partiellement remplacé** | [`ADR-0012`](0012-audit-2026-09-livre-decisions.md) (`D4` CI), [`ADR-0013`](0013-evaluation-2026-09-decisions.md) (`D2`, `R2`), [`ADR-0019`](0019-native-uint64-stateless-rewrite.md) (`D1`, `R1`–`R3`) ; `D3`, `D4` (`-race`) et `R4` actifs |
+| [`0011`](0011-audit-2026-09-ponytail.md) | 2026-09-03 | Audit de sur-ingénierie 2026-09-03 (`D1`–`D3`, `R1`–`R3`) | **Partiellement remplacé** | [`ADR-0013`](0013-evaluation-2026-09-decisions.md), [`ADR-0016`](0016-audit-2026-12-08-scale-10b-decisions.md) (`D2` → `sci61`), [`ADR-0019`](0019-native-uint64-stateless-rewrite.md) (`R1`–`R3`) ; `D1` et `D3` actifs |
+| [`0012`](0012-audit-2026-09-livre-decisions.md) | 2026-09-07 | Audit 2026-09-07 « livre » — décisions `D1` à `D5` | **Partiellement remplacé** | [`ADR-0013`](0013-evaluation-2026-09-decisions.md) (`D4` amendée), [`ADR-0019`](0019-native-uint64-stateless-rewrite.md) (`D3` `internal/apperrors` fusionné dans `internal/cli`) ; `D1` (`tools.env`), `D2` (`slog`) et `D5` actifs |
+| [`0013`](0013-evaluation-2026-09-decisions.md) | 2026-09-23 | Évaluation académique 2026-09-15 — décisions `D1` à `D8` | **Partiellement remplacé** | [`ADR-0019`](0019-native-uint64-stateless-rewrite.md) (`D8` `-tags gmp` retiré) ; `D1`–`D7` (`D2` langue, `D4` plancher `90 %`) actifs |
+| [`0014`](0014-suivi-2026-10-decisions.md) | 2026-10-10 | Suivi 2026-10 — horloge, `go:linkname`, défauts, porte d'architecture | **Partiellement remplacé** | [`ADR-0019`](0019-native-uint64-stateless-rewrite.md) (`D1`, `D2`, `D4`, `D6`) ; `D3` (défauts `-n 100000000 -algo all`) et principe bijectif `D4` actifs |
+| [`0015`](0015-perf-audit-2026-12-decisions.md) | 2026-12-04 | Audit de performance 2026-12 (`v5.1.0`) — décisions `D1` à `D8` | **Partiellement remplacé** | [`ADR-0016`](0016-audit-2026-12-08-scale-10b-decisions.md) (`D4` arène), [`ADR-0019`](0019-native-uint64-stateless-rewrite.md) (`D1`, `D3`, `D6` calibration) ; `D2` (Takahashi), `D5` (`GCController`), `D6` (`220 000` bits), `D7` (baseline/PGO) actifs |
+| [`0016`](0016-audit-2026-12-08-scale-10b-decisions.md) | 2026-12-08 | Mise à l'échelle `F(10B)`, parallélisme hybride et cache FFT | **Partiellement remplacé** | [`ADR-0019`](0019-native-uint64-stateless-rewrite.md) (`D5` `TransformCache` global, topologie `D6`) ; `D1`–`D3`, `D4` (`sci61`), `D6` (`GOMAXPROCS`/Go ≥ 1.26) actifs |
+| [`0017`](0017-hybrid-fermat-ntt-scale-100b.md) | 2026-12-15 | Moteur hybride Fermat + NTT `3×64` bits `5-smooth` (`50B`/`100B`) | **Accepté (porté v6)** | [`ADR-0019`](0019-native-uint64-stateless-rewrite.md) (`D1`/`D2` : portage dans `internal/{arith,fib,fibc}`, retrait des adaptateurs `big.Word`, DAG `9/7`) ; `D1`–`D4` et streaming `D5` actifs |
+| [`0018`](0018-ntt-asm-amd64-arm64.md) | 2026-12-28 | Noyaux assembleur NTT `3×64` bits & Garner `192` bits (`amd64`/`arm64`) | **Accepté (porté v6)** | [`ADR-0019`](0019-native-uint64-stateless-rewrite.md) (portage `internal/arith`, `ForcePureGo`, extension `11/10` arith, triple garde `go tool objdump -gnu`) ; `D1`–`D4` actifs |
+| [`0019`](0019-native-uint64-stateless-rewrite.md) | 2026-12-30 | **Réécriture intégrale native `[]uint64` sans état global métier (`v6.0.0`)** | **Accepté (socle courant)** | Architecture courante : `9` packages (`7` prod + `2` test) / `7` arêtes, `0` état global métier, `0 unsafe`/`go:linkname`/`nolint`/`#nosec` |
+
+## Navigation liée
+
+- Architecture vivante et diagrammes : [`docs/ARCH.md`](../ARCH.md) · [`docs/architecture/README.md`](../architecture/README.md)
+- Performance et étalon de non-régression : [`docs/PERFORMANCE.md`](../PERFORMANCE.md) · [`docs/audits/bench-baseline.txt`](../audits/bench-baseline.txt)
+- Tests et invariants mécaniques : [`docs/TESTING.md`](../TESTING.md) · [`internal/arch_test.go`](../../internal/arch_test.go) · [`internal/invariants_test.go`](../../internal/invariants_test.go)
+- Index des identifiants d'audit : [`docs/audits/INDEX.md`](../audits/INDEX.md)

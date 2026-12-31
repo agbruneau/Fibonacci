@@ -1,8 +1,10 @@
 # ADR-0005: Contrôle GC concurrency-safe (refcount package-level)
 
-- **Status**: Accepted
+- **Status**: Accepted *(affiné par [ADR-0015](0015-perf-audit-2026-12-decisions.md) D5, [ADR-0016](0016-audit-2026-12-08-scale-10b-decisions.md) D2 et porté en `v6.0.0` dans `internal/fib/gc_control.go` par [ADR-0019](0019-native-uint64-stateless-rewrite.md) D3)*
 - **Date**: 2026-05-28
 - **Context source**: audit mai 2026, constat `A2-01` (CRITIQUE), axe 2 Concurrence (rapport archivé en historique git).
+
+> **Note `v6.0.0` (`2026-12-30`, [ADR-0019](0019-native-uint64-stateless-rewrite.md) D3)** : le mécanisme de refcount package-level reste en vigueur dans `internal/fib/gc_control.go` (`("internal/fib", "gcGlobalMu")` est l'un des 2 sites nominatifs autorisés par `internal/invariants_test.go`), avec lecture sans STW via `runtime/metrics` (`ADR-0015 D5`), limite monotone (`ADR-0016 D2`) et `runtime.GC()` synchrone limité au mode `GCModeAggressive`. Le corps historique ci-dessous est conservé intact.
 
 > **État courant (annoté le 2026-09-04 ; le `Status` ci-dessus et le corps sont
 > conservés tels qu'ils ont été écrits le 2026-05-28)** : la décision — refcount

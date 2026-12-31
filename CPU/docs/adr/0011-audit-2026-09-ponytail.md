@@ -1,11 +1,13 @@
 # ADR-0011: Audit de sur-ingénierie 2026-09-03 — décisions et candidats écartés
 
-- **Status**: Accepted
+- **Status**: Partially superseded by [ADR-0013](0013-evaluation-2026-09-decisions.md), [ADR-0016](0016-audit-2026-12-08-scale-10b-decisions.md) (D2) et [ADR-0019](0019-native-uint64-stateless-rewrite.md) (R1–R3) — D1 et D3 maintenues. Statut d'origine : Accepted.
 - **Date**: 2026-09-03
 - **Context source**: passe « ponytail » (sur-ingénierie uniquement) sur tout
   le code Go de production, quatre audits plus tard. Vérification : build /
   vet / `go test ./...` / `golangci-lint` à zéro, `benchstat` A/B en double
   ordre sur `BenchmarkFibonacci/(FastDoubling|FFTBased)/1M`.
+
+> **Note de mise à jour (`2026-12-30`, [ADR-0019](0019-native-uint64-stateless-rewrite.md) D2–D4)** : la notation scientifique dérivée de la chaîne décimale (`D2`) a été remplacée par le formatage direct `O(1)` sur `[]uint64` (`internal/fibc/sci61.go`, `ADR-0016 D4`), et tous les sous-systèmes cités en `R1`–`R3` (wrappers `*Safe`, calibration, DTM, TUI, complétion, `executeTasks`) ont été supprimés. `D1` (`cli.Main`/`cli.Run` retournent le code POSIX directement) et `D3` restent en vigueur. Le corps historique ci-dessous est conservé intact.
 
 ## Context
 

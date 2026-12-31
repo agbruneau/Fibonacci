@@ -2,17 +2,21 @@
 
 ## Overview
 
-This document summarizes the performance engineering, verified ABBA comparisons, large-scale ADR-0017 oracles, and regression baseline of the rewritten `[]uint64` FibCalc engine ([ADR-0019](adr/0019-native-uint64-stateless-rewrite.md)).
+This document summarizes the performance engineering, verified ABBA benchmarks, large-scale ADR-0017 oracles, PGO validation, threshold tuning, and regression baseline of the v6.0.0 `[]uint64` FibCalc engine ([ADR-0017](adr/0017-hybrid-fermat-ntt-scale-100b.md), [ADR-0018](adr/0018-ntt-asm-amd64-arm64.md), [ADR-0019](adr/0019-native-uint64-stateless-rewrite.md)).
+
+Reference qualification host (`2026-12-30`, J7): `Intel Core Ultra 9 275HX` (24 logical CPUs, `63.38 GiB` DDR5 RAM), Windows 11 + WSL2 Linux (`go1.27.5`).
 
 ## Regression Baseline (`docs/audits/bench-baseline.txt`)
 
-`docs/audits/bench-baseline.txt` is the active non-regression baseline for `./internal/fib/` (`BenchmarkFibonacci/(FastDoubling|MatrixExp)/(100K|1M|10M)`), generated via `make bench-baseline` (1× warm-up discarded, then `-count=8 -benchtime=3x` on `go1.27.5 linux/amd64`, `Intel Core Ultra 9 275HX`, `GOMAXPROCS=24`):
+[`docs/audits/bench-baseline.txt`](audits/bench-baseline.txt) is the committed authentic J7 (`2026-12-30`) non-regression baseline for `./internal/fib/` (`BenchmarkFibonacci/(FastDoubling|MatrixExp)/(100K|1M|10M)`), generated via `make bench-baseline` (`1×` warm-up discarded, then `-count=8 -benchtime=3x` on `go1.27.5 linux/amd64`, `GOMAXPROCS=24`).
+
+Refresh the baseline from `CPU/` (POSIX / WSL2):
 
 ```bash
-wsl bash -lc "cd /mnt/c/Github/Prospection/CPU_new && make bench-baseline"
+cd CPU && make bench-baseline
 ```
 
-Compare local changes against the baseline with `benchstat`:
+Compare local changes against the baseline with `benchstat` (version pinned in [`scripts/tools.env`](../scripts/tools.env)):
 
 ```bash
 go test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp)/(100K|1M|10M)$' -benchmem -run='^$' -count=1 -benchtime=1x ./internal/fib/ > /dev/null
@@ -20,13 +24,13 @@ go test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp)/(100K|1M|10M)$' -ben
 go run golang.org/x/perf/cmd/benchstat@v0.0.0-20260825160852-19be9d8e6c70 docs/audits/bench-baseline.txt /tmp/new.txt
 ```
 
-## Cold-vs-Cold ABBA Comparison (`CPU/` v5 vs `CPU_new/`, `2026-12-30`)
+## Cold-vs-Cold ABBA Comparison (v5 vs v6.0.0, `2026-12-30`)
 
-Measured on `Intel Core Ultra 9 275HX` (24 logical CPUs, 63.38 GiB RAM, Windows 11 `go1.27.5`), 1 discarded `1x` warm-up + alternating `A→B→B→A` blocks (`-count=2 -benchtime=3x`, **8 samples per side**, `FFTCacheEnabled = false` on `CPU/` `MatrixExp/{1M,10M,100M}`):
+Measured during J7 qualification ([ADR-0019](adr/0019-native-uint64-stateless-rewrite.md), where v6.0.0 was qualified in staging directory `CPU_new/` against v5 `CPU/` before cutover) on `Intel Core Ultra 9 275HX` (24 logical CPUs, `63.38 GiB` RAM, Windows 11 `go1.27.5`): `1` discarded `1x` warm-up + alternating `A→B→B→A` blocks (`-count=2 -benchtime=3x`, **8 samples per side**, `benchstat -ignore pkg`, `FFTCacheEnabled = false` on v5 `MatrixExp/{1M,10M,100M}`).
 
-### `BenchmarkFibonacci` (`CPU/` vs `CPU_new/`)
+### `BenchmarkFibonacci` (v5 vs v6.0.0)
 
-| Sub-benchmark | `CPU/` (`sec/op`) | `CPU_new/` (`sec/op`) | `sec/op` delta | `allocs/op` delta |
+| Sub-benchmark (`benchstat` name) | v5 (`sec/op`) | v6.0.0 (`sec/op`) | `sec/op` delta | `allocs/op` delta |
 |---|---:|---:|---:|---:|
 | `MatrixExp/100K-24` | `243.5µs ± 45%` | `215.1µs ± 42%` | `~ (p=0.105)` | `~ (p=0.061)` |
 | `FastDoubling/100K-24` | `101.1µs ± 58%` | `145.7µs ± 49%` | `~ (p=0.878)` | `-21.43% (p=0.000)` |
@@ -34,13 +38,15 @@ Measured on `Intel Core Ultra 9 275HX` (24 logical CPUs, 63.38 GiB RAM, Windows 
 | `FastDoubling/10M-24` | `12.04ms ± 6%` | `11.74ms ± 6%` | `~ (p=0.505)` | `-16.58% (p=0.007)` |
 | `FastDoubling/100M-24` | `82.99ms ± 10%` | `73.73ms ± 6%` | **`-11.16% (p=0.001)`** | `-4.07% (p=0.015)` |
 | `MatrixExp/1M-24` | `4.682ms ± 19%` | `4.264ms ± 26%` | `~ (p=0.195)` | `~ (p=0.136)` |
-| `MatrixExp/1M→10M-24` (`10M`) | `24.56ms ± 9%` | `23.43ms ± 6%` | `~ (p=0.195)` | `-12.62% (p=0.015)` |
+| `MatrixExp/10M-24` | `24.56ms ± 9%` | `23.43ms ± 6%` | `~ (p=0.195)` | `-12.62% (p=0.015)` |
 | `MatrixExp/100M-24` | `210.2ms ± 5%` | `201.1ms ± 11%` | **`-4.34% (p=0.050)`** | `-3.38% (p=0.000)` |
 | **Geomean** | `5.823ms` | `5.452ms` | **`-6.37%`** | **`-12.92%`** |
 
-### `BenchmarkNTT` (`CPU/internal/bigfft` vs `CPU_new/internal/arith`)
+### `BenchmarkNTT` (v5 `internal/bigfft` vs v6.0.0 `internal/arith`)
 
-| Sub-benchmark | `CPU/` (`sec/op`) | `CPU_new/` (`sec/op`) | `sec/op` delta | `CPU_new/` `allocs/op` |
+*(Go prints `BenchmarkNTT/<subtest>-24`; `benchstat` strips the `Benchmark` prefix.)*
+
+| Sub-benchmark (`benchstat` name) | v5 (`sec/op`) | v6.0.0 (`sec/op`) | `sec/op` delta | v6.0.0 `allocs/op` |
 |---|---:|---:|---:|---:|
 | `NTT/SqrNTTTo/4K_words-24` | `927.2µs` | `796.1µs` | `-14.14% (p=0.007)` | `7.500` (`-94.12%`) |
 | `NTT/MulNTTFinalTo_Direct/4K_words-24` | `1209.6µs` | `775.2µs` | `-35.91% (p=0.005)` | `14.00` (`-89.82%`) |
@@ -53,9 +59,15 @@ Measured on `Intel Core Ultra 9 275HX` (24 logical CPUs, 63.38 GiB RAM, Windows 
 | `NTT/MulNTTFinalTo_Compact/128K_words-24` | `17.20ms` | `12.99ms` | `-24.49% (p=0.002)` | `53.00` (`-97.74%`) |
 | **Geomean** | `3.708ms` | `2.856ms` | **`-22.97%`** | `27.54` (**`-94.57%`**) |
 
+### BMI2/ADX NTT & Garner Kernel Speedups ([ADR-0018](adr/0018-ntt-asm-amd64-arm64.md))
+
+The 20 `amd64` BMI2/ADX assembly kernels ported into `internal/arith/ntt_amd64.s` were ABBA-validated (`-count=8`, `p < 0.001` on 20/20 kernels) against pure-Go `math/bits` reference kernels:
+- **Isolated kernel geomean (`20/20` kernels)**: **`-56.75%`** (`2.31×`, ranging from `-35.09%` on `PointwiseSqr/P3` to `-68.74%` on `DIFSmallStages/P1`, with `GarnerCarryPass1Chunk` at `-63.76%`).
+- **End-to-end `BenchmarkNTT` (`4K/32K/128K` words)**: **`-29.73%`** geomean vs pure Go.
+
 ## Large-Scale ADR-0017 Oracles (`1B..100B`)
 
-Measured on Windows 11 `go1.27.5` (`-algo fast -format bin -o <tmp.fibc>`), all matching the canonical `"FIBC"` v1 `SHA-256` 64/64:
+Measured on Windows 11 `go1.27.5` (`-algo fast -format bin -o <tmp.fibc>`, J7 qualification `2026-12-30`), all matching the canonical `"FIBC"` v1 `SHA-256` 64/64 against `GPU/` (`FibTitan` CUDA):
 
 | Milestone ($N$) | Mode | Duration | Peak RAM (`PeakWorkingSet64`) | `gc_cycles` | `"FIBC"` v1 `SHA-256[:12]` |
 |---:|---|---:|---:|---:|---|
@@ -67,11 +79,40 @@ Measured on Windows 11 `go1.27.5` (`-algo fast -format bin -o <tmp.fibc>`), all 
 
 ## PGO Profile (`cmd/fibcalc/default.pgo`)
 
-Freshly generated from `CPU_new` (`253,372` bytes) and ABBA-validated (`-pgo=off` vs `-pgo=auto`) at **`-2.59%` geomean** (`0` regression `> +2%`), with `0 zmm` instructions verified across all module symbols.
+Generated directly from v6.0.0 (`253,372` bytes) and ABBA-validated (`-pgo=off` vs `-pgo=auto`) at **`-2.59%` geomean** (`0` regressions `> +2%`), with `0` AVX-512 `zmm` instructions verified across all module symbols (`1,076` symbols during J7).
 
-## Threshold & Memory Tuning
+## Three-Tier Arithmetic Thresholds & Memory Tuning
 
-- **`ParallelThreshold`** (`0` = adaptive `0` [1 CPU], `16,384` [2..16 CPUs], `32,768` [>16 CPUs]; `-1` disables parallelism).
-- **`FFTThreshold`** (`0` = `220,000` bits 64-bit / `110,000` bits 32-bit; `-1` disables FFT).
-- **`StrassenThreshold`** (`0` = `1,024` bits [>=4 CPUs] / `2,048` bits [<4 CPUs]; negative values rejected).
-- **`-memory-limit`**: piecewise estimation (`15.81 GiB` @ `10B`, `28.26 GiB` @ `50B`, `37.51 GiB` @ `100B`); `0 < limit < 48 GiB` selects NTT Compact Karatsuba `N/2` automatically.
+### Engine Thresholds & Cache Parameters (`internal/arith`, `internal/fib`)
+
+| Parameter / Tier | Value / Condition | Source |
+|---|---|---|
+| **Tier 1 Mul (`basicMul` / Karatsuba)** | `ny < 40` limbs → `basicMul`; `ny >= 40` limbs → symmetric Karatsuba (`karatsubaThreshold = 40`) | `internal/arith/karatsuba.go` |
+| **Tier 1 Sqr (`basicMul` / `basicSqr` / Karatsuba)** | `n < 12` → `basicMul`; `12 <= n <= 80` → `basicSqr`; `n > 80` → `karatsubaSqr` | `internal/arith/karatsuba.go` |
+| **Tier 2 Fermat FFT (`FFTThreshold`)** | `0` = **`220,000` bits** uniformly on 32-bit and 64-bit targets (`-1` disables FFT); active while combined limbs `< 192 << 20` | `internal/arith/nat.go`, `internal/fib/types.go`, `internal/cli/config.go` |
+| **Fermat Recursive Negacyclic FFT** | `DefaultFermatRecLimbs = 704` limbs (bump-hosted $O(n \log n \log \log n)$ recursion) | `internal/arith/nat.go`, `fermat.go` |
+| **Tier 3 3-Prime 64-bit 5-Smooth NTT** | Combined limbs `>= 192 << 20` (`201,326,592` limbs = `1,536 MiB`); 4-step Bailey + 192-bit 2-pass parallel Garner CRT | `internal/arith/nat.go`, `ntt_*.go` |
+| **NTT Plan LRU Cache** | `64 MiB` cap (`DefaultNTTPlanCacheBytes = 64 << 20`), max `18` entries (`nttPlanCacheMaxEntries`) | `internal/arith/ntt_plan.go` |
+| **NTT Memory Reclamation (`nttMaybeGC`)** | `<= 16 Mi` limbs (`16 << 20`): pooled (`0` GC); `(16 Mi, 64 Mi)`: `runtime.GC()`; `>= 64 Mi` (`64 << 20`): `debug.FreeOSMemory()` | `internal/arith/ntt_3p64.go` |
+| **Parallelism (`ParallelThreshold`)** | `0` = adaptive: `0` (`1` CPU), `16,384` bits (`2..16` CPUs), `32,768` bits (`> 16` CPUs); `-1` disables parallelism; Fermat outer-parallel window `(1M, 4M]` bits | `internal/cli/config.go`, `internal/fib/types.go` |
+| **Strassen-Winograd (`StrassenThreshold`)** | `0` = adaptive: `1,024` bits (`>= 4` CPUs), `2,048` bits (`< 4` CPUs); negative values rejected (`exit 4`) | `internal/cli/config.go`, `internal/fib/types.go` |
+
+### Memory Budget & Direct vs Compact Mode (`-memory-limit`)
+
+- **Two-regime `EstimateMemory`** (`internal/fib/budget.go`): Transitions at `NTTBudgetKneeBytes = 1536 << 20` (`1,536 MiB`, aligned with `DefaultNTTThresholdLimbs * 8`), yielding **`15.81 GiB`** at `10B`, **`28.26 GiB`** at `50B`, and **`37.51 GiB`** at `100B`.
+- **Automatic Compact selection**: Setting `0 < -memory-limit < 48G` (`CompactNTTMemoryThreshold = 48 << 30`) automatically switches `MulNTTFinal` to 1-level Karatsuba `N/2` Compact mode (`SqrNTT` remains Direct), cutting `F(100B)` peak RAM from `40.511 GiB` to `28.335 GiB` (`<= 32 GiB`).
+- **Monotone `GCController`**: Disables GC (`GOGC = -1`, `gc_cycles = 0` through Fermat `10B`) for `n >= 1,000,000` in `auto` mode while preserving any explicit user `GOMEMLIMIT`.
+
+## Benchmark Suites
+
+All 5 benchmark families in the module can be run independently:
+
+```bash
+go test -bench=BenchmarkFibonacci         -benchmem -run='^$' ./internal/fib/
+go test -bench=BenchmarkNTT               -benchmem -run='^$' ./internal/arith/
+go test -bench=BenchmarkArithTier1        -benchmem -run='^$' ./internal/arith/
+go test -bench=BenchmarkFIBC              -benchmem -run='^$' ./internal/fibc/
+go test -bench=BenchmarkFormatScientific  -benchmem -run='^$' ./internal/fibc/
+```
+
+See also [`algorithms/COMPARISON.md`](algorithms/COMPARISON.md) and [`algorithms/FFT.md`](algorithms/FFT.md#fft-routing).

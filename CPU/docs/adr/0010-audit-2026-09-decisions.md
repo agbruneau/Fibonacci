@@ -1,11 +1,13 @@
 # ADR-0010: Audit 2026-09 — décisions structurantes et candidats rejetés
 
-- **Status**: Accepted
+- **Status**: Partially superseded by [ADR-0012](0012-audit-2026-09-livre-decisions.md) (D4 CI), [ADR-0013](0013-evaluation-2026-09-decisions.md) (D2, R2) et [ADR-0019](0019-native-uint64-stateless-rewrite.md) (D1, R1–R3) — D3, D4 (`-race`) et R4 maintenues. Statut d'origine : Accepted.
 - **Date**: 2026-09-03
 - **Context source**: audit exhaustif de tout le code Go de production
   (`audit.md`, 23 constats), exécuté phase par phase. Vérification par
   build/vet/test/lint, sondes de mesure temporaires et `benchstat` A/B en
   double ordre avant chaque commit sensible à la performance.
+
+> **Note de mise à jour (`2026-12-30`, [ADR-0019](0019-native-uint64-stateless-rewrite.md) D3/D4)** : en `v6.0.0`, la calibration disque (`D1`, `R3`), la complétion (`R2`), le DTM (`D2`, retiré en `ADR-0013 D1`) et le cache global `TransformCache` (`R1`) ont été supprimés. Le lint bloquant `golangci-lint v2` (`D3`), le détecteur `-race` (`D4`) et le modèle d'enveloppe mémoire empirique (`R4`, étendu par `ADR-0016 D2` et `ADR-0017 D4` dans `internal/fib/budget.go`) restent en vigueur. Le corps historique ci-dessous est conservé intact.
 
 ## Context
 

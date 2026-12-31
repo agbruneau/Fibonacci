@@ -1,12 +1,14 @@
 # ADR-0013: Évaluation académique 2026-09-15 — décisions D1 à D8
 
-- **Status**: Accepted (2026-09-23 ; créé *Proposed* le même jour, EVAL-00)
+- **Status**: Accepted (2026-09-23 ; créé *Proposed* le même jour, EVAL-00) *(D8 rendue caduque par [ADR-0019](0019-native-uint64-stateless-rewrite.md) D4)*
 - **Date**: 2026-09-23
 - **Deciders**: André-Guy Bruneau (mainteneur)
 - **Context source**: `docs/audits/evaluation-academique-2026-09-15.md`
   (note 82,2/100, A-, recevable sous réserve de R3) et son plan
   `docs/audits/plan-evaluation-2026-09-15.md` *(archivés dans l'historique Git, voir [`docs/audits/INDEX.md`](../audits/INDEX.md))*,
   tâches `EVAL-00` à `EVAL-25`. Base : `main` à `93af525`.
+
+> **Note `v6.0.0` (`2026-12-30`, [ADR-0019](0019-native-uint64-stateless-rewrite.md) D4)** : le backend optionnel `-tags gmp` / `-algo gmp` (`D8`) a été retiré (et `github.com/ncw/gmp` banni par `TestRepoInvariants/DependencyCeiling`). Les autres décisions (`D1` suppression DTM, `D2` règle de langue bilingue, `D4` plancher de couverture `>= 90,0 %`, attribution `NOTICE`) restent en vigueur ; la borne asymptotique `EVAL-02` ($\Theta(n^{1,585})$) a par ailleurs été dépassée par la FFT négacyclique récursive (`ADR-0015`) puis la NTT `3×64` (`ADR-0017`). Le corps historique ci-dessous est conservé intact.
 
 ## Context
 

@@ -1,12 +1,14 @@
 # ADR-0009: Audit 2026-07 — purge bigfft (Phase 4E), rétention oracle, et rejet FIB-05
 
-- **Status**: Accepted
+- **Status**: Partially superseded by [ADR-0016](0016-audit-2026-12-08-scale-10b-decisions.md) (R4 arène) et [ADR-0019](0019-native-uint64-stateless-rewrite.md) (R3 oracles) — R1, R2 et protocole ABBA maintenus. Statut d'origine : Accepted.
 - **Date**: 2026-07-03
 - **Context source**: audit exhaustif 2026-07 (rapport `audit.md`, exécuté via
   le plan `auditPlan.md` ; les deux fichiers ont été purgés post-exécution au
   commit `d10299b`, cf. CHANGELOG) — (orchestration
   multi-agents, vérification par grep/tests/benchstat + panels réfutateurs
   avant chaque commit).
+
+> **Note de mise à jour (`2026-12-30`, [ADR-0016](0016-audit-2026-12-08-scale-10b-decisions.md) D2 & [ADR-0019](0019-native-uint64-stateless-rewrite.md) D2)** : le dimensionnement d'arène `×10` (`R4` + addendum) a été ramené à `~2,66×` avec `detachedResult` par `ADR-0016 D2` (`internal/fib/arena.go`), et les oracles non-bump `R3` de `bigfft` ont été remplacés en `v6.0.0` par la validation croisée `math/big` + `rapid` + `arith_ref.go`/`ntt_ref.go`. Les purges `R1` (`scan.go`, confirmé dans `NOTICE`) et `R2` (`fftStatePool`) ainsi que la discipline ABBA double ordre restent en vigueur. Le corps historique ci-dessous est conservé intact.
 
 ## Context
 

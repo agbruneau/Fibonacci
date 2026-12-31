@@ -1,8 +1,10 @@
 # ADR-0002: Stratégie `recover()` dans `bigfft`
 
-- **Status**: Accepted
+- **Status**: Superseded by [ADR-0019](0019-native-uint64-stateless-rewrite.md) (2026-12-30, D3). Statut d'origine : Accepted.
 - **Date**: 2026-05-21
 - **Context source**: hardening sprint mai 2026 (commit `202a02c`).
+
+> **Note de remplacement (`2026-12-30`, [ADR-0019](0019-native-uint64-stateless-rewrite.md) D3)** : `internal/bigfft`, `fermatPostConditionPanics`, les wrappers `*Safe` et les `defer recover()` séquentiels ont été remplacés en `v6.0.0` par des erreurs sentinelles explicites dans `internal/arith/errors.go` (`ErrEngineClosed`, `ErrInvalidFFTParams`, `ErrShapeMismatch`, `ErrNTTLimitExceeded`), `recover()` demeurant confiné au transport de panics des workers concurrents. Le corps historique ci-dessous est conservé intact.
 
 ## Context
 

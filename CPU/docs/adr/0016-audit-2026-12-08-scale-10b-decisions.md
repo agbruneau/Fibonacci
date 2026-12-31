@@ -1,6 +1,6 @@
 # ADR-0016: Audit 2026-12-08 — mise à l'échelle F(10B), parallélisme hybride et intégrité du cache FFT
 
-- **Status**: Accepted
+- **Status**: Accepted *(D5 et topologie D6 remplacées par [ADR-0019](0019-native-uint64-stateless-rewrite.md) D1/D3)*
 - **Date**: 2026-12-08
 - **Deciders**: André-Guy Bruneau (mainteneur)
 - **Context source**: `docs/audits/audit-et-bench-2026-12-08.md` *(archivé dans l'historique Git, voir [`docs/audits/INDEX.md`](../audits/INDEX.md))* (`112` constats : `PERF-BIGFFT-01..14`, `ANOM-BIGFFT-01..16`, `PERF-FIB-01..11`, `ANOM-FIB-01..14`, `PERF-APP-01..09`, `ANOM-APP-01..34`, `REV-01..14`). Base : `main` à `a3e9b13` ; arbre certifié à `5b93e9a`.
@@ -8,6 +8,8 @@
 > **Note historique post-convergence `"FIBC"` v1 (2026-12-09)** : cet ADR conserve l'enregistrement exact des décisions du `2026-12-08` (`47 arêtes`, `7` cibles fuzz). Depuis la migration 100 % binaire `"FIBC"` v1, les chemins décimaux/modulaires (`decimal.go`, `modular.go`, `--last-digits`, `TruncatedDecimalPreview` et `FuzzFastDoublingMod`) ont été remplacés par `internal/fibc` et `scientific.go` (**23 paquets / 48 arêtes**, **6 fuzzers**). Les décisions `D1`, `D2`, `D3`, `D5` et le cœur de `D6` restent pleinement en vigueur.
 >
 > **Note de mise à jour (`2026-12-28`, jalon `J1` / `ISS-05b`)** : le seuil récursif négacyclique Fermat de `D3` a été recalibré ultérieurement dans `internal/bigfft/fermat.go` de `1 152` à **`704` mots** (`defaultFermatRecursiveFFTThreshold = 704` et `defaultFermatRecursiveFFTSqrThreshold = 704`, via `BenchmarkFermatRecursiveVsKaratsuba` afin que les résidus `F(1B)` `k=15` à `n=768` empruntent la voie récursive). En parallèle, l'ajout de la feuille `internal/oracle` (`TitanCert v1.1`, importée uniquement par `internal/cli`) porte le graphe du module à **`24` paquets / `49` arêtes** dans `internal/arch_test.go`. Le corps historique ci-dessous est conservé intact.
+>
+> **Note `v6.0.0` (`2026-12-30`, [ADR-0019](0019-native-uint64-stateless-rewrite.md) D1/D3)** : `D1` (pools 64 bits grande taille, pools de pointeurs, bump), `D2` (arène `~2,66×`, `detachedResult`, `EstimateMemory`, `GCController`), `D3` (`maxParallelFFTDepth`, `parallelSteal`, seuil récursif `704` limbes, fenêtre outer-parallel `(1M, 4M]`), `D4` (`sci61` dans `internal/fibc/sci61.go`) et la détection `GOMAXPROCS`/Go `>= 1.26` de `D6` sont conservés dans `internal/{arith,fib,fibc}` sans état global. En revanche, `D5` (cache global LRU `TransformCache`) est remplacé par `LocalFFTCache` par opération matricielle (`internal/arith/fft_plan.go`) et le graphe `D6` est réduit à `9` packages / `7` arêtes.
 
 ## Context
 

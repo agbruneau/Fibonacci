@@ -1,14 +1,14 @@
 # Internal Dependency Graph
 
-The module's **7 direct internal imports** across **9 packages** (`7` production + `2` test), enforced bijectively by [`internal/arch_test.go`](../../internal/arch_test.go) (`TestArchitectureLayering`).
+The module's **`7` direct internal imports** across **`9` packages** (`7` production + `2` test), enforced bijectively by [`internal/arch_test.go`](../../internal/arch_test.go) (`TestArchitectureLayering`).
 
 ```mermaid
 flowchart LR
-    subgraph Entry["Entry Points & Test Suites"]
+    subgraph Entry["Entry Points & Root Test Suites"]
         main["cmd/fibcalc"]
-        gen["cmd/generate-golden<br/>(0 internal imports)"]
-        internal_test["internal (arch_test, invariants_test)"]
-        e2e["test/e2e"]
+        gen["cmd/generate-golden (0 internal imports)"]
+        internal_test["internal — arch_test & invariants_test (0 internal imports)"]
+        e2e["test/e2e — black-box & diff suite (0 internal imports)"]
     end
 
     subgraph App["CLI & Attestation"]
@@ -20,7 +20,7 @@ flowchart LR
         fib["internal/fib"]
     end
 
-    subgraph Leaves["Pure Leaves (0 internal imports)"]
+    subgraph Leaves["Pure Production Leaves (0 internal imports)"]
         arith["internal/arith"]
         fibc["internal/fibc"]
     end

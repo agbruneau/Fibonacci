@@ -1,8 +1,10 @@
 # ADR-0003: Globaux `bigfft` mutables → `atomic.Int64`
 
-- **Status**: Accepted
+- **Status**: Superseded by [ADR-0019](0019-native-uint64-stateless-rewrite.md) (2026-12-30, D3). Statut d'origine : Accepted.
 - **Date**: 2026-05-21
 - **Context source**: hardening sprint mai 2026 (commit `c0cc530`).
+
+> **Note de remplacement (`2026-12-30`, [ADR-0019](0019-native-uint64-stateless-rewrite.md) D3)** : les variables atomiques globales de `internal/bigfft` ont été éliminées en `v6.0.0` (et interdites mécaniquement par `TestRepoInvariants/NoBusinessInitAndGlobalSync` dans `internal/invariants_test.go`) au profit d'instances propriétaires `*arith.Engine` (`EngineConfig` et `maxParallelFFTDepth`). Le corps historique ci-dessous est conservé intact.
 
 ## Context
 

@@ -1,8 +1,10 @@
 # ADR-0006: Annulation de la récursion FFT — report au token par-appel (FFTContext)
 
-- **Status**: Accepted
+- **Status**: Superseded by [ADR-0019](0019-native-uint64-stateless-rewrite.md) (2026-12-30, D3). Statut d'origine : Accepted.
 - **Date**: 2026-05-28
 - **Context source**: audit mai 2026, constat `A2-03` (MAJEUR), axe 2 Concurrence (rapport archivé en historique git).
+
+> **Note de remplacement (`2026-12-30`, [ADR-0019](0019-native-uint64-stateless-rewrite.md) D3)** : l'annulation fine par jeton `*atomic.Bool` par appel — précisément la conception recommandée par le §Decision ci-dessous pour éviter la *clear-race* d'un drapeau global — est désormais implémentée en `v6.0.0` via `bindCancelToken(ctx)` (`context.AfterFunc`, `internal/arith/engine.go`), propagée à `fourierRecursiveUnified` (`fft_recursion.go`), `executeReconstructionCancel`, `FermatPlan` (`fft_plan.go`) et la NTT (`ntt_3p64.go`). Le corps historique ci-dessous est conservé intact.
 
 > **État courant (annoté le 2026-09-04 ; le `Status` ci-dessus et le corps sont
 > conservés tels qu'ils ont été écrits le 2026-05-28)** : la décision de cet ADR

@@ -1,9 +1,11 @@
 # ADR-0018: Noyaux assembleur NTT 3×64 bits & Garner 192 bits (`amd64` BMI2/ADX et `arm64`)
 
-- **Status**: Accepted
+- **Status**: Accepted *(porté et étendu en `v6.0.0` dans `internal/arith/` par [ADR-0019](0019-native-uint64-stateless-rewrite.md) D2/D3/D5)*
 - **Date**: 2026-12-28
 - **Deciders**: André-Guy Bruneau (mainteneur)
 - **Context source**: Jalon `J2` (`P4` · `v1.2.0`) — campagne `benchstat` ABBA (`-count=8`, `p < 0,01`, `0 CU`, Intel Core Ultra 9 275HX 24C/24T, `windows/amd64` + `linux/amd64` WSL2, cross-compilation `arm64` / `386` + CI native `ubuntu-24.04-arm`).
+
+> **Addendum `v6.0.0` (`2026-12-30`, [ADR-0019](0019-native-uint64-stateless-rewrite.md) D1/D2/D3/D5)** : les `20` noyaux NTT/Garner `amd64` BMI2/ADX et `arm64` sont conservés dans `internal/arith/{kernels_amd64.go,ntt_amd64.s,kernels_arm64.go,ntt_arm64.s}` (et les noyaux `arith` étendus à `11` sur `amd64` dont `addMulVVWBMI2` + `mulAddVWW`, et `10` sur `arm64`). Le crochet global `nttDispatchOverride` (`atomic.Int32`) est remplacé par `EngineConfig.ForcePureGo` (zéro global), la garde `0 zmm` (`D3`) est portée sur `go tool objdump -gnu` + double témoin négatif (`PROTO-04` + stdlib) dans `scripts/check.sh`, `scripts/check.ps1` et `internal/invariants_test.go`, et le graphe passe à `9` packages / `7` arêtes. Le corps historique ci-dessous est conservé intact.
 
 ## Context
 

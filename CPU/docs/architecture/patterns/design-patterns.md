@@ -1,23 +1,23 @@
 # Design Patterns — FibCalc (`CPU/`)
 
-Authoritative inventory of architectural patterns and mechanisms in the rewritten `[]uint64` codebase ([ADR-0019](../../adr/0019-native-uint64-stateless-rewrite.md)).
+Authoritative inventory of architectural patterns and runtime mechanisms in the stateless `[]uint64` v6.0.0 codebase ([ADR-0019](../../adr/0019-native-uint64-stateless-rewrite.md)).
 
 ## Patterns in Use
 
 | Pattern | Rationale | Implementation Site |
 |---|---|---|
-| **Instance-Owned Resource Container** | Eliminates global pools, caches, semaphores, and `init()` side effects | `*arith.Engine` (`internal/arith/engine.go`), `*fib.Runner` (`internal/fib/runner.go`) |
-| **Three-Tier Strategy Dispatch** | Selects Schoolbook/Karatsuba, Fermat FFT, or 3-prime NTT dynamically by operand size and memory mode | `Engine.Mul`/`Sqr` (`internal/arith/engine.go`, `fft.go`, `ntt_3p64.go`) |
-| **Pre-Resolved Kernel Dispatch Table** | Resolves `amd64` BMI2/ADX, `arm64`, or pure-Go kernels once per `Engine` without global atomics | `arithKernelTable`, `nttKernelTable` (`internal/arith/kernels_*.go`) |
-| **Scoped Bump Allocator** | $O(1)$ temporary Fermat scratch with 3-index `[lo:hi:hi]` slicing and clean `Discard()` before NTT | `arith.Bump` (`internal/arith/bump.go`) |
-| **Interior Calculation Arena** | `~2.66×` contiguous `[]uint64` workspace for interior Takahashi steps, dropped before giant NTT final steps | `fib.Arena` (`internal/fib/arena.go`) |
-| **Stack-Bounded Local Transform Cache** | Shares forward Fermat transforms within one matrix multiply/square with `readOnly` slice protection | `arith.LocalFFTCache` (`internal/arith/fft_poly.go`) |
-| **Bounded LRU Plan Cache** | Caches twiddle/root plans (`18` entries / `64 MiB` max) scoped to `*arith.Engine` | `nttPlanCache` (`internal/arith/ntt_plan.go`) |
-| **Lock-Free Worker Budget** | Prevents deadlocks under nested `Parallel2` / `Parallel3` / `ParallelFor` via CAS on `workersInUse` | `Engine.TryAcquireWorker` (`internal/arith/engine.go`) |
-| **Monotone GC Controller** | Suspends GC cleanly (`gc = 0` through `10B`) via `runtime/metrics`, preserving explicit user `GOMEMLIMIT` | `fib.GCController` (`internal/fib/gc_control.go`) |
-| **Piecewise Memory Circuit Breaker** | Rejects unaddressable/over-budget indices pre-flight and triggers Compact NTT below `48 GiB` | `fib.EstimateMemory`, `fib.CanCalculate` (`internal/fib/budget.go`) |
-| **Fail-Closed Cryptographic Sealing & Atomic Commit** | Verifies all witnesses before writing any byte to `BinOut`; commits `-o` and `-cert-out` via `writeAtomicFile` with rollback | `cert.Build` (`internal/cert/build.go`), `cli.writeAtomicFile` (`internal/cli/atomicfile.go`) |
-| **Single-Pass Streaming Inspection** | Validates `"FIBC"`/`"LUCC"` frames, boundary digests, RFC 6962 Merkle, and Montgomery residues in $O(1)$ RAM | `fibc.InspectStream`, `cert.VerifyFile` (`internal/fibc/`, `internal/cert/verify.go`) |
+| **Instance-Owned Resource Container** | Eliminates global pools, caches, semaphores, and business `init()` side effects (strict 2-site global-sync allowlist: `gcGlobalMu` in `internal/fib`, `getBinetConstants` in `internal/cert`) | `*arith.Engine` ([`internal/arith/engine.go`](../../../internal/arith/engine.go)), `*fib.Runner` ([`internal/fib/runner.go`](../../../internal/fib/runner.go)) |
+| **Three-Tier Strategy Dispatch** | Routes operands dynamically across Tier 1 Schoolbook/Karatsuba, Tier 2 Fermat FFT (`> 220,000` bits, `< 192 << 20` limbs), and Tier 3 3-prime 5-smooth NTT (`>= 192 << 20` limbs) | `Engine.Mul`/`Sqr` ([`internal/arith/engine.go`](../../../internal/arith/engine.go), [`karatsuba.go`](../../../internal/arith/karatsuba.go), [`fft.go`](../../../internal/arith/fft.go), [`ntt_3p64.go`](../../../internal/arith/ntt_3p64.go)) |
+| **Pre-Resolved Kernel Dispatch Table** | Resolves `31` `amd64` (BMI2/ADX), `30` `arm64`, or pure-Go kernels once per `Engine` without global atomics | `arithKernelTable`, `nttKernelTable` ([`internal/arith/kernels_amd64.go`](../../../internal/arith/kernels_amd64.go), [`kernels_arm64.go`](../../../internal/arith/kernels_arm64.go), [`kernels_purego.go`](../../../internal/arith/kernels_purego.go)) |
+| **Scoped Bump Allocator** | $O(1)$ temporary Fermat scratch with 3-index `[lo:hi:hi]` slicing and clean `Discard()` before Tier 3 NTT | `arith.Bump` ([`internal/arith/bump.go`](../../../internal/arith/bump.go)) |
+| **Interior Calculation Arena** | `~2.66×` (`85/32`) contiguous 5-slot `[]uint64` workspace for interior Takahashi steps (`n > 1000`), dropped via `releaseArenaBeforeGiantFinal` before giant NTT final steps | `fib.Arena` ([`internal/fib/arena.go`](../../../internal/fib/arena.go)), [`internal/fib/fast_state.go`](../../../internal/fib/fast_state.go) |
+| **Stack-Bounded Local Transform Cache** | Shares read-only forward Fermat transforms (`[14]` inline `localFFTEntry` + overflow slice) within a single matrix multiplication (`executeMatrixFFTProducts`; not used on squarings) | `arith.LocalFFTCache` ([`internal/arith/fft_plan.go`](../../../internal/arith/fft_plan.go)), [`internal/fib/matrix_ops.go`](../../../internal/fib/matrix_ops.go) |
+| **Bounded LRU Plan Cache** | Caches 3-prime 5-smooth twiddle/root plans (`18` entries / `64 MiB` cap) scoped to `*arith.Engine` | `nttPlanCache` ([`internal/arith/ntt_plan.go`](../../../internal/arith/ntt_plan.go)) |
+| **Lock-Free Worker Budget** | Prevents deadlocks under nested `Parallel2` / `Parallel3` / `ParallelFor` / work-stealing `parallelSteal` via CAS on `workersInUse` | `Engine.TryAcquireWorker` ([`internal/arith/engine.go`](../../../internal/arith/engine.go)) |
+| **Monotone GC Controller** | Suspends GC (`SetGCPercent(-1)`, `gc = 0` across Fermat-scale runs up to `10B`, `GCAutoThreshold = 1,000,000`) via `runtime/metrics`, preserving explicit user `GOMEMLIMIT` | `fib.GCController` ([`internal/fib/gc_control.go`](../../../internal/fib/gc_control.go)) |
+| **Piecewise Memory Circuit Breaker** | Rejects unaddressable/over-budget indices pre-flight (`NTTBudgetKneeBytes = 1,536 MiB`) and triggers Compact NTT when `0 < MemoryLimitBytes < 48 GiB` | `fib.EstimateMemory`, `fib.CanCalculate` ([`internal/fib/budget.go`](../../../internal/fib/budget.go)) |
+| **Fail-Closed Cryptographic Sealing & Atomic File Commit** | Verifies all witnesses (bitlen, `M1`/`M2`, Cassini, Pell, `16..32` challenge primes) before streaming any byte to `BinOut`; commits each output file (`-o`, `-cert-out`) atomically (`0600` temp + `fsync` + `os.Rename`, removing the temp file on error) | `cert.Build` ([`internal/cert/build.go`](../../../internal/cert/build.go)), `cli.writeAtomicFile` ([`internal/cli/atomicfile.go`](../../../internal/cli/atomicfile.go)) |
+| **Single-Pass Streaming Inspection** | Validates `"FIBC"`/`"LUCC"`/mixed `pair` streams, boundary digests, RFC 6962 Merkle roots (`merkleTapReader`), and Montgomery residues in $O(1)$ RAM | `fibc.InspectStream`, `fibc.InspectMixedFrameStreamWithMerkle`, `cert.VerifyFile` ([`internal/fibc/boundary.go`](../../../internal/fibc/boundary.go), [`lucc.go`](../../../internal/fibc/lucc.go), [`merkle.go`](../../../internal/fibc/merkle.go), [`reduce.go`](../../../internal/fibc/reduce.go), [`internal/cert/verify.go`](../../../internal/cert/verify.go)) |
 
 ---
-[← Back to the architecture hub](../README.md) · Narrative legend: [`ARCH.md` §5](../../ARCH.md#5-design-patterns)
+[← Back to the architecture hub](../README.md) · Narrative legend: [`ARCH.md` §5](../../ARCH.md#5-design-patterns).

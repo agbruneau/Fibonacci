@@ -1,10 +1,12 @@
 # ADR-0008: Audit de refactorisation 2026-06 — candidats rejetés après vérification
 
-- **Status**: Accepted
+- **Status**: Superseded by [ADR-0013](0013-evaluation-2026-09-decisions.md) (R3, R7) et [ADR-0019](0019-native-uint64-stateless-rewrite.md) (R1, R2, R4–R6). Statut d'origine : Accepted.
 - **Date**: 2026-06-09
 - **Context source**: audit de refactorisation exhaustif (branche
   `refactor/audit-deepening-2026-06`), exploration multi-agents +
   vérification par grep/tests avant chaque modification.
+
+> **Note de remplacement (`2026-12-30`, [ADR-0013](0013-evaluation-2026-09-decisions.md) D1 & [ADR-0019](0019-native-uint64-stateless-rewrite.md) D1/D3)** : l'ensemble des 7 symboles/seams protégés ici a été retiré ou remplacé : `R3` (`CacheStrategy`) et `R7` (`threshold/manager.go`) lors du retrait du DTM (`ADR-0013 D1`), puis `R1` (`ColorProvider`), `R2` (`executeTasks`/`globalSem`), `R4` (`LoggingObserver`/`NoOpObserver`), `R5` (exports `bigfft`) et `R6` (`TestFactory`/`MockCalculator`) lors de la réécriture `v6.0.0` (`internal/cli/palette.go`, `Engine.Parallel2`/`Parallel3`, `fib.ProgressFunc`, `FermatPlan`, `*fib.Runner`). Le corps historique ci-dessous est conservé intact.
 
 ## Context
 
