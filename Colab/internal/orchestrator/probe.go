@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,23 +24,29 @@ var requiredADCScopes = []string{
 
 const adcRemediationCmd = "gcloud auth application-default login --scopes=openid,https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/colaboratory"
 
-// AuthCheck verifies local google-colab-cli presence, identity/scopes, usage,
-// and active/orphan sessions at strictly 0 CU (EF-COL-01).
+// AuthCheck verifies local google-colab-cli presence, minimum version (>= 0.8.1),
+// identity/scopes, usage, and active/orphan sessions at strictly 0 CU (EF-COL-01).
 func (o *Orchestrator) AuthCheck(ctx context.Context) (*report.AuthCheckReport, error) {
 	rep := &report.AuthCheckReport{
-		ColabBin: o.Client.BinaryPath(),
-		AuthMode: o.AuthMode,
+		SchemaVersion: report.SchemaVersion,
+		ColabBin:      o.Client.BinaryPath(),
+		AuthMode:      o.AuthMode,
 	}
 	ver, err := o.Client.Version(ctx)
 	if err != nil {
-		return rep, WithExitCode(ExitRuntimeIO, fmt.Errorf("colab version failed: %w", err))
+		return rep, WithExitCode(exitCodeForOp(err, ExitRuntimeIO), fmt.Errorf("colab version failed: %w", err))
 	}
 	rep.ColabVersion = ver
+	if vErr := colabcli.CheckMinColabVersion(ver, colabcli.MinColabCLIVersion); vErr != nil {
+		rep.OK = false
+		rep.RemediationHint = "pip install -U 'google-colab-cli>=" + colabcli.MinColabCLIVersion + "'"
+		return rep, WithExitCode(ExitRuntimeIO, vErr)
+	}
 
 	who, err := o.Client.WhoAmI(ctx)
 	if err != nil {
 		rep.RemediationHint = adcRemediationCmd
-		return rep, WithExitCode(ExitRuntimeIO, fmt.Errorf("colab whoami failed: %w", err))
+		return rep, WithExitCode(exitCodeForOp(err, ExitRuntimeIO), fmt.Errorf("colab whoami failed: %w", err))
 	}
 	rep.Email = who.Email
 	rep.ExpiresIn = who.ExpiresIn
@@ -59,9 +66,23 @@ func (o *Orchestrator) AuthCheck(ctx context.Context) (*report.AuthCheckReport, 
 		rep.ActiveAssignments = usage.ActiveAssignments
 	}
 
+	if sErr := o.populateAuthCheckSessions(ctx, rep); sErr != nil {
+		return rep, sErr
+	}
+
+	if len(rep.MissingScopes) > 0 {
+		rep.OK = false
+		rep.RemediationHint = adcRemediationCmd
+		return rep, WithExitCode(ExitRuntimeIO, fmt.Errorf("missing required ADC scope(s): %s", strings.Join(rep.MissingScopes, ", ")))
+	}
+	rep.OK = true
+	return rep, nil
+}
+
+func (o *Orchestrator) populateAuthCheckSessions(ctx context.Context, rep *report.AuthCheckReport) error {
 	active, sErr := o.Client.Sessions(ctx)
 	if sErr != nil {
-		return rep, WithExitCode(ExitRuntimeIO, fmt.Errorf("colab sessions failed: %w", sErr))
+		return WithExitCode(exitCodeForOp(sErr, ExitRuntimeIO), fmt.Errorf("colab sessions failed: %w", sErr))
 	}
 	var orphanSet map[string]bool
 	if o.LeaseStore != nil {
@@ -76,14 +97,7 @@ func (o *Orchestrator) AuthCheck(ctx context.Context) (*report.AuthCheckReport, 
 	for _, s := range active {
 		rep.Sessions = append(rep.Sessions, sessionToSummary(s, orphanSet[s.Endpoint]))
 	}
-
-	if len(rep.MissingScopes) > 0 {
-		rep.OK = false
-		rep.RemediationHint = adcRemediationCmd
-		return rep, WithExitCode(ExitRuntimeIO, fmt.Errorf("missing required ADC scope(s): %s", strings.Join(rep.MissingScopes, ", ")))
-	}
-	rep.OK = true
-	return rep, nil
+	return nil
 }
 
 // PlanRequest configures 0-CU / 0-USD offline sizing and cost estimation (EF-COL-02, EF-P5-03).
@@ -155,6 +169,7 @@ func derivePlanTimeout(override time.Duration, offPlan *remoteprobe.OfflinePlan,
 
 func buildPlanReport(offPlan *remoteprobe.OfflinePlan, derivedTimeout time.Duration, req PlanRequest, sshMode bool) *report.PlanReport {
 	rep := &report.PlanReport{
+		SchemaVersion:     report.SchemaVersion,
 		N:                 offPlan.N,
 		Sequence:          offPlan.Sequence,
 		Bitlen:            offPlan.Bitlen,
@@ -177,21 +192,35 @@ func buildPlanReport(offPlan *remoteprobe.OfflinePlan, derivedTimeout time.Durat
 		DerivedTimeoutSec: durationToUint64Seconds(derivedTimeout),
 		Feasible:          offPlan.Feasible,
 		Reason:            offPlan.Reason,
-		Warnings:          offPlan.Warnings,
+		Warnings:          slices.Clone(offPlan.Warnings),
 	}
 	if sshMode {
 		rep.Provider = ProviderSSH
 		rep.HourlyRateUSD = req.HourlyRateUSD
+		rep.TeardownNotice = report.DefaultSSHTeardownNotice
 		if req.HourlyRateUSD > 0 {
 			rep.EstimatedMaxUSD = req.HourlyRateUSD * (derivedTimeout + budget.DefaultProvisionOverhead).Hours()
+		} else {
+			rep.Warnings = append(rep.Warnings, "hourly USD rate not provided; pass --hourly-rate-usd to project worst-case USD cost")
 		}
 		return rep
 	}
-	rate, measured, rateErr := budget.ResolveBurnRate(offPlan.Profile.GPUTier, req.BurnRateOverride)
+
+	rep.RateVersion = budget.RateVersion
+	rate, measured, rateErr := budget.ResolveBurnRateWithPolicy(offPlan.Profile.GPUTier, req.BurnRateOverride, req.AllowUnmeasured)
 	if rateErr == nil {
 		rep.BurnRateCUHour = rate
 		rep.BurnRateMeasured = measured
 		rep.EstimatedMaxCU = rate * (derivedTimeout + budget.DefaultProvisionOverhead).Hours()
+		if !measured {
+			if req.BurnRateOverride > 0 {
+				rep.Warnings = append(rep.Warnings, fmt.Sprintf("tier %s CU projection uses unmeasured explicit --burn-rate %.2f CU/h", offPlan.Profile.GPUTier, rate))
+			} else {
+				rep.Warnings = append(rep.Warnings, fmt.Sprintf("tier %s burn rate is an unmeasured conservative estimate (%.2f CU/h); pass --burn-rate to override", offPlan.Profile.GPUTier, rate))
+			}
+		}
+	} else {
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("tier %s burn rate is unmeasured (%v); pass --burn-rate <CU/h> or --allow-unmeasured to project CU cost", offPlan.Profile.GPUTier, rateErr))
 	}
 	return rep
 }
@@ -220,6 +249,7 @@ type ProbeRequest struct {
 type probeBudgetOutcome struct {
 	Tier              string
 	Candidates        []TierCandidate
+	EffectiveTTL      time.Duration
 	EstimatedMaxCU    float64
 	EstimatedCUByTier map[string]float64
 	HourlyRateUSD     float64
@@ -258,12 +288,12 @@ func (o *Orchestrator) Probe(ctx context.Context, req ProbeRequest) (*report.Pro
 		SessionName:               req.SessionName,
 		GPUTier:                   bOut.Tier,
 		HighMem:                   req.HighMem,
-		FallbackTier:              req.FallbackTier || len(bOut.Candidates) > 1,
+		FallbackTier:              len(bOut.Candidates) > 1,
 		Candidates:                bOut.Candidates,
 		AllowA100StandardFallback: true,
 		KeepSession:               req.KeepSession,
 		ReuseExisting:             req.SessionName != "",
-		TTL:                       req.TTL,
+		TTL:                       bOut.EffectiveTTL,
 		ExportPath:                req.ExportNotebook,
 	})
 	if err != nil {
@@ -288,6 +318,10 @@ func (o *Orchestrator) Probe(ctx context.Context, req ProbeRequest) (*report.Pro
 }
 
 func validateProbeBudget(req ProbeRequest, timeout time.Duration, sshMode bool) (probeBudgetOutcome, error) {
+	effTTL, ttlErr := resolveEffectiveKeepSessionTTL(req.KeepSession, timeout, req.TTL, sshMode)
+	if ttlErr != nil {
+		return probeBudgetOutcome{}, ttlErr
+	}
 	if sshMode {
 		maxUSD := req.MaxUSD
 		if maxUSD == 0 {
@@ -298,6 +332,7 @@ func validateProbeBudget(req ProbeRequest, timeout time.Duration, sshMode bool) 
 			HourlyRateUSD: req.HourlyRateUSD,
 			MaxUSD:        maxUSD,
 			Timeout:       timeout,
+			TTL:           effTTL,
 		})
 		if uErr != nil {
 			return probeBudgetOutcome{}, uErr
@@ -308,6 +343,7 @@ func validateProbeBudget(req ProbeRequest, timeout time.Duration, sshMode bool) 
 		}
 		return probeBudgetOutcome{
 			Tier:            t,
+			EffectiveTTL:    effTTL,
 			HourlyRateUSD:   uRes.HourlyRateUSD,
 			EstimatedMaxUSD: uRes.EstimatedMaxUSD,
 		}, nil
@@ -318,34 +354,46 @@ func validateProbeBudget(req ProbeRequest, timeout time.Duration, sshMode bool) 
 		return probeBudgetOutcome{}, tErr
 	}
 	if canonTier == budget.TierBest {
-		cands, cErr := budget.ResolveBestCandidateTiers(budget.CheckRequest{
-			YesSpendCU:       req.YesSpendCU,
-			GPUTier:          budget.TierBest,
-			MaxCU:            req.MaxCU,
-			BurnRateOverride: req.BurnRateOverride,
-			AllowUnmeasured:  true,
-			Timeout:          timeout,
-		}, false)
-		if cErr != nil {
-			return probeBudgetOutcome{}, cErr
-		}
-		tierCands := make([]TierCandidate, 0, len(cands))
-		cuByTier := make(map[string]float64, len(cands))
-		for _, c := range cands {
-			tierCands = append(tierCands, TierCandidate{
-				GPUTier: c.GPUTier,
-				HighMem: req.HighMem && colabcli.SupportsHighMem(c.GPUTier),
-			})
-			cuByTier[c.GPUTier] = c.EstimatedMaxCU
-		}
-		return probeBudgetOutcome{
-			Tier:              cands[0].GPUTier,
-			Candidates:        tierCands,
-			EstimatedMaxCU:    cands[0].EstimatedMaxCU,
-			EstimatedCUByTier: cuByTier,
-		}, nil
+		return validateProbeBestBudget(req, timeout, effTTL)
 	}
+	return validateProbeConcreteBudget(req, canonTier, timeout, effTTL)
+}
 
+func validateProbeBestBudget(req ProbeRequest, timeout, effTTL time.Duration) (probeBudgetOutcome, error) {
+	cands, cErr := budget.ResolveBestCandidateTiers(budget.CheckRequest{
+		YesSpendCU:       req.YesSpendCU,
+		GPUTier:          budget.TierBest,
+		MaxCU:            req.MaxCU,
+		BurnRateOverride: req.BurnRateOverride,
+		AllowUnmeasured:  true,
+		Timeout:          timeout,
+		TTL:              effTTL,
+	}, false)
+	if cErr != nil {
+		return probeBudgetOutcome{}, cErr
+	}
+	tierCands := make([]TierCandidate, 0, len(cands))
+	cuByTier := make(map[string]float64, len(cands))
+	for _, c := range cands {
+		tierCands = append(tierCands, TierCandidate{
+			GPUTier: c.GPUTier,
+			HighMem: req.HighMem && colabcli.SupportsHighMem(c.GPUTier),
+		})
+		cuByTier[c.GPUTier] = c.EstimatedMaxCU
+	}
+	return probeBudgetOutcome{
+		Tier:              cands[0].GPUTier,
+		Candidates:        tierCands,
+		EffectiveTTL:      effTTL,
+		EstimatedMaxCU:    cands[0].EstimatedMaxCU,
+		EstimatedCUByTier: cuByTier,
+	}, nil
+}
+
+func validateProbeConcreteBudget(req ProbeRequest, canonTier string, timeout, effTTL time.Duration) (probeBudgetOutcome, error) {
+	if req.FallbackTier && req.BurnRateOverride != 0 {
+		return probeBudgetOutcome{}, fmt.Errorf("%w: --burn-rate cannot be combined with --fallback-tier", budget.ErrInvalidBurnRate)
+	}
 	bRes, bErr := budget.Check(budget.CheckRequest{
 		YesSpendCU:       req.YesSpendCU,
 		GPUTier:          canonTier,
@@ -353,19 +401,50 @@ func validateProbeBudget(req ProbeRequest, timeout time.Duration, sshMode bool) 
 		BurnRateOverride: req.BurnRateOverride,
 		AllowUnmeasured:  req.AllowUnmeasured,
 		Timeout:          timeout,
+		TTL:              effTTL,
 	})
 	if bErr != nil {
 		return probeBudgetOutcome{}, bErr
 	}
+	tierCands := []TierCandidate{{
+		GPUTier: bRes.GPUTier,
+		HighMem: req.HighMem && colabcli.SupportsHighMem(bRes.GPUTier),
+	}}
+	cuByTier := map[string]float64{bRes.GPUTier: bRes.EstimatedMaxCU}
+	if req.FallbackTier {
+		if cheaper, fErr := budget.FallbackTiers(bRes.GPUTier); fErr == nil {
+			for _, ft := range cheaper {
+				fRes, cErr := budget.Check(budget.CheckRequest{
+					YesSpendCU:      req.YesSpendCU,
+					GPUTier:         ft,
+					MaxCU:           req.MaxCU,
+					AllowUnmeasured: req.AllowUnmeasured,
+					Timeout:         timeout,
+					TTL:             effTTL,
+				})
+				if cErr != nil {
+					continue
+				}
+				tierCands = append(tierCands, TierCandidate{
+					GPUTier: fRes.GPUTier,
+					HighMem: req.HighMem && colabcli.SupportsHighMem(fRes.GPUTier),
+				})
+				cuByTier[fRes.GPUTier] = fRes.EstimatedMaxCU
+			}
+		}
+	}
 	return probeBudgetOutcome{
 		Tier:              bRes.GPUTier,
+		Candidates:        tierCands,
+		EffectiveTTL:      effTTL,
 		EstimatedMaxCU:    bRes.EstimatedMaxCU,
-		EstimatedCUByTier: map[string]float64{bRes.GPUTier: bRes.EstimatedMaxCU},
+		EstimatedCUByTier: cuByTier,
 	}, nil
 }
 
 func newProbeReport(lease *SessionLease, sshMode bool, estCU, usdRate, estUSD float64) *report.ProbeReport {
 	rep := &report.ProbeReport{
+		SchemaVersion:  report.SchemaVersion,
 		Session:        lease.SessionName,
 		Endpoint:       lease.Endpoint,
 		GPUTier:        lease.GPUTier,
@@ -378,6 +457,8 @@ func newProbeReport(lease *SessionLease, sshMode bool, estCU, usdRate, estUSD fl
 		rep.HourlyRateUSD = usdRate
 		rep.EstimatedMaxUSD = estUSD
 		rep.TeardownNotice = report.DefaultSSHTeardownNotice
+	} else {
+		rep.RateVersion = budget.RateVersion
 	}
 	return rep
 }
@@ -389,15 +470,15 @@ func (o *Orchestrator) runProbeInLease(ctx context.Context, lease *SessionLease,
 		return pErr
 	}
 	populateProbeReport(rep, extra, workDir, sshMode)
+	rep.IOBackendMode = o.logIOBackend(&remoteprobe.VMInfo{Extra: extra})
 	if sshMode {
-		rep.IOBackendMode = o.logIOBackend(&remoteprobe.VMInfo{Extra: extra})
 		if bad, reason := remoteprobe.IsUnsafeSpillFS(extra.WorkFSType, "", workDir); bad {
-			return WithExitCode(ExitRuntimeIO, errors.New(reason))
+			return WithExitCode(ExitRuntimeIO, fmt.Errorf("%w: %s", remoteprobe.ErrUnsafeSpillFS, reason))
 		}
 		return nil
 	}
 	if bad, reason := remoteprobe.IsUnsafeSpillFS(extra.TmpFSType, "", "/tmp"); bad {
-		return WithExitCode(ExitRuntimeIO, errors.New(reason))
+		return WithExitCode(ExitRuntimeIO, fmt.Errorf("%w: %s", remoteprobe.ErrUnsafeSpillFS, reason))
 	}
 	return nil
 }
@@ -410,6 +491,7 @@ func populateProbeReport(rep *report.ProbeReport, extra *remoteprobe.ExtraVMProb
 	rep.RAMTotalBytes = extra.RAMTotalBytes
 	rep.RAMAvailBytes = extra.RAMAvailBytes
 	rep.TmpFSType = extra.TmpFSType
+	rep.SpillFS = extra.TmpFSType
 	rep.TmpFreeBytes = extra.TmpFreeBytes
 	rep.DevShmBytes = extra.DevShmBytes
 	rep.NVCCVersion = extra.NVCCVersion
@@ -426,18 +508,20 @@ func populateProbeReport(rep *report.ProbeReport, extra *remoteprobe.ExtraVMProb
 		}
 		rep.WorkFSType = extra.WorkFSType
 		rep.WorkFreeBytes = extra.WorkFreeBytes
+		if extra.WorkFSType != "" {
+			rep.SpillFS = extra.WorkFSType
+		}
 	}
-	if remoteprobe.IsARM64Arch(extra.Arch) {
-		rep.ToolchainReady = extra.MakePresent && extra.ReadelfPresent && extra.BashPresent && extra.GXXVersion != ""
-	} else {
-		rep.ToolchainReady = extra.AVX2 && extra.BMI2 && extra.MakePresent && extra.ObjdumpPresent && extra.LDDPresent && extra.BashPresent && extra.GXXVersion != ""
-	}
+	rep.ToolchainReady = remoteprobe.IsToolchainReady(extra, false)
 }
 
 func (o *Orchestrator) probeExtraVM(ctx context.Context, session, workDir string) (*remoteprobe.ExtraVMProbe, error) {
-	resp, err := o.Client.RunExec(ctx, session, colabcli.AgentSpec{Op: "probe", WorkDir: workDir})
+	resp, err := o.Client.RunExec(ctx, session, buildAgentSpecWithDeadline(ctx, colabcli.AgentSpec{
+		Op:      "probe",
+		WorkDir: workDir,
+	}))
 	if err != nil {
-		return nil, WithExitCode(ExitRuntimeIO, fmt.Errorf("remote VM probe failed: %w", err))
+		return nil, WithExitCode(exitCodeForOp(err, ExitRuntimeIO), fmt.Errorf("remote VM probe failed: %w", err))
 	}
 	if resp.RC != 0 {
 		return nil, WithExitCode(ExitRuntimeIO, fmt.Errorf("remote VM probe exited %d: %s", resp.RC, resp.Error))
@@ -449,7 +533,13 @@ func (o *Orchestrator) probeExtraVM(ctx context.Context, session, workDir string
 	return extra, nil
 }
 
-func (o *Orchestrator) probeVMInfo(ctx context.Context, session, fibtitanRemote, spillDir, workDir string, targetN uint64, transport *string) (*remoteprobe.VMInfo, error) {
+func (o *Orchestrator) probeVMInfo(
+	ctx context.Context,
+	session, fibtitanRemote, spillDir, workDir string,
+	targetN uint64,
+	sequence, checkpointPolicy string,
+	transport *string,
+) (*remoteprobe.VMInfo, error) {
 	extra, err := o.probeExtraVM(ctx, session, workDir)
 	if err != nil {
 		return nil, err
@@ -462,23 +552,66 @@ func (o *Orchestrator) probeVMInfo(ctx context.Context, session, fibtitanRemote,
 	if workDir != "" {
 		docDir = workDir
 	}
-	docRes, tr, dErr := o.execRemote(ctx, session, []string{fibtitanRemote, "doctor", "--spill-dir", docDir, "--json"}, *transport)
-	*transport = tr
-	if dErr == nil && docRes.ExitCode == 0 {
-		if doc, pErr := remoteprobe.ParseDoctorJSON([]byte(colabcli.StripColabBanners(docRes.Stdout))); pErr == nil {
-			vm.Doctor = doc
-		}
+	doc, dErr := o.probeRemoteDoctor(ctx, session, fibtitanRemote, docDir, transport)
+	if dErr != nil {
+		return nil, dErr
 	}
+	vm.Doctor = doc
+
 	if targetN > 0 {
-		planRes, tr2, pErr := o.execRemote(ctx, session, []string{fibtitanRemote, "plan", fmt.Sprintf("%d", targetN), "--spill-dir", docDir, "--json"}, *transport)
-		*transport = tr2
-		if pErr == nil && planRes.ExitCode == 0 {
-			if pl, parseErr := remoteprobe.ParsePlanJSON([]byte(colabcli.StripColabBanners(planRes.Stdout))); parseErr == nil {
-				vm.Plan = pl
-			}
+		pl, pErr := o.probeRemotePlan(ctx, session, fibtitanRemote, docDir, targetN, sequence, checkpointPolicy, transport)
+		if pErr != nil {
+			return nil, pErr
 		}
+		vm.Plan = pl
 	}
 	return vm, nil
+}
+
+func (o *Orchestrator) probeRemoteDoctor(ctx context.Context, session, fibtitanRemote, docDir string, transport *string) (*remoteprobe.DoctorReport, error) {
+	docRes, tr, dErr := o.execRemote(ctx, session, []string{fibtitanRemote, "doctor", "--spill-dir", docDir, "--json"}, *transport)
+	*transport = tr
+	if dErr != nil {
+		if errors.Is(dErr, context.Canceled) || errors.Is(dErr, context.DeadlineExceeded) {
+			return nil, WithExitCode(ExitTimeout, fmt.Errorf("remote fibtitan doctor: %w", dErr))
+		}
+		return nil, nil
+	}
+	if docRes == nil || strings.TrimSpace(docRes.Stdout) == "" {
+		return nil, nil
+	}
+	doc, _ := remoteprobe.ParseDoctorJSON([]byte(colabcli.StripColabBanners(docRes.Stdout)))
+	return doc, nil
+}
+
+func (o *Orchestrator) probeRemotePlan(
+	ctx context.Context,
+	session, fibtitanRemote, docDir string,
+	targetN uint64,
+	sequence, checkpointPolicy string,
+	transport *string,
+) (*remoteprobe.EnginePlanReport, error) {
+	planArgs := []string{fibtitanRemote, "plan", strconv.FormatUint(targetN, 10), "--spill-dir", docDir, "--json"}
+	if sequence != "" && sequence != remoteprobe.SequenceFib {
+		planArgs = append(planArgs, "--sequence", sequence)
+	}
+	if checkpointPolicy != "" {
+		planArgs = append(planArgs, "--checkpoint-policy", checkpointPolicy)
+	}
+	planRes, tr, pErr := o.execRemote(ctx, session, planArgs, *transport)
+	*transport = tr
+	if pErr != nil {
+		if errors.Is(pErr, context.Canceled) || errors.Is(pErr, context.DeadlineExceeded) {
+			return nil, WithExitCode(ExitTimeout, fmt.Errorf("remote fibtitan plan: %w", pErr))
+		}
+		return nil, nil
+	}
+	// Parse plan JSON even when ExitCode != 0 (fibtitan plan emits ok=false JSON with exit 4).
+	if planRes == nil || strings.TrimSpace(planRes.Stdout) == "" {
+		return nil, nil
+	}
+	pl, _ := remoteprobe.ParsePlanJSON([]byte(colabcli.StripColabBanners(planRes.Stdout)))
+	return pl, nil
 }
 
 func sessionToSummary(s colabcli.SessionInfo, orphan bool) report.SessionSummary {

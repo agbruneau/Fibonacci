@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"math/bits"
+	"path"
 	"strconv"
 	"strings"
 )
@@ -92,6 +93,11 @@ var (
 	ErrUnsafeSpillFS = errors.New("remoteprobe: forbidden spill filesystem or Google Drive mount")
 	// ErrMissingToolchain indicates a required native build tool or CPU ISA flag is missing on the VM.
 	ErrMissingToolchain = errors.New("remoteprobe: missing required VM toolchain or x86-64-v3 CPU feature")
+	// ErrCUDAAarch64Unsupported indicates a CUDA native build was requested on an ARM64/aarch64 VM
+	// (GPU/engines/cuda/Makefile hardcodes -march=x86-64-v3).
+	ErrCUDAAarch64Unsupported = errors.New("remoteprobe: CUDA native build is unsupported on aarch64; use CPU engine or --fallback-cpu")
+	// ErrPlanRejected indicates the remote fibtitan plan --json report returned ok=false.
+	ErrPlanRejected = errors.New("remoteprobe: live fibtitan plan rejected execution")
 	// ErrMissingDevShm indicates /dev/shm is unavailable for ephemeral Ed25519 key storage.
 	ErrMissingDevShm = errors.New("remoteprobe: /dev/shm tmpfs is unavailable on VM")
 )
@@ -404,10 +410,7 @@ func PlanOffline(req OfflinePlanRequest) (*OfflinePlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	if req.HighMem && profile.Name == "CPU" {
-		profile.RAMAvailBytes = 51 * giBBytes
-	}
-	if req.HighMem && profile.Name == "T4" {
+	if req.HighMem && (profile.Name == "CPU" || profile.Name == "T4") {
 		profile.RAMAvailBytes = 51 * giBBytes
 	}
 	if req.RAMAvailBytes > 0 {
@@ -466,7 +469,11 @@ func normalizeMode(raw string) string {
 }
 
 func populateGPUDimensioning(plan *OfflinePlan) {
-	if plan.N <= R0MaxIndex {
+	r0Limit := R0MaxIndex
+	if plan.Sequence != "" && plan.Sequence != SequenceFib {
+		r0Limit = R0MaxIndex - 1 // L(92) < 2^64; L(93) requires 65 bits.
+	}
+	if plan.N <= r0Limit {
 		plan.Regime = "R0"
 		plan.Strategy = "uint64-registers"
 		plan.RAMMode = "100%_RAM"
@@ -496,7 +503,11 @@ func populateGPUDimensioning(plan *OfflinePlan) {
 		plan.EstimatedBuildS = defaultCUDABuildOverheadS
 	}
 
-	parentLimbs := plan.Limbs/2 + 2
+	activeLimbs := plan.Limbs
+	if plan.Sequence == SequenceLucas {
+		activeLimbs = plan.LucasLimbs
+	}
+	parentLimbs := activeLimbs/2 + 2
 	if parentLimbs <= leafLimbs {
 		plan.Regime = "R2"
 		plan.Strategy = "direct-15smooth"
@@ -506,6 +517,9 @@ func populateGPUDimensioning(plan *OfflinePlan) {
 			mult = 4
 		}
 		plan.PeakRAMBytes = max(64*kiBBytes, satMul64(satMul64(parentLimbs, 8), mult))
+		if plan.Sequence == SequencePair {
+			plan.PeakRAMBytes = satAdd64(plan.PeakRAMBytes, satMul64(plan.Limbs, 8))
+		}
 		plan.PeakDiskBytes = 0
 		plan.EstimatedRunSec = estimateRunSeconds(plan.N, plan.Mode, plan.Profile.HasGPU, false)
 		return
@@ -522,10 +536,7 @@ func populateR3Dimensioning(plan *OfflinePlan, parentLimbs, leafLimbs uint64) {
 		baseMult = 4
 	}
 	baseRAM := satMul64(satMul64(leafLimbs, 8), baseMult)
-	ramBudget := plan.Profile.RAMAvailBytes
-	if ramBudget > RAMOSMarginBytes {
-		ramBudget -= RAMOSMarginBytes
-	}
+	ramBudget := computeRAMBudget(plan.Profile.RAMAvailBytes)
 
 	ram100 := satAdd64(baseRAM, satMul64(productBytes, 2))
 	if ram100 <= ramBudget {
@@ -538,9 +549,14 @@ func populateR3Dimensioning(plan *OfflinePlan, parentLimbs, leafLimbs uint64) {
 	}
 
 	usableDisk := computeUsableDisk(plan.Profile.TmpFreeBytes)
-	diskNominal := satMul64(productBytes, 2)
+	var pairDiskExtra uint64
+	if plan.Sequence == SequencePair {
+		// Pair R3 holds the Fibonacci FIBC slab alongside the Lucas pass (GPU/internal/sysinfo/plan.go).
+		pairDiskExtra = EstimateFIBCBytes(plan.N)
+	}
+	diskNominal := satAdd64(satMul64(productBytes, 2), pairDiskExtra)
 	ramNominal := satAdd64(baseRAM, productBytes/2)
-	diskSB2 := scaleSB2RatioCeil(productBytes)
+	diskSB2 := satAdd64(scaleSB2RatioCeil(productBytes), pairDiskExtra)
 
 	if diskNominal <= usableDisk && ramNominal <= ramBudget {
 		plan.Strategy = "ooc-toom-incremental"
@@ -624,14 +640,15 @@ func checkOfflineRAM(plan *OfflinePlan, req OfflinePlanRequest) error {
 	if usesCPU && req.N > CPUUnmeasuredThreshold && !req.AllowUnmeasured {
 		return fmt.Errorf("%w: N=%d", ErrUnmeasuredRange, req.N)
 	}
-	if usesCPU && plan.CPUPeakRAMBytes > plan.Profile.RAMAvailBytes {
-		return fmt.Errorf("%w: CPU engine requires %d bytes RAM, profile %s provides %d bytes",
-			ErrInsufficientRAM, plan.CPUPeakRAMBytes, plan.Profile.Name, plan.Profile.RAMAvailBytes)
+	ramBudget := computeRAMBudget(plan.Profile.RAMAvailBytes)
+	if usesCPU && plan.CPUPeakRAMBytes > ramBudget {
+		return fmt.Errorf("%w: CPU engine requires %d bytes RAM, profile %s usable RAM budget is %d bytes (avail %d minus 6 GiB OS reserve)",
+			ErrInsufficientRAM, plan.CPUPeakRAMBytes, plan.Profile.Name, ramBudget, plan.Profile.RAMAvailBytes)
 	}
 	usesGPU := plan.Mode == "gpu" || plan.Mode == "cross-verify"
-	if usesGPU && plan.PeakRAMBytes > plan.Profile.RAMAvailBytes {
-		return fmt.Errorf("%w: GPU plan requires %d bytes RAM, profile %s provides %d bytes",
-			ErrInsufficientRAM, plan.PeakRAMBytes, plan.Profile.Name, plan.Profile.RAMAvailBytes)
+	if usesGPU && plan.PeakRAMBytes > ramBudget {
+		return fmt.Errorf("%w: GPU plan requires %d bytes RAM, profile %s usable RAM budget is %d bytes (avail %d minus 6 GiB OS reserve)",
+			ErrInsufficientRAM, plan.PeakRAMBytes, plan.Profile.Name, ramBudget, plan.Profile.RAMAvailBytes)
 	}
 	return nil
 }
@@ -679,37 +696,41 @@ type DoctorReport struct {
 	CUDAWorkerPath    string `json:"cuda_worker_path,omitempty"`
 	LocalCUCost       uint64 `json:"local_cu_cost"`
 	OK                bool   `json:"ok"`
+	ErrorCode         string `json:"error_code,omitempty"`
 }
 
 // EnginePlanReport matches the JSON schema emitted by `fibtitan plan --json`.
 type EnginePlanReport struct {
-	N               uint64 `json:"n"`
-	Regime          string `json:"regime"`
-	Engine          string `json:"engine"`
-	Strategy        string `json:"strategy"`
-	Bitlen          uint64 `json:"bitlen"`
-	Limbs           uint64 `json:"limbs"`
-	ResultBytes     uint64 `json:"result_bytes"`
-	LeafLimbs       uint64 `json:"leaf_limbs"`
-	LeafNTTLen      uint64 `json:"leaf_ntt_len"`
-	ToomChain       []int  `json:"toom_chain,omitempty"`
-	CompactRoot     int    `json:"compact_root"`
-	RAMMode         string `json:"ram_mode,omitempty"`
-	PeakRAMBytes    uint64 `json:"peak_ram_bytes"`
-	PeakDiskBytes   uint64 `json:"peak_disk_bytes"`
-	RAMAvailBytes   uint64 `json:"ram_avail_bytes"`
-	DiskFreeBytes   uint64 `json:"disk_free_bytes"`
-	DiskUsableBytes uint64 `json:"disk_usable_bytes"`
-	DiskProfile     string `json:"disk_profile,omitempty"`
-	ProbeInvoked    bool   `json:"probe_invoked"`
-	LocalCUCost     uint64 `json:"local_cu_cost"`
-	OK              bool   `json:"ok"`
-	Reason          string `json:"reason,omitempty"`
+	N               uint64  `json:"n"`
+	Sequence        string  `json:"sequence,omitempty"`
+	Regime          string  `json:"regime"`
+	Engine          string  `json:"engine"`
+	Strategy        string  `json:"strategy"`
+	Bitlen          uint64  `json:"bitlen"`
+	Limbs           uint64  `json:"limbs"`
+	ResultBytes     uint64  `json:"result_bytes"`
+	LeafLimbs       uint64  `json:"leaf_limbs"`
+	LeafNTTLen      uint64  `json:"leaf_ntt_len"`
+	ToomChain       []int   `json:"toom_chain,omitempty"`
+	CompactRoot     int     `json:"compact_root"`
+	RAMMode         string  `json:"ram_mode,omitempty"`
+	PeakRAMBytes    uint64  `json:"peak_ram_bytes"`
+	PeakDiskBytes   uint64  `json:"peak_disk_bytes"`
+	EstimatedTBWGiB float64 `json:"estimated_tbw_gib,omitempty"`
+	RAMAvailBytes   uint64  `json:"ram_avail_bytes"`
+	DiskFreeBytes   uint64  `json:"disk_free_bytes"`
+	DiskUsableBytes uint64  `json:"disk_usable_bytes"`
+	DiskProfile     string  `json:"disk_profile,omitempty"`
+	ProbeInvoked    bool    `json:"probe_invoked"`
+	LocalCUCost     uint64  `json:"local_cu_cost"`
+	OK              bool    `json:"ok"`
+	ErrorCode       string  `json:"error_code,omitempty"`
+	Reason          string  `json:"reason,omitempty"`
 }
 
 // ExtraVMProbe captures the supplemental VM facts not covered by fibtitan doctor
 // (EF-COL-03, M8): toolchain binaries, x86-64-v3 CPU flags, /dev/shm, stat -f /tmp,
-// io_uring and FALLOC_FL_PUNCH_HOLE support, and GPU compute capability.
+// io_uring, io_backend_mode, FALLOC_FL_PUNCH_HOLE support, and GPU compute capability.
 type ExtraVMProbe struct {
 	Arch            string `json:"arch,omitempty"`
 	NVCCVersion     string `json:"nvcc_version"`
@@ -730,6 +751,7 @@ type ExtraVMProbe struct {
 	WorkFSType      string `json:"work_fs_type,omitempty"`
 	WorkFreeBytes   uint64 `json:"work_free_bytes,omitempty"`
 	IOUringOK       bool   `json:"io_uring_ok"`
+	IOBackendMode   string `json:"io_backend_mode,omitempty"`
 	PunchHoleOK     bool   `json:"punch_hole_ok"`
 	GPUName         string `json:"gpu_name,omitempty"`
 	GPUComputeCap   string `json:"gpu_compute_cap,omitempty"`
@@ -784,7 +806,7 @@ func ParseExtraProbeJSON(data []byte) (*ExtraVMProbe, error) {
 
 // IsUnsafeSpillFS enforces SEC-COL-04 across both stat -f -c %T (/tmp) and
 // /proc/mounts spill_fs (rejecting vfat, msdos, fat32, fuse, fuseblk, drivefs,
-// and Google Drive mount paths).
+// and Google Drive mount paths on exact path-segment boundaries).
 func IsUnsafeSpillFS(tmpFSType, spillFS, spillPath string) (unsafe bool, reason string) {
 	for _, rawFS := range []string{tmpFSType, spillFS} {
 		fs := strings.ToLower(strings.TrimSpace(rawFS))
@@ -799,11 +821,18 @@ func IsUnsafeSpillFS(tmpFSType, spillFS, spillPath string) (unsafe bool, reason 
 			return true, fmt.Sprintf("filesystem %q is forbidden for Colab spill", rawFS)
 		}
 	}
-	normPath := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(spillPath), "\\", "/"))
-	if strings.HasPrefix(normPath, "/content/drive") || strings.HasPrefix(normPath, "/mnt/g") {
-		return true, fmt.Sprintf("Google Drive mount path %q is forbidden", spillPath)
+	trimmedPath := strings.TrimSpace(spillPath)
+	if trimmedPath != "" {
+		normPath := path.Clean(strings.ToLower(strings.ReplaceAll(trimmedPath, "\\", "/")))
+		if hasPathSegmentPrefix(normPath, "/content/drive") || hasPathSegmentPrefix(normPath, "/mnt/g") {
+			return true, fmt.Sprintf("Google Drive mount path %q is forbidden", spillPath)
+		}
 	}
 	return false, ""
+}
+
+func hasPathSegmentPrefix(normPath, prefix string) bool {
+	return normPath == prefix || strings.HasPrefix(normPath, prefix+"/")
 }
 
 // NeedsComputeCapSelfTest reports whether a GPU compute capability string is
@@ -836,8 +865,51 @@ func FormatCPUMemoryLimit(ramAvailBytes uint64) string {
 	return strconv.FormatUint(ramAvailBytes, 10)
 }
 
-// ValidateVMForMode checks live VM probe facts before compiling or launching heavy work.
+// ValidateToolchain validates the remote native build toolchain according to
+// GPU/engines/{cpu,cuda}/Makefile contracts:
+//   - g++, make, nproc > 0, bash, and readelf are mandatory on every architecture.
+//   - CUDA native builds on aarch64/arm64 fail closed with ErrCUDAAarch64Unsupported.
+//   - x86_64 builds require avx2, bmi2 (-march=x86-64-v3), and objdump (zmm gate).
+//   - CUDA builds on x86_64 also require nvcc.
+func ValidateToolchain(extra *ExtraVMProbe, needCUDA bool) error {
+	if extra == nil {
+		return fmt.Errorf("%w: missing live VM probe data", ErrMissingToolchain)
+	}
+	if needCUDA && IsARM64Arch(extra.Arch) {
+		return fmt.Errorf("%w: remote arch %q", ErrCUDAAarch64Unsupported, extra.Arch)
+	}
+	if err := validateCommonBuildTools(extra); err != nil {
+		return err
+	}
+	if err := validateArchBuildToolchain(extra); err != nil {
+		return err
+	}
+	if needCUDA && strings.TrimSpace(extra.NVCCVersion) == "" {
+		return fmt.Errorf("%w: nvcc not found for CUDA build", ErrMissingToolchain)
+	}
+	return nil
+}
+
+// IsToolchainReady reports whether the remote VM satisfies all native build
+// toolchain requirements for the requested engine target.
+func IsToolchainReady(extra *ExtraVMProbe, needCUDA bool) bool {
+	return ValidateToolchain(extra, needCUDA) == nil
+}
+
+// ValidateVMForMode checks live VM probe facts before compiling or launching heavy work
+// for the default Fibonacci sequence.
 func ValidateVMForMode(vm *VMInfo, n uint64, mode string, needNativeBuild, needCUDA, remoteFIBCVerify bool) error {
+	return ValidateVMForModeSeq(vm, n, SequenceFib, mode, needNativeBuild, needCUDA, remoteFIBCVerify)
+}
+
+// ValidateVMForModeSeq checks live VM probe facts (filesystem safety, /dev/shm,
+// native toolchain, fibtitan plan OK status, RAM budgets, and sequence-aware disk
+// safety margins) before compiling or launching heavy work.
+func ValidateVMForModeSeq(vm *VMInfo, n uint64, sequence, mode string, needNativeBuild, needCUDA, remoteFIBCVerify bool) error {
+	seq, err := NormalizeSequence(sequence)
+	if err != nil {
+		return err
+	}
 	if vm == nil || vm.Extra == nil {
 		return fmt.Errorf("%w: missing live VM probe data", ErrMissingToolchain)
 	}
@@ -845,11 +917,11 @@ func ValidateVMForMode(vm *VMInfo, n uint64, mode string, needNativeBuild, needC
 		return err
 	}
 	if needNativeBuild {
-		if err := validateBuildToolchain(vm.Extra, needCUDA); err != nil {
+		if err := ValidateToolchain(vm.Extra, needCUDA); err != nil {
 			return err
 		}
 	}
-	return validateLiveResources(vm, n, mode, remoteFIBCVerify)
+	return validateLiveResourcesSeq(vm, n, seq, mode, remoteFIBCVerify)
 }
 
 // IsARM64Arch reports whether an architecture identifier represents ARM64/aarch64.
@@ -864,12 +936,21 @@ func IsARM64Arch(arch string) bool {
 
 // ResolveIOBackendMode returns the normalized io_backend_mode reported by
 // `fibtitan doctor --json` ("io_uring_direct", "pread_pool_direct",
-// "buffered_fadvise"), or "" if unavailable.
+// "buffered_fadvise"), falling back to ExtraVMProbe.IOBackendMode when Doctor
+// is absent or omits the field.
 func ResolveIOBackendMode(vm *VMInfo) string {
-	if vm == nil || vm.Doctor == nil {
+	if vm == nil {
 		return ""
 	}
-	return strings.ToLower(strings.TrimSpace(vm.Doctor.IOBackendMode))
+	if vm.Doctor != nil {
+		if mode := strings.ToLower(strings.TrimSpace(vm.Doctor.IOBackendMode)); mode != "" {
+			return mode
+		}
+	}
+	if vm.Extra != nil {
+		return strings.ToLower(strings.TrimSpace(vm.Extra.IOBackendMode))
+	}
+	return ""
 }
 
 // IOBackendWarning returns an explicit operator warning when only buffered I/O
@@ -905,14 +986,14 @@ func validateLiveFilesystem(vm *VMInfo) error {
 	return nil
 }
 
-func validateLiveResources(vm *VMInfo, n uint64, mode string, remoteFIBCVerify bool) error {
+func validateLiveResourcesSeq(vm *VMInfo, n uint64, sequence, mode string, remoteFIBCVerify bool) error {
+	if vm.Plan != nil && !vm.Plan.OK {
+		return classifyLivePlanFailure(vm.Plan)
+	}
+
 	ramAvail := resolveLiveRAMAvail(vm)
-	if (mode == "cpu" || mode == "cross-verify") && ramAvail > 0 {
-		cpuNeed := EstimateCPUMemoryBytes(n)
-		if cpuNeed > ramAvail {
-			return fmt.Errorf("%w: fibcalc needs %d bytes, VM MemAvailable is %d bytes",
-				ErrInsufficientRAM, cpuNeed, ramAvail)
-		}
+	if err := checkLiveRAM(vm, n, mode, ramAvail); err != nil {
+		return err
 	}
 
 	var peakDisk uint64
@@ -920,7 +1001,7 @@ func validateLiveResources(vm *VMInfo, n uint64, mode string, remoteFIBCVerify b
 		peakDisk = vm.Plan.PeakDiskBytes
 	}
 	if mode == "cross-verify" && remoteFIBCVerify {
-		peakDisk = satAdd64(peakDisk, EstimateFIBCBytes(n))
+		peakDisk = satAdd64(peakDisk, EstimateSequenceBytes(n, sequence))
 	}
 	if peakDisk > 0 {
 		tmpFree := resolveLiveTmpFree(vm)
@@ -933,39 +1014,66 @@ func validateLiveResources(vm *VMInfo, n uint64, mode string, remoteFIBCVerify b
 	return nil
 }
 
-func validateBuildToolchain(extra *ExtraVMProbe, needCUDA bool) error {
-	if err := validateCommonBuildTools(extra); err != nil {
-		return err
+func checkLiveRAM(vm *VMInfo, n uint64, mode string, ramAvail uint64) error {
+	if ramAvail == 0 {
+		return nil
 	}
-	if err := validateArchBuildToolchain(extra); err != nil {
-		return err
+	if mode == "cpu" || mode == "cross-verify" {
+		cpuNeed := EstimateCPUMemoryBytes(n)
+		if cpuNeed > ramAvail {
+			return fmt.Errorf("%w: fibcalc needs %d bytes, VM MemAvailable is %d bytes",
+				ErrInsufficientRAM, cpuNeed, ramAvail)
+		}
 	}
-	if needCUDA && strings.TrimSpace(extra.NVCCVersion) == "" {
-		return fmt.Errorf("%w: nvcc not found for CUDA build", ErrMissingToolchain)
+	if (mode == "gpu" || mode == "cross-verify") && vm.Plan != nil && vm.Plan.PeakRAMBytes > 0 {
+		gpuRAMLimit := ramAvail
+		if vm.Plan.Regime == "R3" {
+			gpuRAMLimit = computeRAMBudget(ramAvail)
+		}
+		if vm.Plan.PeakRAMBytes > gpuRAMLimit {
+			return fmt.Errorf("%w: fibtitan plan requires %d bytes RAM, VM usable RAM limit is %d bytes (avail=%d)",
+				ErrInsufficientRAM, vm.Plan.PeakRAMBytes, gpuRAMLimit, ramAvail)
+		}
 	}
 	return nil
 }
 
+func classifyLivePlanFailure(plan *EnginePlanReport) error {
+	detail := strings.TrimSpace(plan.Reason)
+	if detail == "" {
+		detail = "fibtitan plan reported ok=false"
+	}
+	code := strings.ToUpper(strings.TrimSpace(plan.ErrorCode))
+	lower := strings.ToLower(detail)
+	switch {
+	case strings.Contains(code, "RAM") || strings.Contains(lower, "ram") || strings.Contains(lower, "memory"):
+		return fmt.Errorf("%w: live fibtitan plan rejected: %s", ErrInsufficientRAM, detail)
+	case strings.Contains(code, "DISK") || strings.Contains(lower, "disk") || strings.Contains(lower, "margin"):
+		return fmt.Errorf("%w: live fibtitan plan rejected: %s", ErrInsufficientDisk, detail)
+	case strings.Contains(code, "SPILL") || strings.Contains(code, "FS") || strings.Contains(lower, "filesystem") || strings.Contains(lower, "drive"):
+		return fmt.Errorf("%w: live fibtitan plan rejected: %s", ErrUnsafeSpillFS, detail)
+	default:
+		return fmt.Errorf("%w: %s", ErrPlanRejected, detail)
+	}
+}
+
 func validateCommonBuildTools(extra *ExtraVMProbe) error {
-	if strings.TrimSpace(extra.GXXVersion) == "" || !extra.MakePresent || extra.NprocCount <= 0 || !extra.BashPresent {
-		return fmt.Errorf("%w: native build requires g++, make, nproc, and bash", ErrMissingToolchain)
+	if strings.TrimSpace(extra.GXXVersion) == "" || !extra.MakePresent || extra.NprocCount <= 0 || !extra.BashPresent || !extra.ReadelfPresent {
+		return fmt.Errorf("%w: native build requires g++, make, nproc > 0, bash, and readelf", ErrMissingToolchain)
 	}
 	return nil
 }
 
 func validateArchBuildToolchain(extra *ExtraVMProbe) error {
 	if IsARM64Arch(extra.Arch) {
-		if !extra.ReadelfPresent && !extra.ObjdumpPresent {
-			return fmt.Errorf("%w: native aarch64 build requires readelf (or objdump)", ErrMissingToolchain)
-		}
 		return nil
 	}
 	if !extra.AVX2 || !extra.BMI2 {
 		return fmt.Errorf("%w: CPU lacks avx2/bmi2 required by -march=x86-64-v3 (avx2=%t bmi2=%t)",
 			ErrMissingToolchain, extra.AVX2, extra.BMI2)
 	}
-	if !extra.ObjdumpPresent || (!extra.ReadelfPresent && !extra.LDDPresent) {
-		return fmt.Errorf("%w: native x86_64 build requires objdump and readelf/ldd", ErrMissingToolchain)
+	if !extra.ObjdumpPresent {
+		return fmt.Errorf("%w: native x86_64 build requires objdump for AVX-512 zmm verification", ErrMissingToolchain)
 	}
 	return nil
 }
@@ -991,6 +1099,13 @@ func resolveLiveTmpFree(vm *VMInfo) uint64 {
 		return vm.Extra.TmpFreeBytes
 	}
 	return 0
+}
+
+func computeRAMBudget(ramAvail uint64) uint64 {
+	if ramAvail > RAMOSMarginBytes {
+		return ramAvail - RAMOSMarginBytes
+	}
+	return ramAvail
 }
 
 func computeUsableDisk(diskFree uint64) uint64 {

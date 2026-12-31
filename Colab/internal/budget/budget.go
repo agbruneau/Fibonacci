@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -16,6 +18,9 @@ const (
 	DefaultMaxCU = 10.0
 	// MaxAllowedMaxCU is the hard upper bound accepted for --max-cu.
 	MaxAllowedMaxCU = 50.0
+	// MinRateFloor is the fail-closed minimum accepted for explicit --burn-rate
+	// and --hourly-rate-usd overrides so near-zero values cannot bypass budgets.
+	MinRateFloor = 0.001
 
 	// MinProbeTimeout is the minimum derived timeout for remote hardware probes.
 	MinProbeTimeout = 2 * time.Minute
@@ -28,6 +33,8 @@ const (
 	ProxyWindow = 60 * time.Minute
 	// DefaultProvisionOverhead accounts for measured VM cold-boot duration (21-44s).
 	DefaultProvisionOverhead = 45 * time.Second
+	// MaxProvisionOverhead bounds custom startup overhead margins against int64 overflow.
+	MaxProvisionOverhead = 15 * time.Minute
 
 	// TierBest selects the strongest available GPU fitting budget and plan constraints.
 	TierBest = "best"
@@ -52,12 +59,14 @@ var (
 	ErrInvalidGPUTier = errors.New("budget: unsupported GPU tier")
 	// ErrInvalidMaxCU is returned when --max-cu is not finite or outside (0, 50].
 	ErrInvalidMaxCU = errors.New("budget: --max-cu must be finite and in (0, 50]")
-	// ErrInvalidBurnRate is returned when --burn-rate is negative, NaN, or infinite.
-	ErrInvalidBurnRate = errors.New("budget: --burn-rate must be finite and non-negative")
+	// ErrInvalidBurnRate is returned when --burn-rate is not finite, negative, or below MinRateFloor.
+	ErrInvalidBurnRate = errors.New("budget: --burn-rate must be finite and > 0 (min 0.001)")
 	// ErrUnmeasuredBurnRate is returned when a tier has no measured rate and --burn-rate was omitted.
 	ErrUnmeasuredBurnRate = errors.New("budget: unmeasured CU/h rate for tier; specify --burn-rate explicitly")
 	// ErrInvalidTimeout is returned when --timeout or --ttl is outside (0, 50m].
 	ErrInvalidTimeout = errors.New("budget: duration must be in (0, 50m]")
+	// ErrInvalidProvisionOverhead is returned when ProvisionOverhead is outside [0, 15m].
+	ErrInvalidProvisionOverhead = errors.New("budget: provision overhead must be in [0, 15m]")
 	// ErrBudgetExceeded is returned when worst-case EstimatedMaxCU exceeds MaxCU.
 	ErrBudgetExceeded = errors.New("budget: worst-case estimated CU exceeds --max-cu ceiling")
 )
@@ -68,6 +77,8 @@ var (
 )
 
 // CheckRequest holds all inputs required to evaluate SEC-COL-01 before calling colab new.
+// When TTL is set alongside Timeout (e.g. --keep-session), worst-case CU cost is
+// evaluated against EffectiveDuration = max(Timeout, TTL).
 type CheckRequest struct {
 	YesSpendCU        bool
 	GPUTier           string
@@ -75,6 +86,7 @@ type CheckRequest struct {
 	BurnRateOverride  float64
 	AllowUnmeasured   bool
 	Timeout           time.Duration
+	TTL               time.Duration
 	ProvisionOverhead time.Duration
 }
 
@@ -85,6 +97,7 @@ type CheckResult struct {
 	RateVersion       string
 	RateMeasured      bool
 	Timeout           time.Duration
+	EffectiveDuration time.Duration
 	ProvisionOverhead time.Duration
 	EstimatedMaxCU    float64
 	MaxCU             float64
@@ -165,7 +178,7 @@ func EstimatedRate(tier string) (rate float64, ok bool) {
 }
 
 // ResolveBurnRate returns the CU/h burn rate for tier, honoring an explicit
-// positive override or failing closed for unmeasured tiers.
+// positive override (>= MinRateFloor) or failing closed for unmeasured tiers.
 func ResolveBurnRate(tier string, override float64) (rate float64, measured bool, err error) {
 	return ResolveBurnRateWithPolicy(tier, override, false)
 }
@@ -182,6 +195,9 @@ func ResolveBurnRateWithPolicy(tier string, override float64, allowUnmeasured bo
 		return 0, false, fmt.Errorf("%w: got %v", ErrInvalidBurnRate, override)
 	}
 	if override > 0 {
+		if override < MinRateFloor {
+			return 0, false, fmt.Errorf("%w: got %v", ErrInvalidBurnRate, override)
+		}
 		return override, false, nil
 	}
 	if r, ok := MeasuredRate(canon); ok {
@@ -220,18 +236,16 @@ func FallbackTiers(startTier string) ([]string, error) {
 }
 
 // DeriveTimeout computes the default per-run timeout from estimated execution
-// and build overhead, clamped to [2m (probe) or 3m (run), 50m].
+// and build overhead, clamped safely (without int64 overflow) to
+// [2m (probe) or 3m (run), 50m].
 func DeriveTimeout(estimatedRun, buildOverhead time.Duration, isProbe bool) time.Duration {
 	floor := MinRunTimeout
 	if isProbe {
 		floor = MinProbeTimeout
 	}
-	if estimatedRun < 0 {
-		estimatedRun = 0
-	}
-	if buildOverhead < 0 {
-		buildOverhead = 0
-	}
+	estimatedRun = clampDurationNonNeg(estimatedRun, MaxSyncTimeout)
+	buildOverhead = clampDurationNonNeg(buildOverhead, MaxSyncTimeout)
+
 	var candidate time.Duration
 	if isProbe {
 		candidate = max(estimatedRun+buildOverhead, floor)
@@ -247,6 +261,16 @@ func DeriveTimeout(estimatedRun, buildOverhead time.Duration, isProbe bool) time
 	return candidate
 }
 
+func clampDurationNonNeg(d, ceiling time.Duration) time.Duration {
+	if d < 0 {
+		return 0
+	}
+	if d > ceiling {
+		return ceiling
+	}
+	return d
+}
+
 // ValidateTimeout enforces the synchronous proxy safety ceiling (0, 50m].
 func ValidateTimeout(d time.Duration) error {
 	if d <= 0 || d > MaxSyncTimeout {
@@ -255,10 +279,23 @@ func ValidateTimeout(d time.Duration) error {
 	return nil
 }
 
+// ValidateProvisionOverhead enforces [0, MaxProvisionOverhead] and substitutes
+// DefaultProvisionOverhead only when d == 0.
+func ValidateProvisionOverhead(d time.Duration) (time.Duration, error) {
+	if d < 0 || d > MaxProvisionOverhead {
+		return 0, fmt.Errorf("%w: got %s", ErrInvalidProvisionOverhead, d)
+	}
+	if d == 0 {
+		return DefaultProvisionOverhead, nil
+	}
+	return d, nil
+}
+
 // Check evaluates all SEC-COL-01 spending invariants before any VM allocation.
 // When GPUTier is TierBest, it resolves the strongest GPU tier fitting MaxCU.
 func Check(req CheckRequest) (CheckResult, error) {
-	if err := validateCommonCheckInputs(req); err != nil {
+	effDur, overhead, err := validateCommonCheckInputs(req)
+	if err != nil {
 		return CheckResult{}, err
 	}
 	tier, err := ValidateGPUTier(req.GPUTier)
@@ -272,18 +309,20 @@ func Check(req CheckRequest) (CheckResult, error) {
 		}
 		return candidates[0], nil
 	}
-	return checkConcreteTier(req, tier)
+	return checkConcreteTier(req, tier, effDur, overhead)
 }
 
 // ResolveBestCandidateTiers evaluates GPU tiers in descending performance order
 // (H100 -> G4 -> A100 -> L4 -> T4, plus optional CPU "none") and returns every
-// tier that satisfies SEC-COL-01 within req.MaxCU.
+// tier that satisfies SEC-COL-01 within req.MaxCU. Explicit BurnRateOverride is
+// rejected fail-closed so a fixed override cannot underprice H100/G4/A100.
 func ResolveBestCandidateTiers(req CheckRequest, includeCPU bool) ([]CheckResult, error) {
-	if err := validateCommonCheckInputs(req); err != nil {
+	effDur, overhead, err := validateCommonCheckInputs(req)
+	if err != nil {
 		return nil, err
 	}
-	if math.IsNaN(req.BurnRateOverride) || math.IsInf(req.BurnRateOverride, 0) || req.BurnRateOverride < 0 {
-		return nil, fmt.Errorf("%w: got %v", ErrInvalidBurnRate, req.BurnRateOverride)
+	if math.IsNaN(req.BurnRateOverride) || math.IsInf(req.BurnRateOverride, 0) || req.BurnRateOverride != 0 {
+		return nil, fmt.Errorf("%w: --burn-rate cannot be combined with --gpu best (got %v)", ErrInvalidBurnRate, req.BurnRateOverride)
 	}
 	order := BestGPUTiers()
 	if includeCPU {
@@ -296,9 +335,9 @@ func ResolveBestCandidateTiers(req CheckRequest, includeCPU bool) ([]CheckResult
 		subReq := req
 		subReq.GPUTier = tier
 		subReq.AllowUnmeasured = true
-		res, err := checkConcreteTier(subReq, tier)
-		if err != nil {
-			lastBudgetErr = err
+		res, cErr := checkConcreteTier(subReq, tier, effDur, overhead)
+		if cErr != nil {
+			lastBudgetErr = cErr
 			continue
 		}
 		candidates = append(candidates, res)
@@ -309,41 +348,101 @@ func ResolveBestCandidateTiers(req CheckRequest, includeCPU bool) ([]CheckResult
 	return candidates, nil
 }
 
-func validateCommonCheckInputs(req CheckRequest) error {
+func validateCommonCheckInputs(req CheckRequest) (effDur, overhead time.Duration, err error) {
 	if !req.YesSpendCU {
-		return ErrConsentRequired
+		return 0, 0, ErrConsentRequired
 	}
 	if math.IsNaN(req.MaxCU) || math.IsInf(req.MaxCU, 0) || req.MaxCU <= 0 || req.MaxCU > MaxAllowedMaxCU {
-		return fmt.Errorf("%w: got %v", ErrInvalidMaxCU, req.MaxCU)
+		return 0, 0, fmt.Errorf("%w: got %v", ErrInvalidMaxCU, req.MaxCU)
 	}
-	return ValidateTimeout(req.Timeout)
+	effDur, err = resolveColabEffectiveDuration(req.Timeout, req.TTL)
+	if err != nil {
+		return 0, 0, err
+	}
+	overhead, err = ValidateProvisionOverhead(req.ProvisionOverhead)
+	if err != nil {
+		return 0, 0, err
+	}
+	return effDur, overhead, nil
 }
 
-func checkConcreteTier(req CheckRequest, tier string) (CheckResult, error) {
+func resolveColabEffectiveDuration(timeout, ttl time.Duration) (time.Duration, error) {
+	if ttl != 0 {
+		if err := ValidateTimeout(ttl); err != nil {
+			return 0, err
+		}
+		if timeout == 0 {
+			return ttl, nil
+		}
+	}
+	if err := ValidateTimeout(timeout); err != nil {
+		return 0, err
+	}
+	return max(timeout, ttl), nil
+}
+
+func checkConcreteTier(req CheckRequest, tier string, effDur, overhead time.Duration) (CheckResult, error) {
 	rate, measured, err := ResolveBurnRateWithPolicy(tier, req.BurnRateOverride, req.AllowUnmeasured)
 	if err != nil {
 		return CheckResult{}, err
 	}
 
-	overhead := req.ProvisionOverhead
-	if overhead <= 0 {
-		overhead = DefaultProvisionOverhead
+	estMaxCU, allowed, cErr := computeRationalCost(rate, effDur, overhead, req.MaxCU)
+	if cErr != nil {
+		return CheckResult{}, cErr
 	}
-	estMaxCU := rate * (req.Timeout + overhead).Hours()
+	reportedTimeout := req.Timeout
+	if reportedTimeout == 0 {
+		reportedTimeout = effDur
+	}
 	res := CheckResult{
 		GPUTier:           tier,
 		BurnRateCUHour:    rate,
 		RateVersion:       RateVersion,
 		RateMeasured:      measured,
-		Timeout:           req.Timeout,
+		Timeout:           reportedTimeout,
+		EffectiveDuration: effDur,
 		ProvisionOverhead: overhead,
 		EstimatedMaxCU:    estMaxCU,
 		MaxCU:             req.MaxCU,
-		Allowed:           estMaxCU <= req.MaxCU,
+		Allowed:           allowed,
 	}
 	if !res.Allowed {
-		return res, fmt.Errorf("%w: %.4f CU > %.4f CU (tier=%s rate=%.2f CU/h timeout=%s overhead=%s)",
-			ErrBudgetExceeded, estMaxCU, req.MaxCU, tier, rate, req.Timeout, overhead)
+		return res, fmt.Errorf("%w: %.4f CU > %.4f CU (tier=%s rate=%.4f CU/h duration=%s overhead=%s)",
+			ErrBudgetExceeded, estMaxCU, req.MaxCU, tier, rate, effDur, overhead)
 	}
 	return res, nil
+}
+
+// computeRationalCost evaluates rate * (dur + overhead) / 1h <= maxCeiling using
+// exact decimal-parsed big.Rat arithmetic to prevent binary float64 drift at
+// budget boundaries and int64 duration wraparound.
+func computeRationalCost(rate float64, dur, overhead time.Duration, maxCeiling float64) (est float64, allowed bool, err error) {
+	if dur <= 0 || overhead < 0 || dur > math.MaxInt64-overhead {
+		return 0, false, fmt.Errorf("%w: duration overflow (%s + %s)", ErrInvalidTimeout, dur, overhead)
+	}
+	totalDur := dur + overhead
+
+	rateRat, ok := ratFromDecimalFloat(rate)
+	if !ok || rateRat.Sign() <= 0 {
+		return 0, false, fmt.Errorf("%w: invalid rate %v", ErrInvalidBurnRate, rate)
+	}
+	maxRat, ok := ratFromDecimalFloat(maxCeiling)
+	if !ok || maxRat.Sign() <= 0 {
+		return 0, false, fmt.Errorf("%w: invalid ceiling %v", ErrInvalidMaxCU, maxCeiling)
+	}
+
+	durRat := new(big.Rat).SetFrac64(int64(totalDur), int64(time.Hour))
+	costRat := new(big.Rat).Mul(rateRat, durRat)
+	estFloat, _ := costRat.Float64()
+	finiteNonNeg := !math.IsNaN(estFloat) && !math.IsInf(estFloat, 0) && estFloat >= 0
+	allowed = finiteNonNeg && costRat.Sign() >= 0 && costRat.Cmp(maxRat) <= 0
+	return estFloat, allowed, nil
+}
+
+func ratFromDecimalFloat(v float64) (*big.Rat, bool) {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return nil, false
+	}
+	return new(big.Rat).SetString(strconv.FormatFloat(v, 'g', -1, 64))
 }

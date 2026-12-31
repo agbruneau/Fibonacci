@@ -1,7 +1,9 @@
 package colabcli
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -34,18 +36,24 @@ const (
 )
 
 type spec struct {
-	Op        string   ` + "`json:\"op\"`" + `
-	Argv      []string ` + "`json:\"argv,omitempty\"`" + `
-	Path      string   ` + "`json:\"path,omitempty\"`" + `
-	Dirs      []string ` + "`json:\"dirs,omitempty\"`" + `
-	ShredDirs []string ` + "`json:\"shred_dirs,omitempty\"`" + `
-	WorkDir   string   ` + "`json:\"work_dir,omitempty\"`" + `
-	MaxBytes  int64    ` + "`json:\"max_bytes,omitempty\"`" + `
-	Mode      uint32   ` + "`json:\"mode,omitempty\"`" + `
+	Op         string   ` + "`json:\"op\"`" + `
+	Argv       []string ` + "`json:\"argv,omitempty\"`" + `
+	Path       string   ` + "`json:\"path,omitempty\"`" + `
+	Dirs       []string ` + "`json:\"dirs,omitempty\"`" + `
+	ShredDirs  []string ` + "`json:\"shred_dirs,omitempty\"`" + `
+	WorkDir    string   ` + "`json:\"work_dir,omitempty\"`" + `
+	MaxBytes   int64    ` + "`json:\"max_bytes,omitempty\"`" + `
+	Mode       uint32   ` + "`json:\"mode,omitempty\"`" + `
+	Nonce      string   ` + "`json:\"nonce,omitempty\"`" + `
+	TimeoutSec int      ` + "`json:\"timeout_sec,omitempty\"`" + `
 }
 
-func emit(v any) {
+func emit(v any, nonce string) {
 	b, _ := json.Marshal(v)
+	if nonce != "" {
+		fmt.Printf("%s:%s\n%s\n%s:%s\n", begin, nonce, string(b), end, nonce)
+		return
+	}
 	fmt.Printf("%s\n%s\n%s\n", begin, string(b), end)
 }
 
@@ -80,30 +88,30 @@ func main() {
 			_ = f.Close()
 		}
 	}
-	if len(args) == 1 && args[0] == "-V" {
-		fmt.Fprintln(os.Stderr, "OpenSSH_9.6p1 Ubuntu-3ubuntu13, OpenSSL 3.0.13")
-		return
-	}
 	if codeStr := os.Getenv("FAKE_SSH_FAIL_RC"); codeStr != "" {
 		rc, _ := strconv.Atoi(codeStr)
 		fmt.Fprintln(os.Stderr, os.Getenv("FAKE_SSH_FAIL_MSG"))
 		os.Exit(rc)
 	}
+	if len(args) == 1 && args[0] == "-V" {
+		fmt.Fprintln(os.Stderr, "OpenSSH_9.6p1 Ubuntu-3ubuntu13, OpenSSL 3.0.13")
+		return
+	}
 
 	root := os.Getenv("FAKE_SSH_ROOT")
 	br := bufio.NewReader(os.Stdin)
 	if _, err := readFrame(br); err != nil {
-		emit(map[string]any{"rc": 2, "error": "agent frame: " + err.Error()})
+		emit(map[string]any{"rc": 2, "error": "agent frame: " + err.Error()}, "")
 		return
 	}
 	specRaw, err := readFrame(br)
 	if err != nil {
-		emit(map[string]any{"rc": 2, "error": "spec frame: " + err.Error()})
+		emit(map[string]any{"rc": 2, "error": "spec frame: " + err.Error()}, "")
 		return
 	}
 	var sp spec
 	if err := json.Unmarshal(specRaw, &sp); err != nil {
-		emit(map[string]any{"rc": 2, "error": "spec json: " + err.Error()})
+		emit(map[string]any{"rc": 2, "error": "spec json: " + err.Error()}, "")
 		return
 	}
 
@@ -113,6 +121,10 @@ func main() {
 		if fsType == "" {
 			fsType = "ext4"
 		}
+		gpuName := "NVIDIA H100"
+		if os.Getenv("FAKE_SSH_NO_GPU") == "1" {
+			gpuName = ""
+		}
 		emit(map[string]any{
 			"rc": 0,
 			"data": map[string]any{
@@ -120,53 +132,66 @@ func main() {
 				"work_dir":        sp.WorkDir,
 				"work_fs_type":    fsType,
 				"work_free_bytes": uint64(2) << 40,
-				"gpu_name":        "NVIDIA H100",
+				"gpu_name":        gpuName,
 				"punch_hole_ok":   true,
+				"io_backend_mode": "io_uring_direct",
 			},
-		})
+		}, sp.Nonce)
 	case "exec":
+		if os.Getenv("FAKE_SSH_EXEC_ERR") == "1" {
+			emit(map[string]any{"rc": 3, "error": "exec-err-fallback"}, sp.Nonce)
+			return
+		}
 		emit(map[string]any{
 			"rc":     0,
 			"stdout": "exec:" + strings.Join(sp.Argv, "|"),
 			"stderr": "",
-		})
+		}, sp.Nonce)
 	case "purge":
-		for _, d := range append(sp.ShredDirs, sp.Dirs...) {
+		if resStr := os.Getenv("FAKE_SSH_PURGE_RESIDUAL"); resStr != "" {
+			resN, _ := strconv.Atoi(resStr)
+			emit(map[string]any{"rc": 0, "residual_bytes": resN, "error": "simulated residual"}, sp.Nonce)
+			return
+		}
+		all := make([]string, 0, len(sp.ShredDirs)+len(sp.Dirs))
+		all = append(all, sp.ShredDirs...)
+		all = append(all, sp.Dirs...)
+		for _, d := range all {
 			_ = os.RemoveAll(mapPath(root, d))
 		}
-		emit(map[string]any{"rc": 0, "residual_bytes": 0})
+		emit(map[string]any{"rc": 0, "residual_bytes": 0}, sp.Nonce)
 	case "upload_stream":
 		payload, pErr := readFrame(br)
 		if pErr != nil {
-			emit(map[string]any{"rc": 2, "error": pErr.Error()})
+			emit(map[string]any{"rc": 2, "error": pErr.Error()}, sp.Nonce)
 			return
 		}
 		dst := mapPath(root, sp.Path)
 		if mkErr := os.MkdirAll(filepath.Dir(dst), 0o700); mkErr != nil {
-			emit(map[string]any{"rc": 1, "error": mkErr.Error()})
+			emit(map[string]any{"rc": 1, "error": mkErr.Error()}, sp.Nonce)
 			return
 		}
 		if wErr := os.WriteFile(dst, payload, 0o600); wErr != nil {
-			emit(map[string]any{"rc": 1, "error": wErr.Error()})
+			emit(map[string]any{"rc": 1, "error": wErr.Error()}, sp.Nonce)
 			return
 		}
-		emit(map[string]any{"rc": 0, "data": map[string]any{"bytes": len(payload)}})
+		emit(map[string]any{"rc": 0, "data": map[string]any{"bytes": len(payload)}}, sp.Nonce)
 	case "download_stream":
 		src := mapPath(root, sp.Path)
 		raw, rErr := os.ReadFile(src)
 		if rErr != nil {
-			emit(map[string]any{"rc": 1, "error": rErr.Error()})
+			emit(map[string]any{"rc": 1, "error": rErr.Error()}, sp.Nonce)
 			return
 		}
 		if sp.MaxBytes > 0 && int64(len(raw)) > sp.MaxBytes {
-			emit(map[string]any{"rc": 4, "error": "exceeds max_bytes"})
+			emit(map[string]any{"rc": 4, "error": "exceeds max_bytes"}, sp.Nonce)
 			return
 		}
-		emit(map[string]any{"rc": 0, "data": map[string]any{"size": len(raw)}})
+		emit(map[string]any{"rc": 0, "data": map[string]any{"size": len(raw)}}, sp.Nonce)
 		fmt.Printf("%d\n", len(raw))
 		_, _ = os.Stdout.Write(raw)
 	default:
-		emit(map[string]any{"rc": 2, "error": "unknown op"})
+		emit(map[string]any{"rc": 2, "error": "unknown op"}, sp.Nonce)
 	}
 }
 `
@@ -215,6 +240,10 @@ func assertHardenedSSHArgs(args []string) error {
 		{"-o", "ServerAliveCountMax=3"},
 		{"-o", "LogLevel=ERROR"},
 		{"-o", "ClearAllForwardings=yes"},
+		{"-o", "ForwardAgent=no"},
+		{"-o", "ForwardX11=no"},
+		{"-o", "ControlMaster=no"},
+		{"-o", "ControlPath=none"},
 		{"-o", "PermitLocalCommand=no"},
 	}
 	if !slices.Contains(args, "-T") {
@@ -575,9 +604,8 @@ func TestRemoteAgentPythonWorkDirProbeStreamAndPurgePROTO04(t *testing.T) {
 		if len(extraStdin) > 0 {
 			stdinBuf.Write(extraStdin)
 		}
-		// Execute the exact Python bootstrap expression directly via python3 -I -c (no shell).
-		const pyExpr = `import sys;n=int(sys.stdin.buffer.readline());exec(compile(sys.stdin.buffer.read(n),"remote_agent.py","exec"),{"__name__":"__main__"})`
-		cmd := exec.CommandContext(t.Context(), pyBin, "-I", "-c", pyExpr)
+		// Execute the exact production Python bootstrap expression directly via python3 -I -c (no shell).
+		cmd := exec.CommandContext(t.Context(), pyBin, "-I", "-c", sshRemoteBootstrapPyExpr)
 		cmd.Stdin = &stdinBuf
 		var outBuf, errBuf bytes.Buffer
 		cmd.Stdout = &outBuf
@@ -907,12 +935,515 @@ func TestSSHClientEdgeCasesAndCoverage(t *testing.T) {
 	if spErr := cWithStore.StopSession(t.Context(), "fibcolab-fail-1"); !errors.Is(spErr, ErrSSHUnavailable) {
 		t.Errorf("StopSession(fail) = %v, want ErrSSHUnavailable", spErr)
 	}
-	if dlErr := cWithStore.Download(t.Context(), "s", "/var/tmp/fibcolab/a", filepath.Join(t.TempDir(), "x"), 64); dlErr == nil {
-		t.Error("Download(fail) expected error")
+	if dlErr := cWithStore.Download(t.Context(), "s", "/var/tmp/fibcolab/a", filepath.Join(t.TempDir(), "x"), 64); !errors.Is(dlErr, ErrSSHUnavailable) {
+		t.Errorf("Download(fail) = %v, want ErrSSHUnavailable", dlErr)
 	}
 	goodFile := filepath.Join(t.TempDir(), "ok.bin")
 	_ = os.WriteFile(goodFile, []byte("ok"), 0o600)
 	if upErr := cWithStore.Upload(t.Context(), "s", goodFile, "/var/tmp/fibcolab/ok.bin"); !errors.Is(upErr, ErrSSHUnavailable) {
 		t.Errorf("Upload(fail) = %v, want ErrSSHUnavailable", upErr)
+	}
+}
+
+func TestSSHClientV100HardeningStopLeasePurgeAndIPv6(t *testing.T) {
+	fakeSSH := buildFakeSSHBinary(t)
+	keyPath := makeTempSSHKey(t, 0o600)
+
+	// KnownHosts path containing spaces must be quoted in BuildSSHArgs, and GlobalKnownHostsFile=none added.
+	spaceDir := filepath.Join(t.TempDir(), "my ssh dir")
+	if err := os.MkdirAll(spaceDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	spaceKH := filepath.Join(spaceDir, "known hosts")
+	if err := os.WriteFile(spaceKH, []byte("2001:db8::1 ssh-ed25519 AAAA\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reject OpenSSH token/quote characters in key and known_hosts paths.
+	for _, bad := range []string{`C:\tmp\%h_key`, `/tmp/id_%u`, `/tmp/id"quote`, `/tmp/id'quote`} {
+		if err := ValidateSSHKeyPath(bad, runtime.GOOS); !errors.Is(err, ErrInvalidSSHConfig) {
+			t.Errorf("ValidateSSHKeyPath(%q) = %v, want ErrInvalidSSHConfig", bad, err)
+		}
+		if err := ValidateSSHKnownHostsPath(bad); !errors.Is(err, ErrInvalidSSHConfig) {
+			t.Errorf("ValidateSSHKnownHostsPath(%q) = %v, want ErrInvalidSSHConfig", bad, err)
+		}
+	}
+
+	// PROTO-04: ValidateRemoteWorkDir rejects normalization bypasses and system/tmpfs/Drive subpaths,
+	// while permitting /var/tmp/fibcolab and /mnt/gpu-nvme/fibcolab.
+	for _, good := range []string{"/var/tmp/fibcolab", "/mnt/gpu-nvme/fibcolab", "/scratch/fib"} {
+		if err := ValidateRemoteWorkDir(good); err != nil {
+			t.Errorf("ValidateRemoteWorkDir(%q) unexpected err: %v", good, err)
+		}
+	}
+	for _, bad := range []string{
+		"//home", "//content/drive", "//mnt/g", "/tmp/.", "/.", "/tmp/fibcolab",
+		"/dev/shm/fibcolab", "/etc/fibcolab", "/usr/fibcolab", "/root/fibcolab",
+		"/proc/fibcolab", "/sys/fibcolab", "/boot/fibcolab", "/bin/fibcolab",
+		"/sbin/fibcolab", "/lib/fibcolab", "/run/fibcolab", "/var/tmp//fibcolab", "/var/tmp/./fibcolab",
+	} {
+		if err := ValidateRemoteWorkDir(bad); !errors.Is(err, ErrInvalidSSHConfig) {
+			t.Errorf("PROTO-04: ValidateRemoteWorkDir(%q) = %v, want ErrInvalidSSHConfig", bad, err)
+		}
+	}
+
+	// IsUnsafeRemoteFSType aligns with FUSE / tmpfs / ramfs / FAT.
+	for _, badFS := range []string{"fuse", "fuseblk", "fuse.gcsfuse", "fuse.drivefs", "tmpfs", "ramfs", "vfat", "fat32", "msdos"} {
+		if !IsUnsafeRemoteFSType(badFS) {
+			t.Errorf("IsUnsafeRemoteFSType(%q) = false, want true", badFS)
+		}
+	}
+
+	// IPv6 endpoint formatting and quoted UserKnownHostsFile.
+	leaseStore, err := NewLeaseStore(filepath.Join(t.TempDir(), "ssh-v1-leases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteRoot := t.TempDir()
+	t.Setenv("FAKE_SSH_ROOT", remoteRoot)
+
+	ipv6Client, err := NewSSHClient(SSHClientConfig{
+		SSHBin:        fakeSSH,
+		Host:          "2001:db8::1",
+		Port:          2222,
+		User:          "ubuntu",
+		KeyPath:       keyPath,
+		KnownHosts:    spaceKH,
+		RemoteWorkDir: DefaultRemoteWorkDir,
+		LeaseStore:    leaseStore,
+	})
+	if err != nil {
+		t.Fatalf("NewSSHClient IPv6: %v", err)
+	}
+	if u, _ := ipv6Client.SessionURL(t.Context(), "fc-1"); u != "ssh://ubuntu@[2001:db8::1]:2222" {
+		t.Errorf("IPv6 SessionURL = %q, want ssh://ubuntu@[2001:db8::1]:2222", u)
+	}
+	args := ipv6Client.BuildSSHArgs(SSHRemoteBootstrapCmd)
+	if !slices.Contains(args, "GlobalKnownHostsFile=none") {
+		t.Errorf("BuildSSHArgs missing GlobalKnownHostsFile=none: %v", args)
+	}
+	if !slices.Contains(args, `UserKnownHostsFile="`+spaceKH+`"`) {
+		t.Errorf("BuildSSHArgs did not quote space-containing UserKnownHostsFile: %v", args)
+	}
+
+	// StopSession must resolve RemoteShmDir/RemoteTmpDir from LeaseStore even when
+	// SessionName is fc-<id> (not fibcolab-*) and fail/preserve lease if residual > 0!
+	runShm := filepath.Join(remoteRoot, "dev", "shm", "fibcolab-999-aa", "ed25519.seed")
+	runTmp := filepath.Join(remoteRoot, "var", "tmp", "fibcolab", "fibcolab-999-aa", "spill.dat")
+	for _, f := range []string{runShm, runTmp} {
+		if mkErr := os.MkdirAll(filepath.Dir(f), 0o700); mkErr != nil {
+			t.Fatal(mkErr)
+		}
+		if wErr := os.WriteFile(f, []byte("secret"), 0o600); wErr != nil {
+			t.Fatal(wErr)
+		}
+	}
+	if uErr := leaseStore.Upsert(LeaseRecord{
+		SessionName:   "fc-999-aa",
+		Endpoint:      "ssh://ubuntu@[2001:db8::1]:2222",
+		Provider:      "ssh",
+		RemoteWorkDir: DefaultRemoteWorkDir,
+		RunID:         "fibcolab-999-aa",
+		RemoteTmpDir:  DefaultRemoteWorkDir + "/fibcolab-999-aa",
+		RemoteShmDir:  "/dev/shm/fibcolab-999-aa",
+		CreatedAt:     time.Now().UTC(),
+	}); uErr != nil {
+		t.Fatal(uErr)
+	}
+
+	// First simulate residual > 0: StopSession must error AND keep the lease!
+	t.Setenv("FAKE_SSH_PURGE_RESIDUAL", "1")
+	if sErr := ipv6Client.StopSession(t.Context(), "fc-999-aa"); !errors.Is(sErr, ErrTransport) {
+		t.Errorf("StopSession(residual=1) = %v, want ErrTransport", sErr)
+	}
+	if recs, _ := leaseStore.Load(); len(recs) != 1 {
+		t.Fatalf("expected lease preserved when purge had residual, got %+v", recs)
+	}
+
+	// Clear simulated residual: StopSession must purge both dirs resolved from LeaseStore and remove lease!
+	t.Setenv("FAKE_SSH_PURGE_RESIDUAL", "")
+	if sErr := ipv6Client.StopSession(t.Context(), "fc-999-aa"); sErr != nil {
+		t.Fatalf("StopSession(fc-999-aa via lease) failed: %v", sErr)
+	}
+	if _, stErr := os.Stat(filepath.Dir(runShm)); !errors.Is(stErr, os.ErrNotExist) {
+		t.Errorf("expected /dev/shm/fibcolab-999-aa purged via lease lookup, stat err=%v", stErr)
+	}
+	if _, stErr := os.Stat(filepath.Dir(runTmp)); !errors.Is(stErr, os.ErrNotExist) {
+		t.Errorf("expected RemoteTmpDir purged via lease lookup, stat err=%v", stErr)
+	}
+	if recs, _ := leaseStore.Load(); len(recs) != 0 {
+		t.Errorf("expected lease removed after verified purge, got %+v", recs)
+	}
+
+	// Upload / Download reject leading '-' remote paths.
+	if err := ipv6Client.Upload(t.Context(), "s", keyPath, "-bad"); !errors.Is(err, ErrTransport) {
+		t.Errorf("Upload(-bad) = %v, want ErrTransport", err)
+	}
+	if err := ipv6Client.Download(t.Context(), "s", "-bad", filepath.Join(t.TempDir(), "x"), 64); !errors.Is(err, ErrTransport) {
+		t.Errorf("Download(-bad) = %v, want ErrTransport", err)
+	}
+}
+
+func TestRemoteAgentPythonV100SecurityAndRobustness(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("real python3 POSIX remote_agent.py security suite runs on Linux/WSL2")
+	}
+	pyBin, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not found on PATH")
+	}
+
+	runViaBootstrap := func(t *testing.T, spec AgentSpec, extraStdin []byte) (stdout, stderr string, rc int) {
+		t.Helper()
+		specJSON, mErr := json.Marshal(spec)
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		var stdinBuf bytes.Buffer
+		stdinBuf.Write(EncodeLengthPrefixedFrame(RemoteAgentSource()))
+		stdinBuf.Write(EncodeLengthPrefixedFrame(specJSON))
+		if len(extraStdin) > 0 {
+			stdinBuf.Write(extraStdin)
+		}
+		cmd := exec.CommandContext(t.Context(), pyBin, "-I", "-c", sshRemoteBootstrapPyExpr)
+		cmd.Stdin = &stdinBuf
+		var outBuf, errBuf bytes.Buffer
+		cmd.Stdout = &outBuf
+		cmd.Stderr = &errBuf
+		runErr := cmd.Run()
+		code := 0
+		if runErr != nil {
+			var ee *exec.ExitError
+			if errors.As(runErr, &ee) {
+				code = ee.ExitCode()
+			} else {
+				t.Fatalf("run python3 bootstrap: %v", runErr)
+			}
+		}
+		return outBuf.String(), errBuf.String(), code
+	}
+
+	// 1. op_probe emits io_backend_mode and honors nonce.
+	nonce := GenerateAgentNonce()
+	workDir := filepath.Join(t.TempDir(), "work")
+	if mkErr := os.MkdirAll(workDir, 0o700); mkErr != nil {
+		t.Fatal(mkErr)
+	}
+	out, stderr, rc := runViaBootstrap(t, AgentSpec{Op: "probe", WorkDir: workDir, Nonce: nonce}, nil)
+	if rc != 0 {
+		t.Fatalf("probe rc=%d stderr=%s", rc, stderr)
+	}
+	resp, err := ParseAgentResponseWithNonce(out, nonce)
+	if err != nil || resp.RC != 0 {
+		t.Fatalf("ParseAgentResponseWithNonce(probe) = (%+v, %v)", resp, err)
+	}
+	var pData struct {
+		IOBackendMode string `json:"io_backend_mode"`
+	}
+	if uErr := json.Unmarshal(resp.DataJSON, &pData); uErr != nil {
+		t.Fatal(uErr)
+	}
+	if pData.IOBackendMode != "io_uring_direct" && pData.IOBackendMode != "pread_pool_direct" && pData.IOBackendMode != "buffered_fadvise" {
+		t.Errorf("unexpected io_backend_mode: %q", pData.IOBackendMode)
+	}
+
+	// 2. op_write_secret rejects single-component /dev/shm/fibcolab-x (must NEVER chmod /dev/shm!) and invalid base64.
+	for _, badSec := range []AgentSpec{
+		{Op: "write_secret", Path: "/dev/shm/fibcolab-single", DataB64: base64.StdEncoding.EncodeToString([]byte("x")), Nonce: nonce},
+		{Op: "write_secret", Path: "/dev/shm/fibcolab-ok/a/b", DataB64: base64.StdEncoding.EncodeToString([]byte("x")), Nonce: nonce},
+		{Op: "write_secret", Path: "/dev/shm/fibcolab-ok/seed", DataB64: "!!!invalid!!!", Nonce: nonce},
+	} {
+		sOut, _, _ := runViaBootstrap(t, badSec, nil)
+		sResp, pErr := ParseAgentResponseWithNonce(sOut, nonce)
+		if pErr != nil || sResp.RC != 2 {
+			t.Errorf("bad write_secret(%+v) = (%+v, %v), want rc=2", badSec.Path, sResp, pErr)
+		}
+	}
+
+	// 3. load_spec pops FIBCOLAB_SPEC_B64 so secret is scrubbed from persistent kernel os.environ.
+	agentFile := filepath.Join(t.TempDir(), "remote_agent.py")
+	if wErr := os.WriteFile(agentFile, RemoteAgentSource(), 0o600); wErr != nil {
+		t.Fatal(wErr)
+	}
+	specB64, err := EncodeAgentSpec(AgentSpec{Op: "probe", WorkDir: workDir, Nonce: nonce})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scrubDriver := `import os, runpy, sys
+runpy.run_path(sys.argv[1], run_name="__main__")
+assert "FIBCOLAB_SPEC_B64" not in os.environ, "FIBCOLAB_SPEC_B64 leaked in os.environ"
+`
+	envCmd := exec.CommandContext(t.Context(), pyBin, "-c", scrubDriver, agentFile)
+	envCmd.Env = append(os.Environ(), "FIBCOLAB_SPEC_B64="+specB64)
+	if envOut, envErr := envCmd.CombinedOutput(); envErr != nil {
+		t.Fatalf("FIBCOLAB_SPEC_B64 env scrub failed: %v\n%s", envErr, string(envOut))
+	}
+
+	// 4. op_exec enforces timeout_sec (kills process group -> rc=124) and survives non-UTF-8 output.
+	toOut, _, _ := runViaBootstrap(t, AgentSpec{
+		Op:         "exec",
+		Argv:       []string{pyBin, "-c", "import time; time.sleep(10)"},
+		TimeoutSec: 1,
+		Nonce:      nonce,
+	}, nil)
+	if toResp, pErr := ParseAgentResponseWithNonce(toOut, nonce); pErr != nil || toResp.RC != 124 {
+		t.Errorf("op_exec timeout = (%+v, %v), want rc=124", toResp, pErr)
+	}
+	rawBytesOut, _, _ := runViaBootstrap(t, AgentSpec{
+		Op:    "exec",
+		Argv:  []string{pyBin, "-c", "import sys; sys.stdout.buffer.write(b'\\xff\\xfeok')"},
+		Nonce: nonce,
+	}, nil)
+	if rbResp, pErr := ParseAgentResponseWithNonce(rawBytesOut, nonce); pErr != nil || rbResp.RC != 0 || !strings.Contains(rbResp.Stdout, "ok") {
+		t.Errorf("op_exec non-UTF-8 = (%+v, %v)", rbResp, pErr)
+	}
+
+	// 5. upload_stream & download_stream reject forbidden paths outside allowed roots.
+	for _, badOp := range []string{"upload_stream", "download_stream"} {
+		bOut, _, _ := runViaBootstrap(t, AgentSpec{Op: badOp, Path: "/etc/passwd", WorkDir: workDir, Nonce: nonce}, nil)
+		if bResp, pErr := ParseAgentResponseWithNonce(bOut, nonce); pErr != nil || bResp.RC != 2 {
+			t.Errorf("%s(/etc/passwd) = (%+v, %v), want rc=2", badOp, bResp, pErr)
+		}
+	}
+
+	// 6. op_purge shreds read-only 0400 and multi-chunk (>64 KiB) files cleanly and ignores internal symlink target.
+	runDir := filepath.Join(workDir, "fibcolab-shred-1")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	roFile := filepath.Join(runDir, "ro.seed")
+	if err := os.WriteFile(roFile, bytes.Repeat([]byte("S"), 100_000), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(t.TempDir(), "keep-me.txt")
+	if err := os.WriteFile(outsideFile, []byte("intact"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(runDir, "evil-link")); err != nil {
+		t.Fatal(err)
+	}
+	pOut, _, _ := runViaBootstrap(t, AgentSpec{Op: "purge", WorkDir: workDir, ShredDirs: []string{runDir}, Nonce: nonce}, nil)
+	if pResp, pErr := ParseAgentResponseWithNonce(pOut, nonce); pErr != nil || pResp.RC != 0 || pResp.Residual != 0 {
+		t.Fatalf("op_purge(0400 + >64KiB + symlink) = (%+v, %v)", pResp, pErr)
+	}
+	if kept, rErr := os.ReadFile(outsideFile); rErr != nil || string(kept) != "intact" {
+		t.Fatalf("shred_file touched symlink target: (%q, %v)", string(kept), rErr)
+	}
+}
+
+func TestSSHClientCoverageEdgeBranches(t *testing.T) {
+	fakeSSH := buildFakeSSHBinary(t)
+	keyPath := makeTempSSHKey(t, 0o600)
+
+	// IsUnsafeRemoteFSType empty string is safe.
+	if IsUnsafeRemoteFSType("") {
+		t.Error("empty fsType should not be marked unsafe")
+	}
+
+	// ResolveSSHBin on linux and windows fallback paths.
+	t.Setenv("FIBCOLAB_SSH_BIN", "")
+	_, _ = ResolveSSHBin("linux")
+	t.Setenv("SystemRoot", t.TempDir())
+	_, _ = ResolveSSHBin("windows")
+
+	// readBoundedLine exceeding maxLen + readSentinelEnvelopeWithNonce exceeding maxEnvelopeReadBytes.
+	if _, err := readBoundedLine(bufio.NewReader(strings.NewReader(strings.Repeat("a", 128)+"\n")), 32); !errors.Is(err, ErrTransport) {
+		t.Errorf("readBoundedLine(>maxLen) = %v, want ErrTransport", err)
+	}
+	hugeBanner := strings.Repeat("banner line padding text here\n", 10_000)
+	if _, err := readSentinelEnvelopeWithNonce(bufio.NewReader(strings.NewReader(hugeBanner)), ""); !errors.Is(err, ErrTransport) {
+		t.Errorf("readSentinelEnvelopeWithNonce(>maxEnvelopeReadBytes) = %v, want ErrTransport", err)
+	}
+
+	// StopSession via Endpoint matching RunID without explicit RemoteTmpDir/RemoteShmDir, plus deadline propagation in RunExec.
+	remoteRoot := t.TempDir()
+	t.Setenv("FAKE_SSH_ROOT", remoteRoot)
+	store, err := NewLeaseStore(filepath.Join(t.TempDir(), "edge-leases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := NewSSHClient(SSHClientConfig{
+		SSHBin:        fakeSSH,
+		Host:          "192.0.2.55",
+		Port:          22,
+		User:          "ubuntu",
+		KeyPath:       keyPath,
+		RemoteWorkDir: DefaultRemoteWorkDir,
+		LeaseStore:    store,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// RunExec with context deadline populates TimeoutSec and succeeds.
+	dlCtx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if resp, rErr := client.RunExec(dlCtx, "fc-dl", AgentSpec{Op: "exec", Argv: []string{"echo", "ok"}}); rErr != nil || resp.RC != 0 {
+		t.Fatalf("RunExec with deadline = (%+v, %v)", resp, rErr)
+	}
+
+	// StopSession via Endpoint using RunID fallback.
+	shmFile := filepath.Join(remoteRoot, "dev", "shm", "fibcolab-ep-1", "seed")
+	if mkErr := os.MkdirAll(filepath.Dir(shmFile), 0o700); mkErr != nil {
+		t.Fatal(mkErr)
+	}
+	if wErr := os.WriteFile(shmFile, []byte("s"), 0o600); wErr != nil {
+		t.Fatal(wErr)
+	}
+	if uErr := store.Upsert(LeaseRecord{
+		SessionName:   "fc-ep-1",
+		Endpoint:      "ssh://ubuntu@192.0.2.55:22",
+		Provider:      "ssh",
+		RemoteWorkDir: DefaultRemoteWorkDir,
+		RunID:         "fibcolab-ep-1",
+		CreatedAt:     time.Now().UTC(),
+	}); uErr != nil {
+		t.Fatal(uErr)
+	}
+	if sErr := client.StopSession(t.Context(), "ssh://ubuntu@192.0.2.55:22"); sErr != nil {
+		t.Fatalf("StopSession(endpoint via RunID) failed: %v", sErr)
+	}
+	if _, stErr := os.Stat(filepath.Dir(shmFile)); !errors.Is(stErr, os.ErrNotExist) {
+		t.Errorf("expected shm purged via RunID fallback, stat err=%v", stErr)
+	}
+
+	// Version error branch when fake-ssh exits non-zero.
+	t.Setenv("FAKE_SSH_FAIL_RC", "255")
+	t.Setenv("FAKE_SSH_FAIL_MSG", "Connection refused")
+	if _, vErr := client.Version(t.Context()); !errors.Is(vErr, ErrSSHUnavailable) {
+		t.Errorf("Version(fail) = %v, want ErrSSHUnavailable", vErr)
+	}
+	t.Setenv("FAKE_SSH_FAIL_RC", "")
+
+	// Corrupt LeaseStore triggers StopSession and NewSession errors instead of silent discard.
+	badLeasePath := filepath.Join(t.TempDir(), "corrupt.json")
+	if wErr := os.WriteFile(badLeasePath, []byte("{bad"), 0o600); wErr != nil {
+		t.Fatal(wErr)
+	}
+	badStore, _ := NewLeaseStore(badLeasePath)
+	badClient, cErr := NewSSHClient(SSHClientConfig{
+		SSHBin:     fakeSSH,
+		Host:       "192.0.2.55",
+		User:       "ubuntu",
+		KeyPath:    keyPath,
+		LeaseStore: badStore,
+	})
+	if cErr != nil {
+		t.Fatal(cErr)
+	}
+	if _, nErr := badClient.NewSession(t.Context(), NewSessionOptions{SessionName: "fibcolab-bad-lease"}); !errors.Is(nErr, ErrTransport) {
+		t.Errorf("NewSession(corrupt lease) = %v, want ErrTransport", nErr)
+	}
+	if sErr := badClient.StopSession(t.Context(), "fc-1"); !errors.Is(sErr, ErrTransport) {
+		t.Errorf("StopSession(corrupt lease) = %v, want ErrTransport", sErr)
+	}
+}
+
+func TestSSHAndWSLFinalCoveragePaths(t *testing.T) {
+	fakeSSH := buildFakeSSHBinary(t)
+	keyPath := makeTempSSHKey(t, 0o600)
+	remoteRoot := t.TempDir()
+	t.Setenv("FAKE_SSH_ROOT", remoteRoot)
+
+	// Empty whitespace-only leases.json loads cleanly as empty slice.
+	emptyLeasePath := filepath.Join(t.TempDir(), "empty_leases.json")
+	if wErr := os.WriteFile(emptyLeasePath, []byte("   \n"), 0o600); wErr != nil {
+		t.Fatal(wErr)
+	}
+	emptyStore, _ := NewLeaseStore(emptyLeasePath)
+	if recs, lErr := emptyStore.Load(); lErr != nil || len(recs) != 0 {
+		t.Fatalf("empty leases Load = (%+v, %v)", recs, lErr)
+	}
+
+	// Unwritable directory (blocked by regular file) exercises lockLeaseFile/saveUnlocked/ExportLog/writeFileAtomic0600 errors.
+	blockerFile := filepath.Join(t.TempDir(), "blocker")
+	if wErr := os.WriteFile(blockerFile, []byte("x"), 0o600); wErr != nil {
+		t.Fatal(wErr)
+	}
+	blockedStore, _ := NewLeaseStore(filepath.Join(blockerFile, "sub", "leases.json"))
+	if _, lErr := blockedStore.Load(); lErr == nil {
+		t.Error("expected Load error on blocked parent path")
+	}
+	if uErr := blockedStore.Upsert(LeaseRecord{SessionName: "fc-1"}); uErr == nil {
+		t.Error("expected Upsert error on blocked parent path")
+	}
+	if rErr := blockedStore.Remove("fc-1"); rErr == nil {
+		t.Error("expected Remove error on blocked parent path")
+	}
+	if wErr := writeFileAtomic0600(filepath.Join(blockerFile, "nope"), filepath.Join(blockerFile, "nope", "a"), []byte("x")); wErr == nil {
+		t.Error("expected writeFileAtomic0600 error on missing dir")
+	}
+	if cErr := copyBoundedAtomic(filepath.Join(t.TempDir(), "missing"), filepath.Join(t.TempDir(), "dst"), 64); cErr == nil {
+		t.Error("expected copyBoundedAtomic error on missing src")
+	}
+
+	// SSHClient: GPU-less Status ("CPU"), GPU-less NewSession (opts.GPUTier & "SSH"), RunSSH error fallback, ExportLog blocked dir.
+	client, err := NewSSHClient(SSHClientConfig{
+		SSHBin:        fakeSSH,
+		Host:          "192.0.2.77",
+		User:          "ubuntu",
+		KeyPath:       keyPath,
+		RemoteWorkDir: DefaultRemoteWorkDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_SSH_NO_GPU", "1")
+	if st, sErr := client.Status(t.Context(), "s"); sErr != nil || st.Hardware != "CPU" {
+		t.Errorf("Status(no GPU) = (%+v, %v)", st, sErr)
+	}
+	if info, nErr := client.NewSession(t.Context(), NewSessionOptions{SessionName: "s1", GPUTier: "L4"}); nErr != nil || info.Hardware != "L4" {
+		t.Errorf("NewSession(no GPU, tier=L4) = (%+v, %v)", info, nErr)
+	}
+	if info, nErr := client.NewSession(t.Context(), NewSessionOptions{SessionName: "s2"}); nErr != nil || info.Hardware != "SSH" {
+		t.Errorf("NewSession(no GPU, tier='') = (%+v, %v)", info, nErr)
+	}
+	t.Setenv("FAKE_SSH_NO_GPU", "")
+
+	t.Setenv("FAKE_SSH_EXEC_ERR", "1")
+	if res, rErr := client.RunSSH(t.Context(), "s", []string{"false"}); rErr != nil || res.ExitCode != 3 || res.Stderr != "exec-err-fallback" {
+		t.Errorf("RunSSH(error fallback) = (%+v, %v)", res, rErr)
+	}
+	t.Setenv("FAKE_SSH_EXEC_ERR", "")
+
+	if eErr := client.ExportLog(t.Context(), "s", filepath.Join(blockerFile, "sub", "log.json")); eErr == nil {
+		t.Error("expected ExportLog error on blocked dir")
+	}
+
+	// Missing ssh binary after construction exercises exec.Start/Run errors on Version, RunExec, Upload, Download.
+	brokenClient := &SSHClient{
+		sshBin:        filepath.Join(t.TempDir(), "vanished-ssh"),
+		host:          "192.0.2.77",
+		port:          22,
+		user:          "ubuntu",
+		keyPath:       keyPath,
+		remoteWorkDir: DefaultRemoteWorkDir,
+	}
+	if _, vErr := brokenClient.Version(t.Context()); !errors.Is(vErr, ErrSSHUnavailable) {
+		t.Errorf("broken Version = %v, want ErrSSHUnavailable", vErr)
+	}
+	if _, rErr := brokenClient.RunExec(t.Context(), "s", AgentSpec{Op: "probe"}); !errors.Is(rErr, ErrSSHUnavailable) {
+		t.Errorf("broken RunExec = %v, want ErrSSHUnavailable", rErr)
+	}
+	if uErr := brokenClient.Upload(t.Context(), "s", keyPath, "/var/tmp/fibcolab/a"); !errors.Is(uErr, ErrSSHUnavailable) {
+		t.Errorf("broken Upload = %v, want ErrSSHUnavailable", uErr)
+	}
+	if dErr := brokenClient.Download(t.Context(), "s", "/var/tmp/fibcolab/a", filepath.Join(t.TempDir(), "a"), 64); !errors.Is(dErr, ErrSSHUnavailable) {
+		t.Errorf("broken Download = %v, want ErrSSHUnavailable", dErr)
+	}
+
+	// WSLClient RunExec retry canceled during backoff sleep.
+	retryCancelClient, err := NewWSLClient(t.Context(), WSLClientConfig{
+		ColabBin: "/usr/bin/colab",
+		GOOS:     "linux",
+		RunFn: func(_ context.Context, _ string, _ []string) (string, string, int, error) {
+			return "no sentinel", "", 0, nil
+		},
+		SleepFn: func(context.Context, time.Duration) error { return context.Canceled },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, eErr := retryCancelClient.RunExec(t.Context(), "fc-1", AgentSpec{Op: "probe"}); !errors.Is(eErr, ErrTransport) {
+		t.Errorf("RunExec sleep cancel = %v, want ErrTransport", eErr)
 	}
 }

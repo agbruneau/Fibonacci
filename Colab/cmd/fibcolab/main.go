@@ -1,5 +1,5 @@
-// Command fibcolab is the external on-demand Google Colab orchestrator for
-// FibCalc (CPU/) and FibTitan (GPU/).
+// Command fibcolab is the FibColab v1.0.0 external on-demand Google Colab and
+// hardened OpenSSH VM orchestrator for FibCalc (CPU/) and FibTitan (GPU/).
 package main
 
 import (

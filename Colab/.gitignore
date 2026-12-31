@@ -18,6 +18,9 @@ coverage.html
 *.lucc
 *.pair
 *.cert.json
+*.report.json
+leases.json
+campaign_profile_*/
 __pycache__/
 *.pyc
 .ipynb_checkpoints/

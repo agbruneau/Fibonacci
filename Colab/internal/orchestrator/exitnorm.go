@@ -115,6 +115,7 @@ var usageErrorSentinels = []error{
 	budget.ErrInvalidBurnRate,
 	budget.ErrUnmeasuredBurnRate,
 	budget.ErrInvalidTimeout,
+	budget.ErrInvalidProvisionOverhead,
 	budget.ErrBudgetExceeded,
 	budget.ErrUSDConsentRequired,
 	budget.ErrInvalidHourlyRateUSD,
@@ -124,6 +125,7 @@ var usageErrorSentinels = []error{
 	colabcli.ErrInvalidSSHConfig,
 	bundle.ErrUnsupportedArch,
 	remoteprobe.ErrInvalidIndex,
+	remoteprobe.ErrInvalidNTTLen,
 	remoteprobe.ErrUnknownProfile,
 	remoteprobe.ErrInvalidMode,
 	remoteprobe.ErrInvalidSequence,
@@ -149,6 +151,17 @@ func ExitCodeOf(err error) int {
 	return ExitRuntimeIO
 }
 
+func exitCodeForOp(err error, fallback int) int {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return ExitTimeout
+	}
+	var ee *ExitError
+	if errors.As(err, &ee) && ee.Code != 0 {
+		return ee.Code
+	}
+	return fallback
+}
+
 var errorCodeSentinels = []struct {
 	sentinel error
 	code     string
@@ -156,12 +169,15 @@ var errorCodeSentinels = []struct {
 	{context.Canceled, ErrCodeCanceled},
 	{context.DeadlineExceeded, ErrCodeTimeout},
 	{colabcli.ErrColabNotFound, ErrCodeBinaryMissing},
+	{colabcli.ErrColabVersionUnsupported, ErrCodeBinaryMissing},
 	{colabcli.ErrAuthRequired, ErrCodeAuthColab},
 	{colabcli.ErrQuotaUnavailable, ErrCodeQuotaColab},
 	{colabcli.ErrRateLimited, ErrCodeQuotaColab},
 	{budget.ErrUnmeasuredBurnRate, ErrCodeUnmeasuredRange},
 	{remoteprobe.ErrUnmeasuredRange, ErrCodeUnmeasuredRange},
 	{remoteprobe.ErrMissingToolchain, ErrCodeToolchainMissing},
+	{remoteprobe.ErrCUDAAarch64Unsupported, ErrCodeToolchainMissing},
+	{remoteprobe.ErrExceedsColabLimit, ErrCodePreflightDisk},
 	{remoteprobe.ErrInsufficientDisk, ErrCodePreflightDisk},
 	{remoteprobe.ErrUnsafeSpillFS, ErrCodePreflightDisk},
 	{remoteprobe.ErrInsufficientRAM, ErrCodePreflightRAM},

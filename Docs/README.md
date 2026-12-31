@@ -26,7 +26,7 @@ flowchart TB
     subgraph L_MOD["Niveau 2 — Documentation d'ingénierie par module"]
         M_CPU["CPU/docs/ — FibCalc v6.0.0 (DAG 9/7, ADR 0001-0019)"]
         M_GPU["GPU/docs/ — FibTitan (DAG 11/13/4, R0..R3, ADR 0001-0002)"]
-        M_COL["Colab/README.md — FibColab (DAG 9/10/5, Colab CU et SSH USD)"]
+        M_COL["Colab/docs/ — FibColab v1.0.0 (DAG 9/10/5, Colab CU et SSH USD)"]
         M_CKP["Cockpit/README.md — FibCockpit v1.3 (DAG 10/22/2, SPA et SSE)"]
     end
 
@@ -49,7 +49,7 @@ flowchart TB
 |---|---|---|
 | **Commanditaire / Décideur exécutif** | Proposition de valeur, périmètre MVP, TCO `0 CU / 0 USD`, risques résiduels et feuille de route | [`SAD.md` §1–§2](SAD.md#1-vue-densemble-de-la-solution) · [`das/INDEX.md`](das/INDEX.md) ([HTML](das/DAS-2027-Plateforme-Fib.html) · [PDF](das/DAS-2027-Plateforme-Fib.pdf)) · [`QUALITY_PILLARS.md` §5](QUALITY_PILLARS.md#5-optimisation-des-coûts-finops-et-green-it-chapitre-13) |
 | **Architecte de solutions / Entreprise** | Découplage boîte noire, principes, patrons, compromis ADR et gouvernance AI-DLC / HITL | [`SAD.md`](SAD.md) · [`das/INDEX.md`](das/INDEX.md) ([HTML](das/DAS-2027-Plateforme-Fib.html) · [PDF](das/DAS-2027-Plateforme-Fib.pdf)) · [`PRINCIPLES_AND_PATTERNS.md`](PRINCIPLES_AND_PATTERNS.md) · [`adr/README.md`](adr/README.md) · [`architecture/README.md`](architecture/README.md) |
-| **Ingénieur HPC, Systèmes ou Web** | Contrats binaires `FIBC`/`LUCC` v1, `TitanCert v1.1/v1.2`, `error_code`, DAGs et détails moteurs | [`DATA_AND_CONTRACTS.md`](DATA_AND_CONTRACTS.md) · [`../CPU/docs/ARCH.md`](../CPU/docs/ARCH.md) · [`../GPU/docs/ARCH.md`](../GPU/docs/ARCH.md) · [`../Colab/README.md`](../Colab/README.md) · [`../Cockpit/README.md`](../Cockpit/README.md) |
+| **Ingénieur HPC, Systèmes ou Web** | Contrats binaires `FIBC`/`LUCC` v1, `TitanCert v1.1/v1.2`, `error_code`, DAGs et détails moteurs | [`DATA_AND_CONTRACTS.md`](DATA_AND_CONTRACTS.md) · [`../CPU/docs/ARCH.md`](../CPU/docs/ARCH.md) · [`../GPU/docs/ARCH.md`](../GPU/docs/ARCH.md) · [`../Colab/docs/ARCH.md`](../Colab/docs/ARCH.md) · [`../Cockpit/README.md`](../Cockpit/README.md) |
 | **Auditeur Sécurité, Qualité & Preuves formelles** | Modèle STRIDE, confinement HTTP loopback / `*os.Root` (`6+1`) / `SEC-EXEC-01`, chaîne d'approvisionnement `0-dep`, Z3 & TLA+ | [`QUALITY_PILLARS.md` §2–§3](QUALITY_PILLARS.md#2-sécurité-et-modèle-stride-chapitre-10) · [`architecture/security-and-governance.md`](architecture/security-and-governance.md) · [`DEVOPS_AND_VERIFICATION.md`](DEVOPS_AND_VERIFICATION.md) |
 
 ---
@@ -75,6 +75,6 @@ flowchart TB
 - **Guide opérationnel et portes racine** : [`../README.md`](../README.md) · [`../Makefile`](../Makefile) · [`../scripts/check.ps1`](../scripts/check.ps1) · [`../scripts/check.sh`](../scripts/check.sh) · [`../scripts/verify_docs.go`](../scripts/verify_docs.go) · [`../scripts/verify_invariants.go`](../scripts/verify_invariants.go)
 - **`CPU/` — FibCalc v6.0.0** : [`../CPU/README.md`](../CPU/README.md) · [`../CPU/docs/ARCH.md`](../CPU/docs/ARCH.md) · [`../CPU/docs/architecture/README.md`](../CPU/docs/architecture/README.md) · [`../CPU/docs/adr/README.md`](../CPU/docs/adr/README.md)
 - **`GPU/` — FibTitan** : [`../GPU/README.md`](../GPU/README.md) · [`../GPU/docs/ARCH.md`](../GPU/docs/ARCH.md) · [`../GPU/docs/architecture/README.md`](../GPU/docs/architecture/README.md) · [`../GPU/docs/adr/`](../GPU/docs/adr/)
-- **`Colab/` — FibColab** : [`../Colab/README.md`](../Colab/README.md) · [`../Colab/notebooks/fibcolab_ondemand.ipynb`](../Colab/notebooks/fibcolab_ondemand.ipynb)
+- **`Colab/` — FibColab v1.0.0** : [`../Colab/README.md`](../Colab/README.md) · [`../Colab/docs/ARCH.md`](../Colab/docs/ARCH.md) · [`../Colab/docs/CONTRACTS.md`](../Colab/docs/CONTRACTS.md) · [`../Colab/docs/OPERATIONS.md`](../Colab/docs/OPERATIONS.md) · [`../Colab/docs/SECURITY.md`](../Colab/docs/SECURITY.md) · [`../Colab/docs/TESTING.md`](../Colab/docs/TESTING.md) · [`../Colab/CHANGELOG.md`](../Colab/CHANGELOG.md) · [`../Colab/notebooks/fibcolab_ondemand.ipynb`](../Colab/notebooks/fibcolab_ondemand.ipynb)
 - **`Cockpit/` — FibCockpit v1.3** : [`../Cockpit/README.md`](../Cockpit/README.md)
 - **Vérification formelle** : [`../formal/tools.env`](../formal/tools.env) · [`../.agents/skills/verify-formal-arith/SKILL.md`](../.agents/skills/verify-formal-arith/SKILL.md) · [`../.agents/skills/verify-formal-states/SKILL.md`](../.agents/skills/verify-formal-states/SKILL.md) · [`../.agents/skills/verify-formal-concurrency/SKILL.md`](../.agents/skills/verify-formal-concurrency/SKILL.md)

@@ -264,18 +264,22 @@ var moduleProfiles = map[string]moduleProfile{
 				"t+0 > f+0",
 				"internal/budget",
 				"internal/remoteprobe",
+				"internal/report",
 			},
 			psRequired: []string{
 				"GOTOOLCHAIN = 'local'",
+				"Initialize-GoToolchain",
 				"try {",
 				"finally {",
 				"-covermode=atomic",
 				"-coverprofile ",
+				"py_compile",
 				"90.0",
 				"95.0",
 				"-le $CoverageFloor",
 				"internal/budget",
 				"internal/remoteprobe",
+				"internal/report",
 			},
 		},
 		checks: []string{
@@ -2063,6 +2067,21 @@ func checkOptInSmokeGuard(data []byte) error {
 	if !strings.Contains(text, "cross-verify 1M") {
 		return errors.New("remote_smoke_optin.sh must run L4 cross-verify 1M smoke check")
 	}
+	if !strings.Contains(text, "--max-cu 0.35") {
+		return errors.New("remote_smoke_optin.sh must enforce the --max-cu 0.35 cap")
+	}
+	if !strings.Contains(text, "--yes-"+"spend-cu") {
+		return errors.New("remote_smoke_optin.sh must pass explicit --yes-spend-cu after FIBCOLAB_LIVE_CU=1 check")
+	}
+	if !strings.Contains(text, "REMOTE_DUAL_ENGINE_AGREEMENT") {
+		return errors.New("remote_smoke_optin.sh must verify REMOTE_DUAL_ENGINE_AGREEMENT")
+	}
+	if !strings.Contains(text, "remote_purged") {
+		return errors.New("remote_smoke_optin.sh must verify D-08 remote_purged=true")
+	}
+	if !strings.Contains(text, "session_stopped") {
+		return errors.New("remote_smoke_optin.sh must verify session_stopped=true")
+	}
 	return nil
 }
 
@@ -2756,6 +2775,15 @@ func runModuleSelfTest(prof moduleProfile) error {
 		}
 		if checkOptInSmokeGuard([]byte("#!/usr/bin/env bash\nfibcolab run 1M\n")) == nil {
 			fail("expected missing FIBCOLAB_LIVE_CU guard rejection")
+		}
+		if checkOptInSmokeGuard([]byte("#!/usr/bin/env bash\n# FIBCOLAB_LIVE_CU\nfibcolab cross-verify 1M --max-cu 5.00\n")) == nil {
+			fail("expected missing --max-cu 0.35 cap rejection in remote_smoke_optin.sh")
+		}
+		if checkOptInSmokeGuard([]byte("#!/usr/bin/env bash\n# FIBCOLAB_LIVE_CU\nfibcolab cross-verify 1M --max-cu 0.35 --yes-"+"spend-cu\n")) == nil {
+			fail("expected missing REMOTE_DUAL_ENGINE_AGREEMENT rejection in remote_smoke_optin.sh")
+		}
+		if checkOptInSmokeGuard([]byte("#!/usr/bin/env bash\n# FIBCOLAB_LIVE_CU\nfibcolab cross-verify 1M --max-cu 0.35 --yes-"+"spend-cu\n# REMOTE_DUAL_ENGINE_AGREEMENT remote_purged\n")) == nil {
+			fail("expected missing session_stopped rejection in remote_smoke_optin.sh")
 		}
 		if checkOptInSSHSmokeGuard([]byte("#!/usr/bin/env bash\nfibcolab cross-verify 1M --provider ssh --max-usd 0.50\n")) == nil {
 			fail("expected missing FIBCOLAB_LIVE_SSH guard rejection")

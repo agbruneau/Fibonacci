@@ -3,14 +3,40 @@ package colabcli
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
+
+func extractNonceFromColabArgs(args []string) string {
+	for i := range len(args) - 1 {
+		if args[i] != "--env" || !strings.HasPrefix(args[i+1], "FIBCOLAB_SPEC_B64=") {
+			continue
+		}
+		b64 := strings.TrimPrefix(args[i+1], "FIBCOLAB_SPEC_B64=")
+		raw, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil {
+			return ""
+		}
+		var spec AgentSpec
+		if json.Unmarshal(raw, &spec) == nil {
+			return spec.Nonce
+		}
+	}
+	return ""
+}
+
+func frameAgentJSON(jsonBody, nonce string) string {
+	b, e := sentinelMarkers(nonce)
+	return b + "\n" + jsonBody + "\n" + e + "\n"
+}
 
 func TestParsersAndBannerStripping(t *testing.T) {
 	t.Parallel()
@@ -247,7 +273,7 @@ func TestWSLClientZeroShellAndRetries(t *testing.T) {
 			}
 			return "ssh-ok\n", "", 0, nil
 		case strings.Contains(joined, " exec "):
-			return "[colab] banner\n" + AgentSentinelBegin + "\n{\"rc\":0,\"stdout\":\"exec-ok\"}\n" + AgentSentinelEnd + "\n", "", 0, nil
+			return "[colab] banner\n" + frameAgentJSON(`{"rc":0,"stdout":"exec-ok"}`, extractNonceFromColabArgs(args)), "", 0, nil
 		case strings.Contains(joined, " stop "):
 			stopAttempts++
 			if stopAttempts < 3 {
@@ -430,8 +456,11 @@ func TestFakeClientLocalMode(t *testing.T) {
 	if cErr := fcMem.Download(t.Context(), "fc-e", "/content/big", dlFile, 32); cErr != nil {
 		t.Errorf("in-mem Download ok failed: %v", cErr)
 	}
-	if resp, cErr := fcMem.RunExec(t.Context(), "fc-e", AgentSpec{Op: "noop"}); cErr != nil || resp.RC != 0 {
-		t.Errorf("in-mem RunExec default = (%+v, %v)", resp, cErr)
+	if resp, cErr := fcMem.RunExec(t.Context(), "fc-e", AgentSpec{Op: "exec"}); cErr != nil || resp.RC != 0 {
+		t.Errorf("in-mem RunExec exec = (%+v, %v)", resp, cErr)
+	}
+	if resp, cErr := fcMem.RunExec(t.Context(), "fc-e", AgentSpec{Op: "noop"}); cErr != nil || resp.RC != 2 {
+		t.Errorf("in-mem RunExec unknown op = (%+v, %v), want rc=2", resp, cErr)
 	}
 
 	resp, err := fc.RunExec(t.Context(), "fc-x", AgentSpec{
@@ -457,8 +486,21 @@ func TestFakeClientLocalMode(t *testing.T) {
 	if puErr != nil || purgeResp.RC != 0 {
 		t.Fatalf("purge failed: %+v %v", purgeResp, puErr)
 	}
-	if defResp, dErr := fc.RunExec(t.Context(), "fc-x", AgentSpec{Op: "unknown"}); dErr != nil || defResp.RC != 0 {
-		t.Errorf("unknown op default = (%+v, %v)", defResp, dErr)
+	if defResp, dErr := fc.RunExec(t.Context(), "fc-x", AgentSpec{Op: "unknown"}); dErr != nil || defResp.RC != 2 {
+		t.Errorf("unknown op default = (%+v, %v), want rc=2", defResp, dErr)
+	}
+	// Verify FakeClient SSH provider mode and non-mutating purge slice.
+	fc.Provider = "ssh"
+	if sshInfo, nErr := fc.NewSession(t.Context(), NewSessionOptions{SessionName: "fc-ssh-1"}); nErr != nil || !strings.HasPrefix(sshInfo.Endpoint, "ssh://") || sshInfo.Variant != "SSH" {
+		t.Errorf("FakeClient SSH NewSession = (%+v, %v)", sshInfo, nErr)
+	}
+	shredBacking := make([]string, 1, 4)
+	shredBacking[0] = "/dev/shm/fibcolab-1"
+	if _, pErr := fc.RunExec(t.Context(), "fc-x", AgentSpec{Op: "purge", ShredDirs: shredBacking, Dirs: []string{"/tmp/fibcolab-1"}}); pErr != nil {
+		t.Fatalf("purge slice test: %v", pErr)
+	}
+	if len(shredBacking) != 1 || shredBacking[:2][1] != "" {
+		t.Errorf("FakeClient purge mutated ShredDirs backing array: %v", shredBacking[:2])
 	}
 	if sErr := fc.StopSession(t.Context(), "fc-x"); sErr != nil {
 		t.Fatalf("StopSession: %v", sErr)
@@ -526,7 +568,7 @@ func TestWSLClientEdgePathsAndHelpers(t *testing.T) {
 			}
 			return "", "HTTP 429 too many ssh", 1, nil
 		case strings.Contains(joined, " exec "):
-			return AgentSentinelBegin + "\n{\"rc\":3,\"error\":\"boom\"}\n" + AgentSentinelEnd + "\n", "", 1, nil
+			return frameAgentJSON(`{"rc":3,"error":"boom"}`, extractNonceFromColabArgs(args)), "", 1, nil
 		case strings.Contains(joined, " new "):
 			return "[colab] assigned m-s-direct99\n", "", 0, nil
 		case strings.Contains(joined, " status "):
@@ -901,7 +943,7 @@ func TestWSLClientRunExecControlOpBoundedRetry(t *testing.T) {
 		if attempts == 1 {
 			return "", "RuntimeError: Connection was lost.", 1, nil
 		}
-		return AgentSentinelBegin + "\n{\"rc\":0}\n" + AgentSentinelEnd + "\n", "", 0, nil
+		return frameAgentJSON(`{"rc":0}`, extractNonceFromColabArgs(args)), "", 0, nil
 	}
 
 	client, err := NewWSLClient(t.Context(), WSLClientConfig{
@@ -955,5 +997,460 @@ func TestWSLClientRunExecControlOpBoundedRetry(t *testing.T) {
 	}
 	if execCalls != 1 || execTimeout != "0" {
 		t.Errorf("RunExec(exec) calls=%d timeout=%q, want calls=1 timeout=0", execCalls, execTimeout)
+	}
+}
+
+func TestV100ParsersVersioningAndErrorHardening(t *testing.T) {
+	t.Parallel()
+
+	// CheckMinColabVersion >= 0.8.1 and ParseVersionOutput with prefixes.
+	if got := ParseVersionOutput("google-colab-cli v0.9.2\n"); got != "0.9.2" {
+		t.Errorf("ParseVersionOutput prefix = %q, want 0.9.2", got)
+	}
+	for _, okVer := range []string{"0.8.1", "0.8.2", "0.9.0", "1.0.0", "v1.2.3"} {
+		if err := CheckMinColabVersion(okVer, MinColabCLIVersion); err != nil {
+			t.Errorf("CheckMinColabVersion(%q) unexpected err: %v", okVer, err)
+		}
+	}
+	for _, badVer := range []string{"", "dev", "0.8.0", "0.7.9", "0.0.1"} {
+		if err := CheckMinColabVersion(badVer, MinColabCLIVersion); !errors.Is(err, ErrColabVersionUnsupported) {
+			t.Errorf("CheckMinColabVersion(%q) = %v, want ErrColabVersionUnsupported", badVer, err)
+		}
+	}
+	if err := CheckMinColabVersion("0.8.1", "bad-min"); !errors.Is(err, ErrColabVersionUnsupported) {
+		t.Errorf("CheckMinColabVersion(invalid min) = %v", err)
+	}
+
+	// ParseUsageOutput with thousands commas.
+	commaUsage := ParseUsageOutput("Current balance: 1,234.56 compute units\nUsage rate: 12.50/hr\nActive assignments: 1,024\n")
+	if commaUsage.BalanceCU != 1234.56 || commaUsage.UsageRateCUHour != 12.5 || commaUsage.ActiveAssignments != 1024 {
+		t.Fatalf("ParseUsageOutput commas = %+v", commaUsage)
+	}
+
+	// ParseSessionsOutput with extra future columns.
+	extraCols := "[fc-9] m-s-future1 | Hardware: H100 | Shape: STANDARD | Variant: GPU | Status: BUSY | Uptime: 12m | Runtime: py312\n"
+	parsed := ParseSessionsOutput(extraCols)
+	if len(parsed) != 1 || parsed[0].Hardware != "H100" || parsed[0].Status != "BUSY" {
+		t.Fatalf("ParseSessionsOutput extra columns = %+v", parsed)
+	}
+
+	// ParseWhoAmIOutput stops collecting scopes on unknown Key: value header.
+	who := ParseWhoAmIOutput("Auth provider: adc\nScopes:\n  - openid\nProject: my-gcp-proj\nToken type: Bearer\n")
+	if len(who.Scopes) != 1 || who.Scopes[0] != "openid" {
+		t.Fatalf("ParseWhoAmIOutput leaked header into scopes: %+v", who.Scopes)
+	}
+
+	// Chained Rich traceback boxes preserve intermediate error text.
+	chained := "╭── Box1 ──╮\n│ file.py:404 │\n╰──────────╯\nValueError: intermediate cause\n╭── Box2 ──╮\n│ file.py:503 │\n╰──────────╯\nRuntimeError: final cause"
+	cleaned := stripTracebackFrames(chained)
+	if !strings.Contains(cleaned, "intermediate cause") || !strings.Contains(cleaned, "final cause") || strings.Contains(cleaned, "404") {
+		t.Fatalf("stripTracebackFrames chained = %q", cleaned)
+	}
+
+	// Sentinel framing: line-delimited only, intra-JSON literal does not truncate, nonce rejects spoofed frames.
+	nonce := "abc123def456"
+	spoofed := AgentSentinelBegin + "\n{\"rc\":0,\"stdout\":\"spoof\"}\n" + AgentSentinelEnd + "\n" +
+		AgentSentinelBegin + ":" + nonce + "\n{\"rc\":0,\"stdout\":\"real " + AgentSentinelEnd + " text\"}\n" + AgentSentinelEnd + ":" + nonce + "\n"
+	resp, err := ParseAgentResponseWithNonce(spoofed, nonce)
+	if err != nil || resp.Stdout != "real "+AgentSentinelEnd+" text" {
+		t.Fatalf("ParseAgentResponseWithNonce = (%+v, %v)", resp, err)
+	}
+	if _, err := ParseAgentResponseWithNonce(AgentSentinelBegin+"\n{\"rc\":0}\n"+AgentSentinelEnd+"\n", nonce); err == nil {
+		t.Error("expected un-nonced sentinel to be rejected when nonce is required")
+	}
+
+	// PROTO-04 false-positive resistance in ClassifyCLIError: generic "not found" and bare numbers must stay ErrTransport.
+	for _, benign := range []string{
+		"bash: nvcc: command not found",
+		"FileNotFoundError: config file not found",
+		"Elapsed: 401 ms",
+		"syntax error on line 404",
+		"allocated 503 MB on device",
+		"step 400 failed cleanly",
+	} {
+		if err := ClassifyCLIError(1, "", benign); !errors.Is(err, ErrTransport) {
+			t.Errorf("ClassifyCLIError(%q) = %v, want ErrTransport (no false positive)", benign, err)
+		}
+	}
+
+	// ToWSLPath UNC, control char, and drive-relative handling.
+	for _, badPath := range []string{`\\server\share\file`, "//server/share/file", "C:\\bad\x00path"} {
+		if _, err := ToWSLPath(badPath); err == nil {
+			t.Errorf("ToWSLPath(%q) expected error", badPath)
+		}
+	}
+	if got, err := ToWSLPath("C:relative.txt"); err != nil || !strings.HasPrefix(got, "/mnt/c/") {
+		t.Errorf("ToWSLPath(drive-relative) = (%q, %v)", got, err)
+	}
+}
+
+func TestWSLClientV100SecurityValidationAndEnvHardening(t *testing.T) {
+	t.Parallel()
+
+	// AuthMode and ConfigPath validation.
+	if _, err := NewWSLClient(t.Context(), WSLClientConfig{ColabBin: "/usr/bin/colab", AuthMode: "--evil"}); !errors.Is(err, ErrAuthRequired) {
+		t.Errorf("invalid AuthMode err = %v", err)
+	}
+	if _, err := NewWSLClient(t.Context(), WSLClientConfig{ColabBin: "/usr/bin/colab", AuthMode: "oauth2", ConfigPath: "-evil"}); !errors.Is(err, ErrTransport) {
+		t.Errorf("leading '-' ConfigPath err = %v", err)
+	}
+	winCfgClient, err := NewWSLClient(t.Context(), WSLClientConfig{
+		ColabBin:   "/usr/bin/colab",
+		AuthMode:   "oauth2",
+		ConfigPath: `C:\Temp\cfg.json`,
+		GOOS:       "windows",
+		RunFn: func(_ context.Context, _ string, args []string) (string, string, int, error) {
+			joined := strings.Join(args, " ")
+			if !strings.Contains(joined, "--config /mnt/c/Temp/cfg.json") {
+				t.Errorf("expected converted Windows ConfigPath in args, got %v", args)
+			}
+			return "0.8.1\n", "", 0, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewWSLClient Windows ConfigPath: %v", err)
+	}
+	if _, vErr := winCfgClient.Version(t.Context()); vErr != nil {
+		t.Errorf("Version: %v", vErr)
+	}
+
+	// StopSession must NOT treat "command not found" as ErrSessionNotFound success!
+	stopNotFoundClient, err := NewWSLClient(t.Context(), WSLClientConfig{
+		ColabBin: "/usr/bin/colab",
+		GOOS:     "linux",
+		RunFn: func(_ context.Context, _ string, _ []string) (string, string, int, error) {
+			return "", "bash: colab: command not found", 127, nil
+		},
+		SleepFn: func(context.Context, time.Duration) error { return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sErr := stopNotFoundClient.StopSession(t.Context(), "fc-live-1"); sErr == nil || !errors.Is(sErr, ErrTransport) {
+		t.Errorf("StopSession on 'command not found' = %v, want ErrTransport (must not treat as stopped)", sErr)
+	}
+
+	// RunSSH must NOT misclassify remote "nvcc: command not found" as ErrSessionNotFound,
+	// and must reject flag-injecting session / remotePath / empty argv.
+	sshClient, err := NewWSLClient(t.Context(), WSLClientConfig{
+		ColabBin: "/usr/bin/colab",
+		GOOS:     "linux",
+		RunFn: func(_ context.Context, _ string, args []string) (string, string, int, error) {
+			if strings.Contains(strings.Join(args, " "), " nvcc ") {
+				return "", "bash: nvcc: command not found", 127, nil
+			}
+			return "", "", 0, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, rErr := sshClient.RunSSH(t.Context(), "fc-1", []string{"nvcc", "--version"})
+	if rErr != nil || res == nil || res.ExitCode != 127 {
+		t.Errorf("RunSSH remote command not found = (%+v, %v), want ExitCode=127 err=nil", res, rErr)
+	}
+	if _, e := sshClient.RunSSH(t.Context(), "-bad", []string{"true"}); e == nil {
+		t.Error("expected leading '-' session rejection")
+	}
+	if _, e := sshClient.RunSSH(t.Context(), "fc-1", nil); e == nil {
+		t.Error("expected empty argv rejection")
+	}
+	if e := sshClient.Upload(t.Context(), "fc-1", filepath.Join(t.TempDir(), "x"), "--inject"); e == nil {
+		t.Error("expected leading '-' remotePath rejection in Upload")
+	}
+	if e := sshClient.Download(t.Context(), "fc-1", "--inject", filepath.Join(t.TempDir(), "x"), 64); e == nil {
+		t.Error("expected leading '-' remotePath rejection in Download")
+	}
+
+	// NewSession captures endpoint from stderr fallback and uses detached status sub-context.
+	newClient, err := NewWSLClient(t.Context(), WSLClientConfig{
+		ColabBin: "/usr/bin/colab",
+		GOOS:     "linux",
+		RunFn: func(ctx context.Context, _ string, args []string) (string, string, int, error) {
+			joined := strings.Join(args, " ")
+			if strings.Contains(joined, " status ") {
+				if ctx.Err() != nil {
+					t.Errorf("post-new Status received canceled context: %v", ctx.Err())
+				}
+				return "", "404 session not found", 1, nil
+			}
+			return "[colab] Session READY.\n", "[colab] endpoint m-s-stderr77\n", 0, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if info, nErr := newClient.NewSession(expCtx, NewSessionOptions{SessionName: "fc-det", GPUTier: "L4"}); nErr != nil || info.Endpoint != "m-s-stderr77" {
+		t.Errorf("NewSession detached status + stderr endpoint = (%+v, %v)", info, nErr)
+	}
+
+	// ExportLog creates nested parent dir automatically.
+	nestedLog := filepath.Join(t.TempDir(), "sub", "dir", "nb.ipynb")
+	if e := sshClient.ExportLog(t.Context(), "fc-1", nestedLog); e != nil {
+		t.Errorf("ExportLog nested dir: %v", e)
+	}
+	if _, stErr := os.Stat(filepath.Dir(nestedLog)); stErr != nil {
+		t.Errorf("ExportLog did not create parent dir: %v", stErr)
+	}
+
+	// buildColabExecEnv: WSL_UTF8=1, case-insensitive COLAB_CLI_*, and /w stripping in WSLENV.
+	zero := 0
+	envOut := buildColabExecEnv([]string{
+		"colab_cli_assign_retries=9",
+		"WSLENV=COLAB_CLI_ASSIGN_RETRIES/w:COLAB_CLI_RETRY_BACKOFF/wu:FOO/l",
+	}, true, &zero)
+	envMap := make(map[string]string, len(envOut))
+	for _, kv := range envOut {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			envMap[k] = v
+		}
+	}
+	if envMap["WSL_UTF8"] != "1" {
+		t.Errorf("expected WSL_UTF8=1, got %q", envMap["WSL_UTF8"])
+	}
+	if envMap["COLAB_CLI_ASSIGN_RETRIES"] != "0" {
+		t.Errorf("expected case-insensitive override COLAB_CLI_ASSIGN_RETRIES=0, got %+v", envMap)
+	}
+	if strings.Contains(envMap["WSLENV"], "/w") {
+		t.Errorf("expected /w stripped from required WSLENV entries, got %q", envMap["WSLENV"])
+	}
+
+	// limitedBuffer bounds writes without erroring.
+	lb := &limitedBuffer{limit: 5}
+	if n, wErr := lb.Write([]byte("hello world")); wErr != nil || n != 11 || lb.String() != "hello" || !lb.truncated {
+		t.Errorf("limitedBuffer = (%q, n=%d, trunc=%t, err=%v)", lb.String(), n, lb.truncated, wErr)
+	}
+}
+
+func TestLeaseStoreConcurrencySSHIsolationAndOrphanGuards(t *testing.T) {
+	t.Parallel()
+
+	leasePath := filepath.Join(t.TempDir(), "concurrent_leases.json")
+	store, err := NewLeaseStore(leasePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Two SSH runs sharing the exact same ssh:// endpoint must coexist cleanly.
+	now := time.Now().UTC()
+	ep := "ssh://ubuntu@192.0.2.10:22"
+	if uErr := store.Upsert(LeaseRecord{
+		SessionName:  "fc-ssh-1",
+		Endpoint:     ep,
+		Provider:     "ssh",
+		RunID:        "fibcolab-run-1",
+		RemoteTmpDir: "/var/tmp/fibcolab/fibcolab-run-1",
+		RemoteShmDir: "/dev/shm/fibcolab-run-1",
+		CreatedAt:    now,
+	}); uErr != nil {
+		t.Fatalf("Upsert ssh-1: %v", uErr)
+	}
+	if uErr := store.Upsert(LeaseRecord{
+		SessionName:  "fc-ssh-2",
+		Endpoint:     ep,
+		Provider:     "ssh",
+		RunID:        "fibcolab-run-2",
+		RemoteTmpDir: "/var/tmp/fibcolab/fibcolab-run-2",
+		RemoteShmDir: "/dev/shm/fibcolab-run-2",
+		CreatedAt:    now,
+	}); uErr != nil {
+		t.Fatalf("Upsert ssh-2: %v", uErr)
+	}
+
+	recs, err := store.Load()
+	if err != nil || len(recs) != 2 {
+		t.Fatalf("expected 2 isolated SSH leases on shared endpoint, got (%+v, %v)", recs, err)
+	}
+	// Remove("") must be a no-op; Remove(ep) must NOT wipe SSH leases on shared endpoint.
+	if rErr := store.Remove(""); rErr != nil {
+		t.Fatalf("Remove empty: %v", rErr)
+	}
+	if rErr := store.Remove(ep); rErr != nil {
+		t.Fatalf("Remove ssh endpoint: %v", rErr)
+	}
+	if recs2, _ := store.Load(); len(recs2) != 2 {
+		t.Fatalf("Remove(ssh endpoint) wiped SSH leases: %+v", recs2)
+	}
+	if matches, mErr := store.FindSSHMatches(ep); mErr != nil || len(matches) != 2 {
+		t.Fatalf("FindSSHMatches(endpoint) = (%+v, %v), want 2", matches, mErr)
+	}
+	if matches, mErr := store.FindSSHMatches("fc-ssh-1"); mErr != nil || len(matches) != 1 || matches[0].RunID != "fibcolab-run-1" {
+		t.Fatalf("FindSSHMatches(fc-ssh-1) = (%+v, %v)", matches, mErr)
+	}
+	if matches, mErr := store.FindSSHMatches(""); mErr != nil || len(matches) != 0 {
+		t.Fatalf("FindSSHMatches('') = (%+v, %v)", matches, mErr)
+	}
+	if rErr := store.Remove("fc-ssh-1"); rErr != nil {
+		t.Fatalf("Remove fc-ssh-1: %v", rErr)
+	}
+	if recs3, _ := store.Load(); len(recs3) != 1 || recs3[0].SessionName != "fc-ssh-2" {
+		t.Fatalf("after Remove(fc-ssh-1) = %+v", recs3)
+	}
+
+	// FindOrphans must never match external "[?]" sessions even if a corrupt record has SessionName="?".
+	if uErr := store.Upsert(LeaseRecord{SessionName: "?", Endpoint: "m-s-ours", CreatedAt: now}); uErr != nil {
+		t.Fatal(uErr)
+	}
+	orphans, err := store.FindOrphans([]SessionInfo{
+		{Name: "?", Endpoint: "m-s-external-user"},
+		{Name: "?", Endpoint: "m-s-ours"},
+	}, "", "")
+	if err != nil || len(orphans) != 1 || orphans[0].Endpoint != "m-s-ours" {
+		t.Fatalf("FindOrphans matched external [?] session: %+v (err=%v)", orphans, err)
+	}
+
+	// Concurrent Upsert/Load/Remove race test across multiple LeaseStore instances sharing the same file.
+	const workers = 8
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers*3)
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			st, sErr := NewLeaseStore(leasePath)
+			if sErr != nil {
+				errCh <- sErr
+				return
+			}
+			name := fmt.Sprintf("fc-conc-%d", idx)
+			if uErr := st.Upsert(LeaseRecord{SessionName: name, Endpoint: fmt.Sprintf("m-s-conc-%d", idx), CreatedAt: now}); uErr != nil {
+				errCh <- uErr
+				return
+			}
+			if _, lErr := st.Load(); lErr != nil {
+				errCh <- lErr
+				return
+			}
+			if rErr := st.Remove(name); rErr != nil {
+				errCh <- rErr
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errCh)
+	for e := range errCh {
+		t.Errorf("concurrent LeaseStore error: %v", e)
+	}
+}
+
+func TestColabCLICoverageEdgeBranches(t *testing.T) {
+	t.Parallel()
+
+	// limitedBuffer unlimited mode + second write after saturation.
+	lbUnlim := &limitedBuffer{}
+	if _, err := lbUnlim.Write([]byte("abc")); err != nil || lbUnlim.String() != "abc" {
+		t.Errorf("unlimited buffer failed: %q %v", lbUnlim.String(), err)
+	}
+	lbCap := &limitedBuffer{limit: 3}
+	_, _ = lbCap.Write([]byte("abcd"))
+	_, _ = lbCap.Write([]byte("ef"))
+	if lbCap.String() != "abc" || !lbCap.truncated {
+		t.Errorf("capped buffer = (%q, %t)", lbCap.String(), lbCap.truncated)
+	}
+
+	// assignRetriesFromContext(nil) returns false.
+	if _, ok := assignRetriesFromContext(context.Background()); ok {
+		t.Error("expected false on empty context")
+	}
+
+	// WSLClient invalid session / config / status empty / timeout decode paths.
+	if _, err := NewWSLClient(t.Context(), WSLClientConfig{ColabBin: "/usr/bin/colab", GOOS: "windows", ConfigPath: `\\server\share\cfg`}); err == nil {
+		t.Error("expected Windows UNC ConfigPath error")
+	}
+	okStub := func(_ context.Context, _ string, _ []string) (string, string, int, error) {
+		return "", "", 0, nil
+	}
+	c, err := NewWSLClient(t.Context(), WSLClientConfig{ColabBin: "/usr/bin/colab", GOOS: "linux", RunFn: okStub, SleepFn: func(context.Context, time.Duration) error { return nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, e := c.Status(t.Context(), "-bad"); e == nil {
+		t.Error("Status(-bad) expected error")
+	}
+	if _, e := c.Status(t.Context(), "fc-empty"); !errors.Is(e, ErrSessionNotFound) {
+		t.Errorf("Status(empty output) = %v, want ErrSessionNotFound", e)
+	}
+	if _, e := c.NewSession(t.Context(), NewSessionOptions{SessionName: "-bad"}); e == nil {
+		t.Error("NewSession(-bad) expected error")
+	}
+	if e := c.StopSession(t.Context(), "-bad"); e == nil {
+		t.Error("StopSession(-bad) expected error")
+	}
+	if _, e := c.SessionURL(t.Context(), "-bad"); e == nil {
+		t.Error("SessionURL(-bad) expected error")
+	}
+	if e := c.ExportLog(t.Context(), "-bad", filepath.Join(t.TempDir(), "a")); e == nil {
+		t.Error("ExportLog(-bad) expected error")
+	}
+	if e := c.Upload(t.Context(), "-bad", filepath.Join(t.TempDir(), "a"), "/tmp/a"); e == nil {
+		t.Error("Upload(-bad) expected error")
+	}
+	if e := c.Download(t.Context(), "-bad", "/tmp/a", filepath.Join(t.TempDir(), "a"), 64); e == nil {
+		t.Error("Download(-bad) expected error")
+	}
+	if _, e := c.RunExec(t.Context(), "-bad", AgentSpec{Op: "probe"}); e == nil {
+		t.Error("RunExec(-bad) expected error")
+	}
+
+	// decodeRunExecOutcome attemptTimedOut branch.
+	if _, e := decodeRunExecOutcome("", "", -1, context.DeadlineExceeded, true, ""); !errors.Is(e, ErrTransport) {
+		t.Errorf("decodeRunExecOutcome(attemptTimedOut) = %v, want ErrTransport", e)
+	}
+
+	// Stale lock recovery (Windows lockfile / Unix flock) + renameLeaseFile missing source error.
+	leaseDir := t.TempDir()
+	leasePath := filepath.Join(leaseDir, "stale_leases.json")
+	lockPath := leasePath + ".lock"
+	if wErr := os.WriteFile(lockPath, []byte("pid=999999\n"), 0o600); wErr != nil {
+		t.Fatal(wErr)
+	}
+	oldTime := time.Now().Add(-2 * time.Minute)
+	if cErr := os.Chtimes(lockPath, oldTime, oldTime); cErr != nil {
+		t.Fatal(cErr)
+	}
+	staleStore, sErr := NewLeaseStore(leasePath)
+	if sErr != nil {
+		t.Fatal(sErr)
+	}
+	if uErr := staleStore.Upsert(LeaseRecord{SessionName: "fc-stale-ok", Endpoint: "m-s-stale1", CreatedAt: time.Now().UTC()}); uErr != nil {
+		t.Fatalf("Upsert after stale lock failed: %v", uErr)
+	}
+	if rErr := renameLeaseFile(filepath.Join(leaseDir, "missing.tmp"), filepath.Join(leaseDir, "dst")); rErr == nil {
+		t.Error("expected renameLeaseFile error on missing source")
+	}
+
+	// FakeClient custom handlers + missing upload source + local exec op.
+	fc := NewFakeClient()
+	fc.LocalRootDir = t.TempDir()
+	if e := fc.Upload(t.Context(), "s", filepath.Join(t.TempDir(), "missing.bin"), "/tmp/x"); e == nil {
+		t.Error("FakeClient.Upload(missing) expected error")
+	}
+	if resp, e := fc.RunExec(t.Context(), "s", AgentSpec{Op: "exec", Argv: []string{"true"}}); e != nil || resp.RC != 0 {
+		t.Errorf("FakeClient local exec = (%+v, %v)", resp, e)
+	}
+	fc.SSHHandler = func(_ context.Context, _ string, _ []string) (*ExecResult, error) {
+		return &ExecResult{ExitCode: 7, Stdout: "custom-ssh"}, nil
+	}
+	if res, e := fc.RunSSH(t.Context(), "s", []string{"x"}); e != nil || res.ExitCode != 7 {
+		t.Errorf("FakeClient custom SSHHandler = (%+v, %v)", res, e)
+	}
+	fc.ExecHandler = func(_ context.Context, _ string, _ AgentSpec) (*AgentResponse, error) {
+		return &AgentResponse{RC: 9, Stdout: "custom-exec"}, nil
+	}
+	if resp, e := fc.RunExec(t.Context(), "s", AgentSpec{Op: "probe"}); e != nil || resp.RC != 9 {
+		t.Errorf("FakeClient custom ExecHandler = (%+v, %v)", resp, e)
+	}
+
+	// stripRichTracebackBox unclosed box + ParseSessionsOutput malformed line.
+	if got := stripTracebackFrames("before ╭ unclosed box"); !strings.Contains(got, "unclosed box") {
+		t.Errorf("unclosed Rich box = %q", got)
+	}
+	if list := ParseSessionsOutput("[fc-1] m-s-1 | NoKnownKey: val\n"); len(list) != 0 {
+		t.Errorf("expected 0 sessions for unknown-key-only line, got %+v", list)
+	}
+	if ParseVersionOutput("Version: custom-dev\n") != "custom-dev" {
+		t.Errorf("ParseVersionOutput non-semver fallback failed")
 	}
 }

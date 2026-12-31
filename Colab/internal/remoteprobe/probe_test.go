@@ -1,6 +1,7 @@
 package remoteprobe
 
 import (
+	"bytes"
 	"errors"
 	"math"
 	"os"
@@ -182,6 +183,25 @@ func TestLookupProfileAndPlanOffline(t *testing.T) {
 		t.Errorf("F(150B) CPU with --allow-unmeasured failed: %v", err)
 	}
 
+	// RAMOSMarginBytes (6 GiB) deduction in checkOfflineRAM: F(10B) CPU needs ~15.81 GiB,
+	// so 20 GiB total (usable 14 GiB after 6 GiB OS reserve) must fail, while 23 GiB (usable 17 GiB) passes.
+	if _, pErr := PlanOffline(OfflinePlanRequest{
+		N:             10_000_000_000,
+		ProfileName:   "CPU",
+		Mode:          "cpu",
+		RAMAvailBytes: 20 * giBBytes,
+	}); !errors.Is(pErr, ErrInsufficientRAM) {
+		t.Errorf("F(10B) CPU with 20 GiB RAM (14 GiB usable) err = %v, want ErrInsufficientRAM", pErr)
+	}
+	if pOK, pErr := PlanOffline(OfflinePlanRequest{
+		N:             10_000_000_000,
+		ProfileName:   "CPU",
+		Mode:          "cpu",
+		RAMAvailBytes: 23 * giBBytes,
+	}); pErr != nil || !pOK.Feasible {
+		t.Errorf("F(10B) CPU with 23 GiB RAM (17 GiB usable) = (%+v, %v)", pOK, pErr)
+	}
+
 	// Rejections: N >= 2T, N > MaxSupportedIndex, invalid mode, invalid profile, GPU RAM exceeded.
 	if _, err := PlanOffline(OfflinePlanRequest{N: ColabStandardMaxIndex, ProfileName: "A100-80", Mode: "gpu"}); !errors.Is(err, ErrExceedsColabLimit) {
 		t.Errorf("N=2T standard err = %v, want ErrExceedsColabLimit", err)
@@ -195,7 +215,6 @@ func TestLookupProfileAndPlanOffline(t *testing.T) {
 	if _, err := PlanOffline(OfflinePlanRequest{N: 100, ProfileName: "bad", Mode: "gpu"}); !errors.Is(err, ErrUnknownProfile) {
 		t.Errorf("bad profile err = %v, want ErrUnknownProfile", err)
 	}
-	// GPU RAM exceeded on T4 at F(500B) (disk or RAM rejected).
 	if _, err := PlanOffline(OfflinePlanRequest{N: 2_000_000_000_000, ProfileName: "T4", Mode: "gpu", CustomRuntime: true}); err == nil {
 		t.Error("expected F(2T) on T4 to be rejected for RAM/disk")
 	}
@@ -204,7 +223,7 @@ func TestLookupProfileAndPlanOffline(t *testing.T) {
 func TestParsersAndLiveVMValidation(t *testing.T) {
 	t.Parallel()
 
-	docRaw := []byte(`{"version":"0.2.0","os":"linux","arch":"amd64","ram_avail_bytes":55834574848,"spill_dir":"/tmp/fc","spill_fs":"overlay","spill_fs_safe":true,"disk_free_bytes":215822106624,"has_gpu":true,"gpu_name":"NVIDIA L4","ok":true}`)
+	docRaw := []byte(`{"version":"0.2.0","os":"linux","arch":"amd64","ram_avail_bytes":55834574848,"spill_dir":"/tmp/fc","spill_fs":"overlay","spill_fs_safe":true,"disk_free_bytes":215822106624,"has_gpu":true,"gpu_name":"NVIDIA L4","ok":true,"error_code":""}`)
 	doc, err := ParseDoctorJSON(docRaw)
 	if err != nil || !doc.OK || doc.SpillFS != "overlay" {
 		t.Fatalf("ParseDoctorJSON = (%+v, %v)", doc, err)
@@ -212,29 +231,38 @@ func TestParsersAndLiveVMValidation(t *testing.T) {
 	if _, pErr := ParseDoctorJSON(nil); pErr == nil {
 		t.Error("expected empty doctor JSON error")
 	}
+	if _, pErr := ParseDoctorJSON(bytes.Repeat([]byte("a"), DefaultMaxCertBytes+1)); pErr == nil {
+		t.Error("expected oversized doctor JSON error")
+	}
 	if _, pErr := ParseDoctorJSON([]byte("{bad")); pErr == nil {
 		t.Error("expected malformed doctor JSON error")
 	}
 
-	planRaw := []byte(`{"n":10000000000,"regime":"R2","engine":"cuda","bitlen":6942419136,"limbs":108475299,"result_bytes":867802416,"peak_disk_bytes":0,"ok":true}`)
+	planRaw := []byte(`{"n":10000000000,"sequence":"pair","regime":"R2","engine":"cuda","bitlen":6942419136,"limbs":108475299,"result_bytes":1735604832,"peak_ram_bytes":2603407248,"peak_disk_bytes":0,"estimated_tbw_gib":1.25,"ok":true}`)
 	plan, err := ParsePlanJSON(planRaw)
-	if err != nil || !plan.OK || plan.Regime != "R2" {
+	if err != nil || !plan.OK || plan.Regime != "R2" || plan.Sequence != "pair" || plan.EstimatedTBWGiB != 1.25 {
 		t.Fatalf("ParsePlanJSON = (%+v, %v)", plan, err)
 	}
 	if _, pErr := ParsePlanJSON(nil); pErr == nil {
 		t.Error("expected empty plan JSON error")
 	}
+	if _, pErr := ParsePlanJSON(bytes.Repeat([]byte("a"), DefaultMaxCertBytes+1)); pErr == nil {
+		t.Error("expected oversized plan JSON error")
+	}
 	if _, pErr := ParsePlanJSON([]byte("{bad")); pErr == nil {
 		t.Error("expected malformed plan JSON error")
 	}
 
-	extraRaw := []byte(`{"nvcc_version":"12.5","gxx_version":"11.4","make_present":true,"objdump_present":true,"ldd_present":true,"nproc_count":12,"bash_present":true,"avx2":true,"bmi2":true,"dev_shm_bytes":27917287424,"tmp_fs_type":"overlayfs","tmp_free_bytes":215822106624,"io_uring_ok":true,"punch_hole_ok":true,"gpu_compute_cap":"8.9","ram_avail_bytes":55834574848}`)
+	extraRaw := []byte(`{"nvcc_version":"12.5","gxx_version":"11.4","make_present":true,"objdump_present":true,"readelf_present":true,"ldd_present":true,"nproc_count":12,"bash_present":true,"avx2":true,"bmi2":true,"dev_shm_bytes":27917287424,"tmp_fs_type":"overlayfs","tmp_free_bytes":215822106624,"io_uring_ok":true,"io_backend_mode":"io_uring_direct","punch_hole_ok":true,"gpu_compute_cap":"8.9","ram_avail_bytes":55834574848}`)
 	extra, err := ParseExtraProbeJSON(extraRaw)
-	if err != nil || !extra.AVX2 || !extra.BMI2 || extra.NprocCount != 12 {
+	if err != nil || !extra.AVX2 || !extra.BMI2 || extra.NprocCount != 12 || !extra.ReadelfPresent || extra.IOBackendMode != "io_uring_direct" {
 		t.Fatalf("ParseExtraProbeJSON = (%+v, %v)", extra, err)
 	}
 	if _, err := ParseExtraProbeJSON(nil); err == nil {
 		t.Error("expected empty extra JSON error")
+	}
+	if _, err := ParseExtraProbeJSON(bytes.Repeat([]byte("a"), DefaultMaxCertBytes+1)); err == nil {
+		t.Error("expected oversized extra JSON error")
 	}
 	if _, err := ParseExtraProbeJSON([]byte("{bad")); err == nil {
 		t.Error("expected malformed extra JSON error")
@@ -244,10 +272,16 @@ func TestParsersAndLiveVMValidation(t *testing.T) {
 	if err := ValidateVMForMode(vm, 10_000_000_000, "cross-verify", true, true, true); err != nil {
 		t.Fatalf("ValidateVMForMode nominal failed: %v", err)
 	}
+	if err := ValidateVMForModeSeq(vm, 10_000_000_000, SequencePair, "cross-verify", true, true, true); err != nil {
+		t.Fatalf("ValidateVMForModeSeq(pair) nominal failed: %v", err)
+	}
 
-	// Failure cases in ValidateVMForMode.
+	// Failure cases in ValidateVMForMode / ValidateVMForModeSeq.
 	if err := ValidateVMForMode(nil, 100, "gpu", false, false, false); !errors.Is(err, ErrMissingToolchain) {
 		t.Errorf("nil vm err = %v", err)
+	}
+	if err := ValidateVMForModeSeq(vm, 100, "bad-seq", "gpu", false, false, false); !errors.Is(err, ErrInvalidSequence) {
+		t.Errorf("invalid sequence err = %v, want ErrInvalidSequence", err)
 	}
 	badFS := *extra
 	badFS.TmpFSType = "fuse"
@@ -274,6 +308,12 @@ func TestParsersAndLiveVMValidation(t *testing.T) {
 	if err := ValidateVMForMode(&VMInfo{Extra: &noNVCC}, 100, "gpu", true, true, false); !errors.Is(err, ErrMissingToolchain) {
 		t.Errorf("no nvcc err = %v", err)
 	}
+	noReadelf := *extra
+	noReadelf.ReadelfPresent = false
+	noReadelf.LDDPresent = true
+	if err := ValidateVMForMode(&VMInfo{Extra: &noReadelf}, 100, "gpu", true, false, false); !errors.Is(err, ErrMissingToolchain) {
+		t.Errorf("x86_64 missing readelf (even with ldd=true) err = %v, want ErrMissingToolchain", err)
+	}
 	lowRAM := *extra
 	lowRAM.RAMAvailBytes = 12 * giBBytes
 	if err := ValidateVMForMode(&VMInfo{Extra: &lowRAM}, 10_000_000_000, "cpu", false, false, false); !errors.Is(err, ErrInsufficientRAM) {
@@ -283,6 +323,122 @@ func TestParsersAndLiveVMValidation(t *testing.T) {
 	lowDisk.TmpFreeBytes = 20 * giBBytes
 	if err := ValidateVMForMode(&VMInfo{Extra: &lowDisk}, 10_000_000_000, "cross-verify", false, false, true); !errors.Is(err, ErrInsufficientDisk) {
 		t.Errorf("low disk err = %v", err)
+	}
+
+	// Live vm.Plan.OK == false must fail closed with classified sentinel error.
+	for _, tc := range []struct {
+		name      string
+		errorCode string
+		reason    string
+		want      error
+	}{
+		{"ram-code", "ERR_PREFLIGHT_RAM", "oom", ErrInsufficientRAM},
+		{"disk-reason", "", "peak disk exceeds 35 GiB margin", ErrInsufficientDisk},
+		{"spill-fs", "ERR_SPILL_FS", "forbidden filesystem", ErrUnsafeSpillFS},
+		{"generic-reason", "", "invalid leaf limbs override", ErrPlanRejected},
+		{"empty-reason", "", "", ErrPlanRejected},
+	} {
+		badPlan := *plan
+		badPlan.OK = false
+		badPlan.ErrorCode = tc.errorCode
+		badPlan.Reason = tc.reason
+		if err := ValidateVMForModeSeq(&VMInfo{Doctor: doc, Plan: &badPlan, Extra: extra}, 10_000_000_000, SequenceFib, "gpu", false, false, false); !errors.Is(err, tc.want) {
+			t.Errorf("plan.OK=false (%s) err = %v, want %v", tc.name, err, tc.want)
+		}
+	}
+
+	// Live vm.Plan.PeakRAMBytes check (R2 vs R3 with 6 GiB OS reserve).
+	r2Plan := &EnginePlanReport{N: 10_000_000_000, Regime: "R2", PeakRAMBytes: 60 * giBBytes, OK: true}
+	if err := ValidateVMForModeSeq(&VMInfo{Doctor: doc, Plan: r2Plan, Extra: extra}, 10_000_000_000, SequenceFib, "gpu", false, false, false); !errors.Is(err, ErrInsufficientRAM) {
+		t.Errorf("live R2 PeakRAMBytes > ramAvail err = %v, want ErrInsufficientRAM", err)
+	}
+	// Doctor has 52 GiB RAMAvail (55834574848); R3 budget is 46 GiB -> 48 GiB PeakRAM must fail.
+	r3Plan := &EnginePlanReport{N: 500_000_000_000, Regime: "R3", PeakRAMBytes: 48 * giBBytes, OK: true}
+	if err := ValidateVMForModeSeq(&VMInfo{Doctor: doc, Plan: r3Plan, Extra: extra}, 500_000_000_000, SequenceFib, "gpu", false, false, false); !errors.Is(err, ErrInsufficientRAM) {
+		t.Errorf("live R3 PeakRAMBytes > ramAvail-6GiB err = %v, want ErrInsufficientRAM", err)
+	}
+
+	// Sequence-aware remoteFIBCVerify disk sizing: pair requires ~2x FIBC bytes.
+	// Choose free space so fib passes (FIBC + 35 GiB <= free) while pair fails (FIBC+LUCC + 35 GiB > free).
+	const nPairDisk uint64 = 100_000_000_000
+	fibFrame := EstimateFIBCBytes(nPairDisk)
+	tightDiskExtra := *extra
+	tightDiskExtra.RAMAvailBytes = 64 * giBBytes
+	tightDiskExtra.TmpFreeBytes = DiskSafetyMarginBytes + fibFrame + 100*miBBytes
+	if err := ValidateVMForModeSeq(&VMInfo{Extra: &tightDiskExtra}, nPairDisk, SequenceFib, "cross-verify", false, false, true); err != nil {
+		t.Errorf("tight disk fib cross-verify failed unexpectedly: %v", err)
+	}
+	if err := ValidateVMForModeSeq(&VMInfo{Extra: &tightDiskExtra}, nPairDisk, SequencePair, "cross-verify", false, false, true); !errors.Is(err, ErrInsufficientDisk) {
+		t.Errorf("tight disk pair cross-verify err = %v, want ErrInsufficientDisk", err)
+	}
+}
+
+func TestValidateToolchainUnified(t *testing.T) {
+	t.Parallel()
+
+	x86OK := &ExtraVMProbe{
+		Arch:           "x86_64",
+		GXXVersion:     "g++ 13.3",
+		NVCCVersion:    "12.6",
+		MakePresent:    true,
+		ObjdumpPresent: true,
+		ReadelfPresent: true,
+		NprocCount:     8,
+		BashPresent:    true,
+		AVX2:           true,
+		BMI2:           true,
+	}
+	if !IsToolchainReady(x86OK, true) || !IsToolchainReady(x86OK, false) {
+		t.Fatal("nominal x86_64 toolchain must be ready")
+	}
+	if err := ValidateToolchain(nil, false); !errors.Is(err, ErrMissingToolchain) {
+		t.Errorf("ValidateToolchain(nil) err = %v, want ErrMissingToolchain", err)
+	}
+
+	// Mandatory readelf on x86_64 even when ldd is present.
+	x86NoReadelf := *x86OK
+	x86NoReadelf.ReadelfPresent = false
+	x86NoReadelf.LDDPresent = true
+	if err := ValidateToolchain(&x86NoReadelf, false); !errors.Is(err, ErrMissingToolchain) {
+		t.Errorf("x86_64 without readelf err = %v, want ErrMissingToolchain", err)
+	}
+	if IsToolchainReady(&x86NoReadelf, false) {
+		t.Error("IsToolchainReady must be false without readelf")
+	}
+
+	// Mandatory nproc > 0.
+	x86ZeroNproc := *x86OK
+	x86ZeroNproc.NprocCount = 0
+	if err := ValidateToolchain(&x86ZeroNproc, false); !errors.Is(err, ErrMissingToolchain) {
+		t.Errorf("nproc=0 err = %v, want ErrMissingToolchain", err)
+	}
+
+	// aarch64: CPU engine OK with readelf; CUDA fails closed with ErrCUDAAarch64Unsupported.
+	armOK := &ExtraVMProbe{
+		Arch:           "aarch64",
+		GXXVersion:     "g++ 13.3",
+		NVCCVersion:    "12.6",
+		MakePresent:    true,
+		ReadelfPresent: true,
+		NprocCount:     16,
+		BashPresent:    true,
+	}
+	if err := ValidateToolchain(armOK, false); err != nil {
+		t.Fatalf("aarch64 CPU ValidateToolchain failed: %v", err)
+	}
+	if err := ValidateToolchain(armOK, true); !errors.Is(err, ErrCUDAAarch64Unsupported) {
+		t.Errorf("aarch64 CUDA ValidateToolchain err = %v, want ErrCUDAAarch64Unsupported", err)
+	}
+	if IsToolchainReady(armOK, true) {
+		t.Error("aarch64 CUDA IsToolchainReady must be false")
+	}
+
+	// aarch64 missing readelf (even with objdump=true) must fail.
+	armNoReadelf := *armOK
+	armNoReadelf.ReadelfPresent = false
+	armNoReadelf.ObjdumpPresent = true
+	if err := ValidateToolchain(&armNoReadelf, false); !errors.Is(err, ErrMissingToolchain) {
+		t.Errorf("aarch64 missing readelf err = %v, want ErrMissingToolchain", err)
 	}
 }
 
@@ -295,11 +451,21 @@ func TestHelpersAndOverflowSafety(t *testing.T) {
 	}{
 		{"ext4", "ext4", "/tmp/fc", false},
 		{"overlayfs", "overlay", "/tmp/fc", false},
+		{"ext4", "ext4", "/mnt/gpu-nvme/fibcolab", false},
+		{"ext4", "ext4", "/mnt/gpu", false},
+		{"ext4", "ext4", "/content/driver/tmp", false},
+		{"ext4", "", "", false},
 		{"vfat", "", "/tmp/fc", true},
 		{"", "fuse.drivefs", "/tmp/fc", true},
 		{"fuseblk", "", "/tmp/fc", true},
+		{"ext4", "", "/content/drive", true},
+		{"ext4", "", "/content/drive/", true},
 		{"ext4", "", "/content/drive/MyDrive/spill", true},
+		{"ext4", "", "/mnt/g", true},
+		{"ext4", "", "/mnt/g/", true},
 		{"ext4", "", "/mnt/g/spill", true},
+		{"ext4", "", "/mnt//g//spill", true},
+		{"ext4", "", "/mnt/other/../g/spill", true},
 	} {
 		bad, _ := IsUnsafeSpillFS(tc.tmpFS, tc.spillFS, tc.path)
 		if bad != tc.wantBad {
@@ -344,6 +510,9 @@ func TestHelpersAndOverflowSafety(t *testing.T) {
 	}
 	if computeUsableDisk(10*giBBytes) != 0 {
 		t.Error("computeUsableDisk below margin must be 0")
+	}
+	if computeRAMBudget(4*giBBytes) != 4*giBBytes || computeRAMBudget(20*giBBytes) != 14*giBBytes {
+		t.Error("computeRAMBudget unexpected result")
 	}
 	if resolveProfileLeafLimbs(Profile{HasGPU: false, RAMAvailBytes: 1}) != 4096 {
 		t.Error("CPU leaf floor did not clamp to 4096")
@@ -404,7 +573,7 @@ func TestSSHProviderPlanningARM64AndIOBackend(t *testing.T) {
 		DevShmBytes:    16 * giBBytes,
 		TmpFSType:      "ext4",
 		TmpFreeBytes:   100 * giBBytes,
-		WorkDir:        "/var/tmp/fibcolab",
+		WorkDir:        "/mnt/gpu-nvme/fibcolab",
 		WorkFSType:     "ext4",
 		WorkFreeBytes:  1024 * giBBytes,
 	}
@@ -414,14 +583,17 @@ func TestSSHProviderPlanningARM64AndIOBackend(t *testing.T) {
 	if vErr := ValidateVMForMode(&VMInfo{Extra: armExtra}, 1_000_000_000, "gpu", true, false, false); vErr != nil {
 		t.Fatalf("aarch64 native build validation failed: %v", vErr)
 	}
+	if vErr := ValidateVMForMode(&VMInfo{Extra: armExtra}, 1_000_000_000, "gpu", true, true, false); !errors.Is(vErr, ErrCUDAAarch64Unsupported) {
+		t.Errorf("aarch64 CUDA build err = %v, want ErrCUDAAarch64Unsupported", vErr)
+	}
 	if got := resolveLiveTmpFree(&VMInfo{Extra: armExtra}); got != 1024*giBBytes {
 		t.Errorf("resolveLiveTmpFree(WorkFreeBytes) = %d, want 1024 GiB", got)
 	}
 
-	// aarch64 missing readelf/objdump must fail; x86_64 missing objdump must also fail.
+	// aarch64 missing readelf must fail (even with objdump=true); x86_64 missing objdump must also fail.
 	armMissing := *armExtra
 	armMissing.ReadelfPresent = false
-	armMissing.ObjdumpPresent = false
+	armMissing.ObjdumpPresent = true
 	if vErr := ValidateVMForMode(&VMInfo{Extra: &armMissing}, 1_000_000, "gpu", true, false, false); !errors.Is(vErr, ErrMissingToolchain) {
 		t.Errorf("aarch64 missing readelf err = %v, want ErrMissingToolchain", vErr)
 	}
@@ -454,9 +626,12 @@ func TestSSHProviderPlanningARM64AndIOBackend(t *testing.T) {
 		}
 	}
 
-	// IOBackendMode parsing and IOBackendWarning contract (EF-P5-02).
+	// IOBackendMode parsing, Doctor precedence, ExtraVMProbe fallback, and IOBackendWarning contract (EF-P5-02).
 	if got := IOBackendWarning(nil); got != "" {
 		t.Errorf("IOBackendWarning(nil) = %q, want empty", got)
+	}
+	if got := ResolveIOBackendMode(&VMInfo{}); got != "" {
+		t.Errorf("ResolveIOBackendMode(empty) = %q, want empty", got)
 	}
 	for _, mode := range []string{"io_uring_direct", "pread_pool_direct", ""} {
 		vm := &VMInfo{Doctor: &DoctorReport{IOBackendMode: mode}}
@@ -470,6 +645,24 @@ func TestSSHProviderPlanningARM64AndIOBackend(t *testing.T) {
 	}
 	if warn := IOBackendWarning(&VMInfo{Doctor: docBuf}); warn == "" || !strings.Contains(warn, "buffered_fadvise") {
 		t.Errorf("IOBackendWarning(buffered_fadvise) = %q, want non-empty warning", warn)
+	}
+
+	// Fallback to ExtraVMProbe.IOBackendMode when Doctor is nil (e.g. `fibcolab probe`).
+	extraOnlyVM := &VMInfo{Extra: &ExtraVMProbe{IOBackendMode: "BUFFERED_FADVISE"}}
+	if got := ResolveIOBackendMode(extraOnlyVM); got != "buffered_fadvise" {
+		t.Errorf("ResolveIOBackendMode(Extra fallback) = %q, want buffered_fadvise", got)
+	}
+	if warn := IOBackendWarning(extraOnlyVM); warn == "" {
+		t.Error("IOBackendWarning(Extra buffered_fadvise) should be non-empty")
+	}
+
+	// Doctor overrides Extra when both are present.
+	bothVM := &VMInfo{
+		Doctor: &DoctorReport{IOBackendMode: "io_uring_direct"},
+		Extra:  &ExtraVMProbe{IOBackendMode: "buffered_fadvise"},
+	}
+	if got := ResolveIOBackendMode(bothVM); got != "io_uring_direct" {
+		t.Errorf("ResolveIOBackendMode(Doctor precedence) = %q, want io_uring_direct", got)
 	}
 }
 
@@ -528,6 +721,73 @@ func TestExactBitlenLucasAndSequencePlanning(t *testing.T) {
 		t.Error("EstimateSequenceBytes(pair) mismatch")
 	}
 
+	// R0 boundary parity with GPU/internal/sysinfo/plan.go: N=92 is R0 for lucas/pair, N=93 is R1 for lucas/pair.
+	for _, seq := range []string{SequenceLucas, SequencePair} {
+		p92, err := PlanOffline(OfflinePlanRequest{N: 92, Sequence: seq, ProfileName: "L4", Mode: "gpu"})
+		if err != nil || p92.Regime != "R0" {
+			t.Errorf("PlanOffline(92, %s) = (%+v, %v), want R0", seq, p92, err)
+		}
+		p93, err := PlanOffline(OfflinePlanRequest{N: 93, Sequence: seq, ProfileName: "L4", Mode: "gpu"})
+		if err != nil || p93.Regime != "R1" {
+			t.Errorf("PlanOffline(93, %s) = (%+v, %v), want R1", seq, p93, err)
+		}
+	}
+
+	// R2 pair RAM overhead (+ limbs*8) and R2 lucas planning.
+	p10BFib, err := PlanOffline(OfflinePlanRequest{N: 10_000_000_000, Sequence: SequenceFib, ProfileName: "L4", Mode: "gpu"})
+	if err != nil || p10BFib.Regime != "R2" {
+		t.Fatalf("PlanOffline(10B, fib) = (%+v, %v)", p10BFib, err)
+	}
+	p10BPair, err := PlanOffline(OfflinePlanRequest{N: 10_000_000_000, Sequence: SequencePair, ProfileName: "L4", Mode: "gpu"})
+	if err != nil || p10BPair.Regime != "R2" {
+		t.Fatalf("PlanOffline(10B, pair) = (%+v, %v)", p10BPair, err)
+	}
+	wantPairR2RAM := p10BFib.PeakRAMBytes + p10BFib.Limbs*8
+	if p10BPair.PeakRAMBytes != wantPairR2RAM {
+		t.Errorf("R2 pair PeakRAMBytes = %d, want %d (fib %d + limbs*8)", p10BPair.PeakRAMBytes, wantPairR2RAM, p10BFib.PeakRAMBytes)
+	}
+	p10BLuc, err := PlanOffline(OfflinePlanRequest{N: 10_000_000_000, Sequence: SequenceLucas, ProfileName: "L4", Mode: "gpu"})
+	if err != nil || p10BLuc.Regime != "R2" || p10BLuc.LucasLimbs == 0 {
+		t.Fatalf("PlanOffline(10B, lucas) = (%+v, %v)", p10BLuc, err)
+	}
+
+	// R3 pair disk overhead (+ EstimateFIBCBytes(N)) and tight disk fail-closed rejection.
+	p1TFib, err := PlanOffline(OfflinePlanRequest{
+		N:             1_000_000_000_000,
+		Sequence:      SequenceFib,
+		ProfileName:   "A100-80",
+		Mode:          "gpu",
+		Provider:      "ssh",
+		WorkFreeBytes: 500 * giBBytes,
+	})
+	if err != nil || p1TFib.Regime != "R3" || p1TFib.PeakDiskBytes == 0 {
+		t.Fatalf("PlanOffline(1T, fib, ssh) = (%+v, %v)", p1TFib, err)
+	}
+	p1TPair, err := PlanOffline(OfflinePlanRequest{
+		N:             1_000_000_000_000,
+		Sequence:      SequencePair,
+		ProfileName:   "A100-80",
+		Mode:          "gpu",
+		Provider:      "ssh",
+		WorkFreeBytes: 500 * giBBytes,
+	})
+	if err != nil || p1TPair.Regime != "R3" {
+		t.Fatalf("PlanOffline(1T, pair, ssh) = (%+v, %v)", p1TPair, err)
+	}
+	wantPairR3Disk := p1TFib.PeakDiskBytes + EstimateFIBCBytes(1_000_000_000_000)
+	if p1TPair.PeakDiskBytes != wantPairR3Disk {
+		t.Errorf("R3 pair PeakDiskBytes = %d, want %d (fib %d + FIBC slab)", p1TPair.PeakDiskBytes, wantPairR3Disk, p1TFib.PeakDiskBytes)
+	}
+	// On standard A100-80 (226 GiB /tmp, 191 GiB usable), 1T pair pushes disk over 191 GiB!
+	if _, pairDiskErr := PlanOffline(OfflinePlanRequest{
+		N:           1_000_000_000_000,
+		Sequence:    SequencePair,
+		ProfileName: "A100-80",
+		Mode:        "gpu",
+	}); !errors.Is(pairDiskErr, ErrInsufficientDisk) {
+		t.Errorf("1T pair on standard A100-80 /tmp err = %v, want ErrInsufficientDisk", pairDiskErr)
+	}
+
 	pLuc, err := PlanOffline(OfflinePlanRequest{N: 1_000_000, Sequence: SequenceLucas, ProfileName: "L4", Mode: "gpu"})
 	if err != nil || !pLuc.Feasible || pLuc.Sequence != SequenceLucas || pLuc.LucasBitlen != 694_242 || pLuc.LucasLimbs != 10_848 {
 		t.Fatalf("PlanOffline(1M, lucas) = (%+v, %v)", pLuc, err)
@@ -576,4 +836,76 @@ func TestEstimateCPUMemoryBytes(t *testing.T) {
 	if got200BGiB < 68.0 || got200BGiB > 70.0 {
 		t.Errorf("EstimateCPUMemoryBytes(200B) = %.3f GiB, want ~68.91 GiB", got200BGiB)
 	}
+}
+
+// FuzzPlanAndProbeJSON verifies panic-freedom and algebraic/bounds invariants
+// across JSON probe parsers, spill-path validation, 128-bit sizing, and offline planning.
+func FuzzPlanAndProbeJSON(f *testing.F) {
+	f.Add([]byte(`{"ok":true,"io_backend_mode":"io_uring_direct","ram_avail_bytes":55834574848}`), uint64(93), uint8(0), uint8(0), uint8(0), "/mnt/gpu-nvme/fibcolab")
+	f.Add([]byte(`{"n":1000000000,"sequence":"pair","regime":"R2","ok":false,"error_code":"ERR_PREFLIGHT_RAM"}`), uint64(1_000_000_000), uint8(1), uint8(1), uint8(1), "/mnt/g/spill")
+	f.Add([]byte(`{"arch":"aarch64","readelf_present":true,"io_backend_mode":"buffered_fadvise"}`), uint64(1_000_000_000_000), uint8(3), uint8(2), uint8(2), "/content/drive/MyDrive")
+	f.Add([]byte(`{invalid`), MaxSupportedIndex+1, uint8(6), uint8(0), uint8(0), "/content/driver/tmp")
+
+	profiles := [...]string{"T4", "L4", "A100-40", "A100-80", "H100-80", "G4-96", "CPU"}
+	modes := [...]string{"gpu", "cpu", "cross-verify"}
+	seqs := [...]string{SequenceFib, SequenceLucas, SequencePair}
+
+	f.Fuzz(func(t *testing.T, raw []byte, n uint64, profIdx, modeIdx, seqIdx uint8, spillPath string) {
+		doc, docErr := ParseDoctorJSON(raw)
+		plan, planErr := ParsePlanJSON(raw)
+		extra, extraErr := ParseExtraProbeJSON(raw)
+
+		if len(raw) == 0 || len(raw) > DefaultMaxCertBytes {
+			if docErr == nil || planErr == nil || extraErr == nil {
+				t.Fatalf("out-of-bounds JSON (len=%d) must be rejected", len(raw))
+			}
+		}
+
+		vm := &VMInfo{Doctor: doc, Plan: plan, Extra: extra}
+		_ = ResolveIOBackendMode(vm)
+		_ = IOBackendWarning(vm)
+		_ = IsToolchainReady(extra, profIdx%2 == 0)
+
+		unsafe, _ := IsUnsafeSpillFS("", "", spillPath)
+		if spillPath == "/mnt/gpu-nvme/fibcolab" && unsafe {
+			t.Fatalf("/mnt/gpu-nvme/fibcolab must never be rejected")
+		}
+
+		if n <= MaxSupportedIndex {
+			fibBits := ExactBitlen(n)
+			lucBits := ExactBitlenLucas(n)
+			if lucBits < fibBits || lucBits-fibBits > 2 {
+				t.Fatalf("bitlen invariant violated at n=%d: fib=%d lucas=%d", n, fibBits, lucBits)
+			}
+		}
+
+		if n <= Max15SmoothNTTLen {
+			m, err := Next15SmoothLen(n)
+			if err != nil || m < max(n, MinConfigurableLeafLimbs) || m > Max15SmoothNTTLen {
+				t.Fatalf("Next15SmoothLen(%d) = (%d, %v)", n, m, err)
+			}
+		}
+
+		off, err := PlanOffline(OfflinePlanRequest{
+			N:           n,
+			Sequence:    seqs[int(seqIdx)%len(seqs)],
+			ProfileName: profiles[int(profIdx)%len(profiles)],
+			Mode:        modes[int(modeIdx)%len(modes)],
+			Provider:    "colab",
+		})
+		if n > MaxSupportedIndex {
+			if !errors.Is(err, ErrInvalidIndex) {
+				t.Fatalf("PlanOffline(n=%d > max) err = %v, want ErrInvalidIndex", n, err)
+			}
+			return
+		}
+		if err == nil {
+			if off == nil || !off.Feasible {
+				t.Fatalf("PlanOffline(n=%d) returned nil error with infeasible plan: %+v", n, off)
+			}
+			if off.Bitlen != ExactBitlen(n) || off.Limbs != LimbsCount(off.Bitlen) {
+				t.Fatalf("PlanOffline(n=%d) sizing mismatch", n)
+			}
+		}
+	})
 }

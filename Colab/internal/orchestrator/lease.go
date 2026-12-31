@@ -7,6 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,11 +21,19 @@ import (
 
 const (
 	teardownTimeout         = 30 * time.Second
+	purgeReleaseTimeout     = 8 * time.Second
+	exportLogReleaseTimeout = 5 * time.Second
+	minStopReleaseTimeout   = 15 * time.Second
+	shredBgTimeout          = 5 * time.Second
+	partialCollectTimeout   = 10 * time.Second
+	defaultKeepSessionTTL   = 15 * time.Minute
 	reconcileTimeout        = 15 * time.Second
 	fastAssignTimeout       = 45 * time.Second
 	retryAssignTimeout      = 105 * time.Second
 	maxColabAllocSweepLimit = 5 * time.Minute
 )
+
+var resumeRunIDRe = regexp.MustCompile(`^fibcolab-[a-z0-9-]+$`)
 
 // TierCandidate describes one ordered (GPU tier, high-mem shape) allocation attempt.
 type TierCandidate struct {
@@ -30,8 +42,9 @@ type TierCandidate struct {
 }
 
 // SessionLease guarantees remote scratch + /dev/shm purge, optional notebook
-// export, and unconditional session teardown with a fresh 30s background context
-// even after run timeout or SIGINT/SIGTERM (SEC-COL-02, SEC-P5-03).
+// export, and unconditional session teardown within 30s (< ColabGracePeriod 35s)
+// using isolated sub-contexts even after run timeout or SIGINT/SIGTERM
+// (SEC-COL-02, SEC-P5-03).
 type SessionLease struct {
 	Client              colabcli.Client
 	LeaseStore          *colabcli.LeaseStore
@@ -43,6 +56,8 @@ type SessionLease struct {
 	Endpoint            string
 	GPUTier             string
 	ConfigPath          string
+	EphemeralConfig     bool
+	RunID               string
 	KeepSession         bool
 	ReusedExisting      bool
 	PreserveCheckpoints bool
@@ -88,18 +103,75 @@ func GenerateRunID() string {
 	return fmt.Sprintf("%d-%s", time.Now().UTC().Unix(), hex.EncodeToString(b[:]))
 }
 
-func (o *Orchestrator) acquireLease(ctx context.Context, opts AcquireLeaseOptions) (*SessionLease, error) {
-	sessName := opts.SessionName
-	if sessName == "" {
-		sessName = GenerateSessionName()
+func normalizeRunDirName(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "fibcolab-" + GenerateRunID()
 	}
-	runID := opts.RunID
-	if runID == "" {
-		runID = GenerateRunID()
+	if strings.HasPrefix(trimmed, "fibcolab-") {
+		return trimmed
 	}
-	runDirName := "fibcolab-" + runID
+	return "fibcolab-" + trimmed
+}
 
+func validateResumeRunID(id string) error {
+	trimmed := strings.TrimSpace(id)
+	if !resumeRunIDRe.MatchString(trimmed) {
+		return WithExitCode(ExitUsage, fmt.Errorf("invalid --resume-run-id %q (must match ^fibcolab-[a-z0-9-]+$)", id))
+	}
+	return nil
+}
+
+func resolveEffectiveKeepSessionTTL(keepSession bool, timeout, reqTTL time.Duration, sshMode bool) (time.Duration, error) {
+	if !keepSession {
+		if reqTTL == 0 {
+			return 0, nil
+		}
+		if sshMode {
+			if err := budget.ValidateSSHTimeout(reqTTL); err != nil {
+				return 0, err
+			}
+			return reqTTL, nil
+		}
+		if err := budget.ValidateTimeout(reqTTL); err != nil {
+			return 0, err
+		}
+		return reqTTL, nil
+	}
+
+	ceiling := budget.MaxSyncTimeout
+	if sshMode {
+		ceiling = budget.MaxSSHStepTimeout
+	}
+	ttl := reqTTL
+	if ttl == 0 {
+		ttl = min(max(timeout, defaultKeepSessionTTL), ceiling)
+	}
+	if sshMode {
+		if err := budget.ValidateSSHTimeout(ttl); err != nil {
+			return 0, err
+		}
+		return ttl, nil
+	}
+	if err := budget.ValidateTimeout(ttl); err != nil {
+		return 0, err
+	}
+	return ttl, nil
+}
+
+func (o *Orchestrator) acquireLease(ctx context.Context, opts AcquireLeaseOptions) (*SessionLease, error) {
+	runDirName := normalizeRunDirName(opts.RunID)
 	sshMode := o.isSSH(opts.Provider)
+
+	sessName := strings.TrimSpace(opts.SessionName)
+	if sessName == "" {
+		if sshMode {
+			sessName = runDirName
+		} else {
+			sessName = GenerateSessionName()
+		}
+	}
+
 	provider := ProviderColab
 	remoteTmpDir := "/tmp/" + runDirName
 	remoteWorkDir := ""
@@ -119,8 +191,9 @@ func (o *Orchestrator) acquireLease(ctx context.Context, opts AcquireLeaseOption
 		SessionName:        sessName,
 		GPUTier:            opts.GPUTier,
 		ConfigPath:         o.ConfigPath,
+		EphemeralConfig:    o.EphemeralState,
+		RunID:              runDirName,
 		KeepSession:        opts.KeepSession,
-		ReusedExisting:     opts.ReuseExisting,
 		ExportNotebookPath: opts.ExportPath,
 		RemoteTmpDir:       remoteTmpDir,
 		RemoteShmDir:       "/dev/shm/" + runDirName,
@@ -136,11 +209,11 @@ func (o *Orchestrator) acquireLease(ctx context.Context, opts AcquireLeaseOption
 	}
 
 	if opts.ReuseExisting {
-		if info, err := o.Client.Status(ctx, sessName); err == nil && info != nil {
-			lease.Endpoint = info.Endpoint
-			if info.Hardware != "" && !strings.EqualFold(info.Hardware, "CPU") {
-				lease.GPUTier = info.Hardware
-			}
+		reused, rErr := o.tryAttachExistingSession(ctx, sessName, lease)
+		if rErr != nil {
+			return nil, rErr
+		}
+		if reused {
 			return lease, nil
 		}
 	}
@@ -153,6 +226,36 @@ func (o *Orchestrator) acquireLease(ctx context.Context, opts AcquireLeaseOption
 	lease.Endpoint = created.Endpoint
 	o.recordLease(lease, opts.TTL)
 	return lease, nil
+}
+
+func (o *Orchestrator) tryAttachExistingSession(ctx context.Context, sessName string, lease *SessionLease) (bool, error) {
+	info, err := o.Client.Status(ctx, sessName)
+	if err == nil && info != nil {
+		lease.Endpoint = info.Endpoint
+		lease.ReusedExisting = true
+		if resolved := normalizeHardwareTier(info.Hardware); resolved != "" {
+			lease.GPUTier = resolved
+		}
+		return true, nil
+	}
+	if err != nil && !errors.Is(err, colabcli.ErrSessionNotFound) {
+		return false, WithExitCode(exitCodeForOp(err, ExitRuntimeIO), fmt.Errorf("check existing session %q: %w", sessName, err))
+	}
+	return false, nil
+}
+
+func normalizeHardwareTier(hw string) string {
+	trimmed := strings.TrimSpace(hw)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.EqualFold(trimmed, "CPU") || strings.EqualFold(trimmed, "none") {
+		return "none"
+	}
+	if canon, err := budget.ValidateGPUTier(trimmed); err == nil && canon != budget.TierBest {
+		return canon
+	}
+	return trimmed
 }
 
 func (o *Orchestrator) inspectActiveColabSessions(ctx context.Context, excludeSession string) (map[string]bool, bool) {
@@ -205,7 +308,11 @@ func (o *Orchestrator) allocateWithFallback(
 		}
 
 		if recovered := o.reconcileFailedAssign(ctx, sessName, cand.GPUTier, beforeEndpoints, beforeOK); recovered != nil {
-			return recovered, cand.GPUTier, nil
+			resolvedTier := cand.GPUTier
+			if hwTier := normalizeHardwareTier(recovered.Hardware); hwTier != "" {
+				resolvedTier = hwTier
+			}
+			return recovered, resolvedTier, nil
 		}
 		if ctx.Err() != nil {
 			return nil, "", WithExitCode(ExitTimeout, fmt.Errorf("allocate Colab session %q (gpu=%s): %w", sessName, cand.GPUTier, ctx.Err()))
@@ -277,8 +384,12 @@ func (o *Orchestrator) reconcileFailedAssign(
 	if err != nil {
 		return nil
 	}
+	trackedEndpoints, trackedNames := o.loadTrackedLeaseKeys()
 	for _, s := range afterList {
-		if s.Endpoint == "" || beforeEndpoints[s.Endpoint] {
+		if s.Endpoint == "" || beforeEndpoints[s.Endpoint] || trackedEndpoints[s.Endpoint] {
+			continue
+		}
+		if s.Name != "" && s.Name != "?" && trackedNames[s.Name] {
 			continue
 		}
 		o.logf("warn: releasing untracked Colab runtime %s (hw=%s) spawned after failed %s assign\n",
@@ -286,6 +397,27 @@ func (o *Orchestrator) reconcileFailedAssign(
 		_ = o.Client.StopSession(reconcileCtx, s.Endpoint)
 	}
 	return nil
+}
+
+func (o *Orchestrator) loadTrackedLeaseKeys() (endpoints, names map[string]bool) {
+	if o.LeaseStore == nil {
+		return nil, nil
+	}
+	recs, err := o.LeaseStore.Load()
+	if err != nil || len(recs) == 0 {
+		return nil, nil
+	}
+	endpoints = make(map[string]bool, len(recs))
+	names = make(map[string]bool, len(recs))
+	for i := range recs {
+		if recs[i].Endpoint != "" {
+			endpoints[recs[i].Endpoint] = true
+		}
+		if recs[i].SessionName != "" && recs[i].SessionName != "?" {
+			names[recs[i].SessionName] = true
+		}
+	}
+	return endpoints, names
 }
 
 func shouldFallbackAttempt(sweepCtx context.Context, err error, hasNext bool) bool {
@@ -323,12 +455,14 @@ func buildAllocationAttempts(opts AcquireLeaseOptions) []TierCandidate {
 	for _, c := range raw {
 		hm := c.HighMem && colabcli.SupportsHighMem(c.GPUTier)
 		cand := TierCandidate{GPUTier: c.GPUTier, HighMem: hm}
-		if len(out) == 0 || out[len(out)-1] != cand {
+		if !slices.Contains(out, cand) {
 			out = append(out, cand)
 		}
 		if multi && opts.AllowA100StandardFallback && strings.EqualFold(c.GPUTier, "A100") && hm {
 			stdA100 := TierCandidate{GPUTier: "A100", HighMem: false}
-			out = append(out, stdA100)
+			if !slices.Contains(out, stdA100) {
+				out = append(out, stdA100)
+			}
 		}
 	}
 	return out
@@ -342,6 +476,9 @@ func (o *Orchestrator) recordLease(lease *SessionLease, ttl time.Duration) {
 	if ttl > 0 {
 		exp = time.Now().UTC().Add(ttl)
 	}
+	if lease.Provider == ProviderSSH && o.hasMatchingSSHLease(lease, ttl > 0) {
+		return
+	}
 	_ = o.LeaseStore.Upsert(colabcli.LeaseRecord{
 		SessionName:   lease.SessionName,
 		Endpoint:      lease.Endpoint,
@@ -349,34 +486,73 @@ func (o *Orchestrator) recordLease(lease *SessionLease, ttl time.Duration) {
 		Provider:      lease.Provider,
 		SSHHost:       lease.SSHHost,
 		RemoteWorkDir: lease.RemoteWorkDir,
+		RunID:         lease.RunID,
+		RemoteTmpDir:  lease.RemoteTmpDir,
+		RemoteShmDir:  lease.RemoteShmDir,
 		ConfigPath:    lease.ConfigPath,
 		CreatedAt:     time.Now().UTC(),
 		ExpiresAt:     exp,
 	})
 }
 
-// Release purges remote scratch/secret directories, exports the notebook log if
-// configured, and unconditionally stops the session unless KeepSession is set.
+func (o *Orchestrator) hasMatchingSSHLease(lease *SessionLease, needExpiry bool) bool {
+	matches, err := o.LeaseStore.FindSSHMatches(lease.SessionName)
+	if err != nil {
+		return false
+	}
+	for i := range matches {
+		m := &matches[i]
+		if m.SessionName == lease.SessionName &&
+			m.RunID == lease.RunID &&
+			m.RemoteTmpDir == lease.RemoteTmpDir &&
+			m.RemoteShmDir == lease.RemoteShmDir &&
+			(!needExpiry || !m.ExpiresAt.IsZero()) {
+			return true
+		}
+	}
+	return false
+}
+
+// Release purges remote scratch/secret directories (<= 8s), exports the notebook
+// log if configured (<= 5s), and unconditionally stops the session with a
+// guaranteed >= 15s isolated context (total <= 30s < ColabGracePeriod 35s)
+// unless KeepSession or ReusedExisting is set.
 func (l *SessionLease) Release() {
 	if l == nil || l.Client == nil {
 		return
 	}
-	cleanupCtx, cancel := context.WithTimeout(context.Background(), teardownTimeout)
-	defer cancel()
+	deadline := time.Now().Add(teardownTimeout)
 
-	l.purgeOnRelease(cleanupCtx)
+	purgeCtx, purgeCancel := context.WithTimeout(context.Background(), purgeReleaseTimeout)
+	l.purgeOnRelease(purgeCtx)
+	purgeCancel()
+
 	if l.ExportNotebookPath != "" {
-		if err := l.Client.ExportLog(cleanupCtx, l.SessionName, l.ExportNotebookPath); err != nil && l.Stderr != nil {
+		expCtx, expCancel := context.WithTimeout(context.Background(), exportLogReleaseTimeout)
+		if err := l.Client.ExportLog(expCtx, l.SessionName, l.ExportNotebookPath); err != nil && l.Stderr != nil {
 			_, _ = fmt.Fprintf(l.Stderr, "warn: export notebook log failed: %v\n", err)
 		}
+		expCancel()
 	}
-	if l.KeepSession || l.Stopped {
+
+	if l.KeepSession || l.ReusedExisting || l.Stopped {
 		if l.OnTeardown != nil {
 			l.OnTeardown()
 		}
 		return
 	}
-	l.stopOnRelease(cleanupCtx)
+
+	stopBudget := time.Until(deadline)
+	if stopBudget < minStopReleaseTimeout {
+		stopBudget = minStopReleaseTimeout
+	}
+	if stopBudget > teardownTimeout {
+		stopBudget = teardownTimeout
+	}
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), stopBudget)
+	l.stopOnRelease(stopCtx)
+	stopCancel()
+
 	if l.OnTeardown != nil {
 		l.OnTeardown()
 	}
@@ -391,12 +567,13 @@ func (l *SessionLease) purgeOnRelease(ctx context.Context) {
 		// Preserve <work_dir>/<run_id>/ckpt for --resume while purging spill and shredding /dev/shm.
 		dirs = []string{l.RemoteTmpDir + "/spill"}
 	}
-	resp, err := l.Client.RunExec(ctx, l.SessionName, colabcli.AgentSpec{
+	spec := buildAgentSpecWithDeadline(ctx, colabcli.AgentSpec{
 		Op:        "purge",
 		WorkDir:   l.RemoteWorkDir,
 		ShredDirs: []string{l.RemoteShmDir},
 		Dirs:      dirs,
 	})
+	resp, err := l.Client.RunExec(ctx, l.SessionName, spec)
 	if err == nil && resp != nil && resp.RC == 0 && resp.Residual == 0 {
 		l.Purged = true
 	}
@@ -405,7 +582,7 @@ func (l *SessionLease) purgeOnRelease(ctx context.Context) {
 func (l *SessionLease) stopOnRelease(ctx context.Context) {
 	stopTarget := l.SessionName
 	err := l.Client.StopSession(ctx, stopTarget)
-	if err != nil && l.Endpoint != "" && l.Endpoint != stopTarget {
+	if err != nil && l.Provider != ProviderSSH && l.Endpoint != "" && l.Endpoint != stopTarget {
 		err = l.Client.StopSession(ctx, l.Endpoint)
 	}
 	if err != nil {
@@ -428,10 +605,41 @@ func (l *SessionLease) stopOnRelease(ctx context.Context) {
 	if l.Provider == ProviderSSH && l.Stderr != nil {
 		_, _ = fmt.Fprintf(l.Stderr, "info: %s\n", report.DefaultSSHTeardownNotice)
 	}
+	l.cleanupLocalLeaseState()
+}
+
+func (l *SessionLease) cleanupLocalLeaseState() {
 	if l.LeaseStore != nil {
 		_ = l.LeaseStore.Remove(l.SessionName)
-		if l.Endpoint != "" {
+		if l.Provider == ProviderSSH {
+			if l.RunID != "" && l.RunID != l.SessionName {
+				_ = l.LeaseStore.Remove(l.RunID)
+			}
+		} else if l.Endpoint != "" {
 			_ = l.LeaseStore.Remove(l.Endpoint)
 		}
 	}
+	if l.ConfigPath != "" && (l.EphemeralConfig || isEphemeralStateConfigPath(l.ConfigPath)) {
+		removeEphemeralConfigFile(l.ConfigPath)
+	}
+}
+
+func isEphemeralStateConfigPath(p string) bool {
+	base := filepath.Base(p)
+	return strings.HasPrefix(base, "fibcolab-") &&
+		strings.HasSuffix(base, ".json") &&
+		base != "fibcolab-state.json"
+}
+
+func removeEphemeralConfigFile(p string) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return
+	}
+	root, err := os.OpenRoot(filepath.Dir(abs))
+	if err != nil {
+		return
+	}
+	defer func() { _ = root.Close() }()
+	_ = root.Remove(filepath.Base(abs))
 }

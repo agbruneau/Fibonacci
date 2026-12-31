@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# check.sh - Local pre-commit quality gate for FibColab (POSIX/WSL2, 0 CU).
+# check.sh - Local pre-commit quality gate for FibColab (POSIX/WSL2, 0 CU / 0 USD).
+#
+# Flags:
+#   --print-go       Print the resolved Go >= 1.26 binary path and exit 0.
+#   --coverage-only  Run tests with atomic coverage and enforce global + critical package floors only.
 
 set -euo pipefail
 
@@ -8,6 +12,7 @@ export GOTOOLCHAIN=local
 COVERAGE_FLOOR=90.0
 BUDGET_COVERAGE_FLOOR=95.0
 REMOTEPROBE_COVERAGE_FLOOR=95.0
+REPORT_COVERAGE_FLOOR=95.0
 EXPECTED_MODULE="github.com/agbruneau/Fib/Colab"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -16,17 +21,24 @@ cd "${REPO_ROOT}"
 
 export PATH="${HOME}/.local/bin:${PATH}"
 
-tmp_gate_dir="$(mktemp -d)"
-
-cleanup() {
-    rm -f "${REPO_ROOT}/coverage.out"
-    rm -rf "${tmp_gate_dir:-}"
-    find "${REPO_ROOT}" -maxdepth 5 -type d -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
-}
-trap cleanup EXIT
+MODE="full"
+for arg in "$@"; do
+    case "${arg}" in
+        --print-go)
+            MODE="print-go"
+            ;;
+        --coverage-only)
+            MODE="coverage-only"
+            ;;
+        *)
+            echo "FAIL: unknown option: ${arg}" >&2
+            exit 2
+            ;;
+    esac
+done
 
 ensure_go_toolchain() {
-    go_minor_ge_26() {
+    go_version_ge_26() {
         local v="$1"
         case "$v" in
             go1.*)
@@ -34,14 +46,19 @@ ensure_go_toolchain() {
                 local min="${rest%%.*}"
                 [ -n "$min" ] && [ "$min" -ge 26 ] 2>/dev/null
                 ;;
-            *) return 1 ;;
+            go[2-9].*)
+                return 0
+                ;;
+            *)
+                return 1
+                ;;
         esac
     }
     local cur_ver="" cur_bin="" best_bin="" best_ver=""
     if command -v go >/dev/null 2>&1; then
         cur_bin="$(command -v go)"
         cur_ver="$(GOTOOLCHAIN=local go env GOVERSION 2>/dev/null || true)"
-        if go_minor_ge_26 "${cur_ver}"; then
+        if go_version_ge_26 "${cur_ver}"; then
             best_bin="${cur_bin}"
             best_ver="${cur_ver}"
         fi
@@ -52,10 +69,11 @@ ensure_go_toolchain() {
     for candidate in \
         "/usr/local/go/bin/go" \
         "${HOME}/sdk"/go1.*/bin/go \
-        "${gopath_val}/pkg/mod/golang.org"/toolchain@v0.0.1-go1.*.linux-*/bin/go; do
+        "${HOME}/sdk"/go2.*/bin/go \
+        "${gopath_val}/pkg/mod/golang.org"/toolchain@v0.0.1-go*.linux-*/bin/go; do
         [ -x "${candidate}" ] || continue
         cand_ver="$(GOTOOLCHAIN=local "${candidate}" env GOVERSION 2>/dev/null || true)"
-        if go_minor_ge_26 "${cand_ver}"; then
+        if go_version_ge_26 "${cand_ver}"; then
             if [ -z "${best_ver}" ] || [ "$(printf '%s\n%s\n' "${best_ver}" "${cand_ver}" | sort -V | tail -n1)" = "${cand_ver}" ]; then
                 best_ver="${cand_ver}"
                 best_bin="${candidate}"
@@ -65,14 +83,31 @@ ensure_go_toolchain() {
     shopt -u nullglob
     if [ -n "${best_bin}" ]; then
         export PATH="$(dirname "${best_bin}"):${PATH}"
+        RESOLVED_GO_BIN="${best_bin}"
         return 0
     fi
-    echo "FAIL: local Go toolchain >= 1.26 required offline (found: ${cur_ver:-none})."
-    echo "      Install Go >= 1.26 under /usr/local/go or \$HOME/sdk/go1.*/bin."
+    echo "FAIL: local Go toolchain >= 1.26 required offline (found: ${cur_ver:-none})." >&2
+    echo "      Install Go >= 1.26 under /usr/local/go or \$HOME/sdk/go1.*/bin." >&2
     exit 1
 }
 
+RESOLVED_GO_BIN=""
 ensure_go_toolchain
+
+if [ "${MODE}" = "print-go" ]; then
+    printf '%s\n' "${RESOLVED_GO_BIN}"
+    exit 0
+fi
+
+tmp_gate_dir="$(mktemp -d)"
+COV_FILE="${tmp_gate_dir}/coverage.out"
+
+cleanup() {
+    rm -f "${REPO_ROOT}/coverage.out"
+    rm -rf "${tmp_gate_dir:-}"
+    find "${REPO_ROOT}" -maxdepth 5 -type d -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
+}
+trap cleanup EXIT
 
 # shellcheck source=tools.env
 . "${SCRIPT_DIR}/tools.env"
@@ -87,7 +122,12 @@ run_git() {
     fi
 }
 
-VERSION="$(run_git -c core.autocrlf=true -c core.filemode=false describe --tags --always --dirty 2>/dev/null || echo "0.1.0")"
+RAW_VER="$(run_git -c core.autocrlf=true -c core.filemode=false describe --tags --match "Colab/v*" --dirty 2>/dev/null || true)"
+if [ -n "${RAW_VER}" ]; then
+    VERSION="$(printf '%s' "${RAW_VER}" | sed 's|^Colab/v||; s|^Colab/||')"
+else
+    VERSION="1.0.0"
+fi
 COMMIT="$(run_git -c core.autocrlf=true -c core.filemode=false rev-parse --short HEAD 2>/dev/null || echo "unknown")"
 BUILD_ARGS=(-ldflags="-s -w -X github.com/agbruneau/Fib/Colab/internal/cli.Version=${VERSION} -X github.com/agbruneau/Fib/Colab/internal/cli.Commit=${COMMIT}")
 
@@ -95,14 +135,28 @@ step() {
     printf '\n==> %s\n' "$1"
 }
 
+check_negative_smoke_exit2() {
+    local bin="$1"
+    local label="$2"
+    shift 2
+    set +e
+    "${bin}" "$@" >/dev/null 2>&1
+    local rc=$?
+    set -e
+    if [ "${rc}" -ne 2 ]; then
+        echo "FAIL: negative smoke [${label}] expected exit 2, got ${rc}"
+        exit 1
+    fi
+}
+
 check_pkg_coverage_floor() {
     local pkg_subpath="$1"
     local floor="$2"
     local tmp_file="$3"
-    head -n 1 coverage.out > "${tmp_file}"
-    grep "^${EXPECTED_MODULE}/${pkg_subpath}/" coverage.out >> "${tmp_file}" || true
+    head -n 1 "${COV_FILE}" > "${tmp_file}"
+    grep "^${EXPECTED_MODULE}/${pkg_subpath}/" "${COV_FILE}" >> "${tmp_file}" || true
     if [ "$(wc -l < "${tmp_file}")" -lt 2 ]; then
-        echo "FAIL: no ${pkg_subpath} coverage blocks found in coverage.out"
+        echo "FAIL: no ${pkg_subpath} coverage blocks found in coverage profile"
         exit 1
     fi
     local pkg_total
@@ -121,11 +175,11 @@ check_pkg_coverage_floor() {
 }
 
 check_coverage_floor() {
-    step "6. coverage floor (> ${COVERAGE_FLOOR}% global strict, >= ${BUDGET_COVERAGE_FLOOR}% internal/budget, >= ${REMOTEPROBE_COVERAGE_FLOOR}% internal/remoteprobe)"
+    step "6. coverage floor (> ${COVERAGE_FLOOR}% global strict, >= ${BUDGET_COVERAGE_FLOOR}% internal/budget, >= ${REMOTEPROBE_COVERAGE_FLOOR}% internal/remoteprobe, >= ${REPORT_COVERAGE_FLOOR}% internal/report)"
     local total
-    total="$(LC_ALL=C go tool cover -func coverage.out | awk '/^total:/ {gsub(/%/,"",$3); print $3}')"
+    total="$(LC_ALL=C go tool cover -func "${COV_FILE}" | awk '/^total:/ {gsub(/%/,"",$3); print $3}')"
     if [ -z "${total}" ]; then
-        echo "FAIL: could not parse total coverage from coverage.out"
+        echo "FAIL: could not parse total coverage from coverage profile"
         exit 1
     fi
     printf 'Total coverage: %s%%\n' "${total}"
@@ -138,7 +192,16 @@ check_coverage_floor() {
 
     check_pkg_coverage_floor "internal/budget" "${BUDGET_COVERAGE_FLOOR}" "${tmp_gate_dir}/budget.out"
     check_pkg_coverage_floor "internal/remoteprobe" "${REMOTEPROBE_COVERAGE_FLOOR}" "${tmp_gate_dir}/remoteprobe.out"
+    check_pkg_coverage_floor "internal/report" "${REPORT_COVERAGE_FLOOR}" "${tmp_gate_dir}/report.out"
 }
+
+if [ "${MODE}" = "coverage-only" ]; then
+    step "3. go test -p=1 -race -shuffle=on -count=1 -covermode=atomic -coverprofile <temp> ./..."
+    go test -p=1 -race -shuffle=on -count=1 -timeout 30m -covermode=atomic -coverprofile "${COV_FILE}" ./...
+    check_coverage_floor
+    echo "Overall: PASS (coverage-only)"
+    exit 0
+fi
 
 # 1a. Build and verify zero third-party Go dependencies.
 step "1a. go build ./..., go list -m all, and zero go.sum"
@@ -157,7 +220,7 @@ fi
 echo "OK: go build, single module (${mods}), zero go.sum"
 
 # 1b. Compile smoke binary in temp dir (0 leftovers in Colab/).
-step "1b. compile smoke binary fibcolab"
+step "1b. compile smoke binary fibcolab (version=${VERSION})"
 SMOKE_BIN="${tmp_gate_dir}/fibcolab"
 go build "${BUILD_ARGS[@]}" -trimpath -o "${SMOKE_BIN}" ./cmd/fibcolab
 echo "OK: compiled ${SMOKE_BIN}"
@@ -169,14 +232,14 @@ GOOS=windows go vet ./...
 PYTHONDONTWRITEBYTECODE=1 python3 -m py_compile internal/colabcli/embedded/remote_agent.py
 echo "OK: go vet (linux and windows) + py_compile"
 
-# 3. Full test suite with race detector, shuffle, atomic coverage (0 CU)
-step "3. go test -race -shuffle=on -count=1 -covermode=atomic -coverprofile coverage.out ./..."
-go test -p=1 -race -shuffle=on -count=1 -timeout 30m -covermode=atomic -coverprofile coverage.out ./...
+# 3. Full test suite with race detector, shuffle, atomic coverage (0 CU / 0 USD)
+# Includes arch_test, invariants_test, and 0-CU E2E.
+step "3. go test -p=1 -race -shuffle=on -count=1 -covermode=atomic -coverprofile <temp> ./..."
+go test -p=1 -race -shuffle=on -count=1 -timeout 30m -covermode=atomic -coverprofile "${COV_FILE}" ./...
 echo "OK: go test -race -shuffle=on"
 
-# 4. Architecture layering, repository invariants, negative guards, and closed-stderr smoke
-step "4. arch_test, invariants_test, negative guards, and 0-CU binary smoke"
-go test -count=1 ./internal -run '^(TestArchitectureLayering|TestArchitectureLayeringRejectsViolations|TestRepoInvariants|TestInvariantCheckersRejectViolations)$'
+# 4. Compiled binary 0-CU / 0-USD smoke, closed-stderr check, and negative exit-2 witnesses
+step "4. compiled binary 0-CU / 0-USD smoke and negative exit-2 witnesses"
 ver_out="$("${SMOKE_BIN}" version 2>&-)"
 if [ -z "${ver_out}" ]; then
     echo "FAIL: fibcolab version with closed stderr returned empty stdout"
@@ -186,24 +249,67 @@ if printf '%s' "${ver_out}" | grep -q $'\r'; then
     echo "FAIL: fibcolab version emitted CR bytes"
     exit 1
 fi
-plan_out="$("${SMOKE_BIN}" plan 10B --gpu-profile L4 --mode cross-verify --json)"
+
+ver_json="$("${SMOKE_BIN}" version --json)"
+if ! printf '%s' "${ver_json}" | grep -q '"schema_version": "fibcolab-v1"'; then
+    echo "FAIL: fibcolab version --json missing schema_version=fibcolab-v1"
+    exit 1
+fi
+if ! printf '%s' "${ver_json}" | grep -q '"ok": true'; then
+    echo "FAIL: fibcolab version --json missing ok=true"
+    exit 1
+fi
+
+help_out="$("${SMOKE_BIN}" help)"
+if [ -z "${help_out}" ]; then
+    echo "FAIL: fibcolab help returned empty stdout"
+    exit 1
+fi
+
+plan_out="$("${SMOKE_BIN}" plan 10B --gpu-profile L4 --mode cross-verify --sequence pair --json)"
 if ! printf '%s' "${plan_out}" | grep -q '"n": "10000000000"'; then
     echo "FAIL: fibcolab plan 10B JSON missing string-encoded n"
     exit 1
 fi
-echo "OK: arch, invariants, and 0-CU binary smoke (${ver_out})"
-
-# 5. Linter
-step "5. golangci-lint run ./... (${GOLANGCI_LINT})"
-if go run "${GOLANGCI_LINT}" run ./...; then
-    echo "OK: golangci-lint"
-else
-    lint_status=$?
-    echo "FAIL: golangci-lint exited ${lint_status}."
+if ! printf '%s' "${plan_out}" | grep -q '"schema_version": "fibcolab-v1"'; then
+    echo "FAIL: fibcolab plan 10B JSON missing schema_version=fibcolab-v1"
+    exit 1
+fi
+if ! printf '%s' "${plan_out}" | grep -q '"sequence": "pair"'; then
+    echo "FAIL: fibcolab plan 10B JSON missing sequence=pair"
     exit 1
 fi
 
-# 6. Coverage floors (Go strict > 90.0%, >= 95.0% budget and remoteprobe)
+camp_out="$("${SMOKE_BIN}" campaign --provider ssh --profile B --steps 1M --dry-run --json)"
+if ! printf '%s' "${camp_out}" | grep -q '"dry_run": true' || ! printf '%s' "${camp_out}" | grep -q '"ok": true'; then
+    echo "FAIL: fibcolab campaign --dry-run JSON missing ok=true or dry_run=true"
+    exit 1
+fi
+
+check_negative_smoke_exit2 "${SMOKE_BIN}" "tpu-rejected" run 1M --tpu v6e1
+check_negative_smoke_exit2 "${SMOKE_BIN}" "run-no-consent" run 1M --gpu L4
+check_negative_smoke_exit2 "${SMOKE_BIN}" "run-dry-run" run 1M --gpu L4 --dry-run
+check_negative_smoke_exit2 "${SMOKE_BIN}" "session-ssh" session up --provider ssh
+
+echo "OK: compiled binary smoke + 4 negative exit-2 witnesses (${ver_out})"
+
+# 5. Linter (distinguish exit 1 findings vs tool/config error)
+step "5. golangci-lint run ./... (${GOLANGCI_LINT})"
+set +e
+go run "${GOLANGCI_LINT}" run ./...
+lint_status=$?
+set -e
+if [ "${lint_status}" -eq 0 ]; then
+    echo "OK: golangci-lint"
+elif [ "${lint_status}" -eq 1 ]; then
+    echo "FAIL: golangci-lint reported lint findings (exit 1)."
+    exit 1
+else
+    echo "FAIL: golangci-lint tool/config error (exit ${lint_status})."
+    exit "${lint_status}"
+fi
+
+# 6. Coverage floors (Go strict > 90.0%, >= 95.0% budget, remoteprobe, report)
 check_coverage_floor
 
 # 7. Vulnerability scan
@@ -219,9 +325,10 @@ echo ""
 echo "================ summary ================"
 echo "go toolchain:            $(go env GOVERSION)"
 echo "race detector:           ENABLED"
-echo "build/vet/test/coverage: PASS (> ${COVERAGE_FLOOR}% global, >= ${BUDGET_COVERAGE_FLOOR}% budget/remoteprobe, 0 CU)"
-echo "arch/invariants:         PASS"
+echo "build/vet/test/coverage: PASS (> ${COVERAGE_FLOOR}% global, >= ${BUDGET_COVERAGE_FLOOR}% budget/remoteprobe/report, 0 CU)"
+echo "arch/invariants:         PASS (covered in Step 3 under -race)"
 echo "python py_compile:       PASS"
+echo "binary smoke:            PASS (+ 4 negative exit-2 witnesses)"
 echo "lint:                    PASS"
 echo "govulncheck:             PASS"
 echo "========================================"

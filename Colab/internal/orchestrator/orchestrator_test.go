@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -746,8 +747,8 @@ func TestSSHProviderPlanProbeRunAndExitSentinels(t *testing.T) {
 		HourlyRateUSD:    1.0,
 		MaxUSD:           5.0,
 		Timeout:          2 * time.Hour,
+		Checkpoint:       true,
 		CheckpointPolicy: "auto",
-		Resume:           true,
 	})
 	if ExitCodeOf(fErr) != ExitTimeout || failRun == nil || failRun.TeardownNotice == "" || failRun.IOBackendMode != "buffered_fadvise" {
 		t.Fatalf("SSH Run timeout = (%+v, %v), want ExitTimeout + TeardownNotice + buffered_fadvise", failRun, fErr)
@@ -824,6 +825,7 @@ func TestProgressStderrSevenPhasesRelayAndQuietMode(t *testing.T) {
 					Stdout:   `{"ram_total_bytes":68719476736,"ram_avail_bytes":64000000000,"io_backend_mode":"io_uring_direct","punch_hole_ok":true,"io_uring_ok":true}`,
 				}, nil
 			case strings.Contains(joined, "fibcalc"):
+				hasProgress := slices.Contains(argv, "-progress-stderr")
 				for i := 0; i+1 < len(argv); i++ {
 					if argv[i] == "-cert-out" {
 						dst := fc.MapRemotePath(argv[i+1])
@@ -831,10 +833,14 @@ func TestProgressStderrSevenPhasesRelayAndQuietMode(t *testing.T) {
 						_ = os.WriteFile(dst, []byte(sampleCert), 0o600)
 					}
 				}
+				stderrText := "non-worker noise\n"
+				if hasProgress {
+					stderrText += "[worker] phase=doubling step=1/2 elapsed=12ms\n"
+				}
 				return &colabcli.ExecResult{
 					ExitCode: 0,
 					Stdout:   `{"sci":"4.346656e+208"}`,
-					Stderr:   "non-worker noise\n[worker] phase=doubling step=1/2 elapsed=12ms\n",
+					Stderr:   stderrText,
 				}, nil
 			case strings.Contains(joined, "fibtitan") && strings.Contains(joined, "campaign"):
 				for i := 0; i+1 < len(argv); i++ {
@@ -1206,6 +1212,13 @@ func TestBestGPUAllocationSweepA100ShapeAndOrphanReconciliation(t *testing.T) {
 	fcBest := colabcli.NewFakeClient()
 	fcBest.LocalRootDir = t.TempDir()
 	fcBest.SSHHandler = func(_ context.Context, _ string, argv []string) (*colabcli.ExecResult, error) {
+		joined := strings.Join(argv, " ")
+		if strings.Contains(joined, " plan ") {
+			return &colabcli.ExecResult{ExitCode: 0, Stdout: `{"n":1000,"regime":"R1","ok":true}`}, nil
+		}
+		if strings.Contains(joined, " doctor ") {
+			return &colabcli.ExecResult{ExitCode: 0, Stdout: `{"ram_avail_bytes":55834574848,"ok":true}`}, nil
+		}
 		for i := 0; i+1 < len(argv); i++ {
 			if argv[i] == "-cert-out" || argv[i] == "--cert-out" {
 				dst := fcBest.MapRemotePath(argv[i+1])

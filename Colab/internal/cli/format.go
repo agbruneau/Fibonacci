@@ -3,9 +3,62 @@ package cli
 import (
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/agbruneau/Fib/Colab/internal/report"
 )
+
+// sanitizeText neutralizes ANSI CSI escape sequences (ECMA-48 ESC '[' params
+// intermediates final) and ASCII control bytes (< 0x20, 0x7f) so untrusted
+// remote fields cannot inject terminal escapes or break single-line text logs.
+func sanitizeText(s string) string {
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if end, ok := matchANSICSI(s, i); ok {
+			i = end
+			continue
+		}
+		ch := s[i]
+		if ch < 0x20 || ch == 0x7f {
+			b.WriteByte(' ')
+			continue
+		}
+		b.WriteByte(ch)
+	}
+	return b.String()
+}
+
+func matchANSICSI(s string, start int) (int, bool) {
+	if s[start] != 0x1b || start+1 >= len(s) || s[start+1] != '[' {
+		return start, false
+	}
+	j := start + 2
+	for j < len(s) && s[j] >= 0x30 && s[j] <= 0x3f {
+		j++
+	}
+	for j < len(s) && s[j] >= 0x20 && s[j] <= 0x2f {
+		j++
+	}
+	if j < len(s) && s[j] >= 0x40 && s[j] <= 0x7e {
+		return j, true
+	}
+	return start, false
+}
+
+func sanitizeSlice(vals []string) []string {
+	if len(vals) == 0 {
+		return nil
+	}
+	out := make([]string, len(vals))
+	for i, v := range vals {
+		out[i] = sanitizeText(v)
+	}
+	return out
+}
 
 func emitJSON(w io.Writer, v any) error {
 	raw, err := report.MarshalCanonicalJSON(v)
@@ -16,16 +69,36 @@ func emitJSON(w io.Writer, v any) error {
 	return err
 }
 
+func emitVersion(w io.Writer, version, commit, goVersion, rateVersion string, asJSON bool) error {
+	if asJSON {
+		return emitJSON(w, report.VersionReport{
+			SchemaVersion: report.SchemaVersion,
+			Version:       version,
+			Commit:        commit,
+			GoVersion:     goVersion,
+			RateVersion:   rateVersion,
+			OK:            true,
+		})
+	}
+	_, err := fmt.Fprintf(w, "fibcolab %s (commit %s)\n", sanitizeText(version), sanitizeText(commit))
+	return err
+}
+
 func emitAuthCheck(w io.Writer, rep *report.AuthCheckReport, asJSON bool) error {
 	if asJSON {
 		return emitJSON(w, rep)
 	}
-	_, err := fmt.Fprintf(w, "auth-check: ok=%t bin=%s version=%s auth=%s email=%s balance_cu=%.2f active=%d orphans=%d\n",
-		rep.OK, rep.ColabBin, rep.ColabVersion, rep.AuthMode, rep.Email, rep.UsageBalanceCU, len(rep.Sessions), len(rep.OrphanSessions))
-	if rep.RemediationHint != "" {
-		_, _ = fmt.Fprintf(w, "remediation: %s\n", rep.RemediationHint)
+	if _, err := fmt.Fprintf(w, "auth-check: ok=%t bin=%s version=%s auth=%s email=%s balance_cu=%.2f active=%d orphans=%d\n",
+		rep.OK, sanitizeText(rep.ColabBin), sanitizeText(rep.ColabVersion), sanitizeText(rep.AuthMode),
+		sanitizeText(rep.Email), rep.UsageBalanceCU, len(rep.Sessions), len(rep.OrphanSessions)); err != nil {
+		return err
 	}
-	return err
+	if rep.RemediationHint != "" {
+		if _, err := fmt.Fprintf(w, "remediation: %s\n", sanitizeText(rep.RemediationHint)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func emitPlan(w io.Writer, rep *report.PlanReport, asJSON bool) error {
@@ -34,35 +107,61 @@ func emitPlan(w io.Writer, rep *report.PlanReport, asJSON bool) error {
 	}
 	seqSuffix := ""
 	if rep.Sequence != "" {
-		seqSuffix = fmt.Sprintf(" sequence=%s lucas_bitlen=%d lucas_limbs=%d", rep.Sequence, rep.LucasBitlen, rep.LucasLimbs)
+		seqSuffix = fmt.Sprintf(" sequence=%s lucas_bitlen=%d lucas_limbs=%d", sanitizeText(rep.Sequence), rep.LucasBitlen, rep.LucasLimbs)
 	}
 	var err error
 	if rep.Provider == "ssh" {
-		_, err = fmt.Fprintf(w, "plan N=%d provider=ssh mode=%s%s profile=%s regime=%s strategy=%s bitlen=%d limbs=%d fibc_bytes=%d peak_ram=%d peak_disk=%d timeout=%ds est_max_usd=%.4f feasible=%t\n",
-			rep.N, rep.Mode, seqSuffix, rep.GPUProfile, rep.Regime, rep.Strategy, rep.Bitlen, rep.Limbs, rep.ResultBytes, rep.PeakRAMBytes, rep.PeakDiskBytes, rep.DerivedTimeoutSec, rep.EstimatedMaxUSD, rep.Feasible)
+		estUSD := "unrated"
+		if rep.HourlyRateUSD > 0 {
+			estUSD = fmt.Sprintf("%.4f", rep.EstimatedMaxUSD)
+		}
+		_, err = fmt.Fprintf(w, "plan N=%d provider=ssh mode=%s%s profile=%s regime=%s strategy=%s bitlen=%d limbs=%d fibc_bytes=%d peak_ram=%d peak_disk=%d timeout=%ds est_max_usd=%s feasible=%t\n",
+			rep.N, sanitizeText(rep.Mode), seqSuffix, sanitizeText(rep.GPUProfile), sanitizeText(rep.Regime),
+			sanitizeText(rep.Strategy), rep.Bitlen, rep.Limbs, rep.ResultBytes, rep.PeakRAMBytes, rep.PeakDiskBytes,
+			rep.DerivedTimeoutSec, estUSD, rep.Feasible)
 	} else {
-		_, err = fmt.Fprintf(w, "plan N=%d mode=%s%s profile=%s regime=%s strategy=%s bitlen=%d limbs=%d fibc_bytes=%d peak_ram=%d peak_disk=%d timeout=%ds est_max_cu=%.4f feasible=%t\n",
-			rep.N, rep.Mode, seqSuffix, rep.GPUProfile, rep.Regime, rep.Strategy, rep.Bitlen, rep.Limbs, rep.ResultBytes, rep.PeakRAMBytes, rep.PeakDiskBytes, rep.DerivedTimeoutSec, rep.EstimatedMaxCU, rep.Feasible)
+		estCU := "unmeasured"
+		if rep.BurnRateCUHour > 0 {
+			estCU = fmt.Sprintf("%.4f", rep.EstimatedMaxCU)
+		}
+		_, err = fmt.Fprintf(w, "plan N=%d mode=%s%s profile=%s regime=%s strategy=%s bitlen=%d limbs=%d fibc_bytes=%d peak_ram=%d peak_disk=%d timeout=%ds est_max_cu=%s feasible=%t\n",
+			rep.N, sanitizeText(rep.Mode), seqSuffix, sanitizeText(rep.GPUProfile), sanitizeText(rep.Regime),
+			sanitizeText(rep.Strategy), rep.Bitlen, rep.Limbs, rep.ResultBytes, rep.PeakRAMBytes, rep.PeakDiskBytes,
+			rep.DerivedTimeoutSec, estCU, rep.Feasible)
+	}
+	if err != nil {
+		return err
 	}
 	for _, warn := range rep.Warnings {
-		_, _ = fmt.Fprintf(w, "warn: %s\n", warn)
+		if _, wErr := fmt.Fprintf(w, "warn: %s\n", sanitizeText(warn)); wErr != nil {
+			return wErr
+		}
 	}
 	if rep.Reason != "" {
-		_, _ = fmt.Fprintf(w, "reason: %s\n", rep.Reason)
+		if _, rErr := fmt.Fprintf(w, "reason: %s\n", sanitizeText(rep.Reason)); rErr != nil {
+			return rErr
+		}
 	}
-	return err
+	return nil
 }
 
 func emitProbe(w io.Writer, rep *report.ProbeReport, asJSON bool) error {
 	if asJSON {
 		return emitJSON(w, rep)
 	}
-	_, err := fmt.Fprintf(w, "probe session=%s gpu=%s (%s cc=%s) ram_avail=%d tmp_fs=%s tmp_free=%d nvcc=%q avx2=%t bmi2=%t io_uring=%t punch_hole=%t io_backend=%s arch=%s stopped=%t ok=%t\n",
-		rep.Session, rep.GPUTier, rep.GPUName, rep.GPUComputeCap, rep.RAMAvailBytes, rep.TmpFSType, rep.TmpFreeBytes, rep.NVCCVersion, rep.AVX2, rep.BMI2, rep.IOUringOK, rep.PunchHoleOK, rep.IOBackendMode, rep.RemoteArch, rep.SessionStopped, rep.OK)
-	if rep.TeardownNotice != "" {
-		_, _ = fmt.Fprintf(w, "notice: %s\n", rep.TeardownNotice)
+	if _, err := fmt.Fprintf(w, "probe session=%s gpu=%s (%s cc=%s) ram_avail=%d tmp_fs=%s tmp_free=%d nvcc=%q avx2=%t bmi2=%t io_uring=%t punch_hole=%t io_backend=%s arch=%s stopped=%t ok=%t\n",
+		sanitizeText(rep.Session), sanitizeText(rep.GPUTier), sanitizeText(rep.GPUName), sanitizeText(rep.GPUComputeCap),
+		rep.RAMAvailBytes, sanitizeText(rep.TmpFSType), rep.TmpFreeBytes, sanitizeText(rep.NVCCVersion),
+		rep.AVX2, rep.BMI2, rep.IOUringOK, rep.PunchHoleOK, sanitizeText(rep.IOBackendMode), sanitizeText(rep.RemoteArch),
+		rep.SessionStopped, rep.OK); err != nil {
+		return err
 	}
-	return err
+	if rep.TeardownNotice != "" {
+		if _, err := fmt.Fprintf(w, "notice: %s\n", sanitizeText(rep.TeardownNotice)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func emitRun(w io.Writer, rep *report.RunReport, asJSON bool) error {
@@ -70,21 +169,29 @@ func emitRun(w io.Writer, rep *report.RunReport, asJSON bool) error {
 		return emitJSON(w, rep)
 	}
 	var err error
+	cmd := sanitizeText(rep.Command)
+	status := sanitizeText(rep.ProofStatus)
+	sess := sanitizeText(rep.Session)
 	switch rep.Sequence {
 	case "lucas":
 		_, err = fmt.Fprintf(w, "%s L(%d) = %s (status=%s, lucc_sha256=%s, ed25519=%t, session=%s, stopped=%t, purged=%t)\n",
-			rep.Command, rep.N, rep.LucasSci, rep.ProofStatus, rep.LUCCSHA256, rep.Ed25519Verified, rep.Session, rep.SessionStopped, rep.RemotePurged)
+			cmd, rep.N, sanitizeText(rep.LucasSci), status, sanitizeText(rep.LUCCSHA256), rep.Ed25519Verified, sess, rep.SessionStopped, rep.RemotePurged)
 	case "pair":
 		_, err = fmt.Fprintf(w, "%s F(%d) = %s, L(%d) = %s (status=%s, fibc_sha256=%s, lucc_sha256=%s, ed25519=%t, session=%s, stopped=%t, purged=%t)\n",
-			rep.Command, rep.N, rep.Sci, rep.N, rep.LucasSci, rep.ProofStatus, rep.FIBCSHA256, rep.LUCCSHA256, rep.Ed25519Verified, rep.Session, rep.SessionStopped, rep.RemotePurged)
+			cmd, rep.N, sanitizeText(rep.Sci), rep.N, sanitizeText(rep.LucasSci), status, sanitizeText(rep.FIBCSHA256), sanitizeText(rep.LUCCSHA256), rep.Ed25519Verified, sess, rep.SessionStopped, rep.RemotePurged)
 	default:
 		_, err = fmt.Fprintf(w, "%s F(%d) = %s (status=%s, fibc_sha256=%s, ed25519=%t, session=%s, stopped=%t, purged=%t)\n",
-			rep.Command, rep.N, rep.Sci, rep.ProofStatus, rep.FIBCSHA256, rep.Ed25519Verified, rep.Session, rep.SessionStopped, rep.RemotePurged)
+			cmd, rep.N, sanitizeText(rep.Sci), status, sanitizeText(rep.FIBCSHA256), rep.Ed25519Verified, sess, rep.SessionStopped, rep.RemotePurged)
+	}
+	if err != nil {
+		return err
 	}
 	if rep.TeardownNotice != "" {
-		_, _ = fmt.Fprintf(w, "notice: %s\n", rep.TeardownNotice)
+		if _, nErr := fmt.Fprintf(w, "notice: %s\n", sanitizeText(rep.TeardownNotice)); nErr != nil {
+			return nErr
+		}
 	}
-	return err
+	return nil
 }
 
 func emitCampaign(w io.Writer, rep *report.CampaignReport, asJSON bool) error {
@@ -93,17 +200,24 @@ func emitCampaign(w io.Writer, rep *report.CampaignReport, asJSON bool) error {
 	}
 	seqSuffix := ""
 	if rep.Sequence != "" {
-		seqSuffix = " sequence=" + rep.Sequence
+		seqSuffix = " sequence=" + sanitizeText(rep.Sequence)
 	}
-	_, err := fmt.Fprintf(w, "campaign provider=%s profile=%s%s dry_run=%t status=%s steps=%d arch=%s io_backend=%s est_max_usd=%.4f purged=%t ok=%t\n",
-		rep.Provider, rep.Profile, seqSuffix, rep.DryRun, rep.OverallStatus, len(rep.Steps), rep.RemoteArch, rep.IOBackendMode, rep.EstimatedMaxUSD, rep.RemotePurged, rep.OK)
+	if _, err := fmt.Fprintf(w, "campaign provider=%s profile=%s%s dry_run=%t status=%s steps=%d arch=%s io_backend=%s est_max_usd=%.4f purged=%t ok=%t\n",
+		sanitizeText(rep.Provider), sanitizeText(rep.Profile), seqSuffix, rep.DryRun, sanitizeText(rep.OverallStatus),
+		len(rep.Steps), sanitizeText(rep.RemoteArch), sanitizeText(rep.IOBackendMode), rep.EstimatedMaxUSD, rep.RemotePurged, rep.OK); err != nil {
+		return err
+	}
 	if rep.Reason != "" {
-		_, _ = fmt.Fprintf(w, "reason: %s\n", rep.Reason)
+		if _, err := fmt.Fprintf(w, "reason: %s\n", sanitizeText(rep.Reason)); err != nil {
+			return err
+		}
 	}
 	if rep.TeardownNotice != "" {
-		_, _ = fmt.Fprintf(w, "notice: %s\n", rep.TeardownNotice)
+		if _, err := fmt.Fprintf(w, "notice: %s\n", sanitizeText(rep.TeardownNotice)); err != nil {
+			return err
+		}
 	}
-	return err
+	return nil
 }
 
 func emitSession(w io.Writer, rep *report.SessionReport, asJSON bool) error {
@@ -112,72 +226,14 @@ func emitSession(w io.Writer, rep *report.SessionReport, asJSON bool) error {
 	}
 	switch rep.Action {
 	case "url":
-		_, err := fmt.Fprintf(w, "%s\n", rep.URL)
+		_, err := fmt.Fprintf(w, "%s\n", sanitizeText(rep.URL))
 		return err
 	case "stop":
-		_, err := fmt.Fprintf(w, "stop: stopped=%v failed=%v ok=%t\n", rep.StoppedSessions, rep.FailedSessions, rep.OK)
+		_, err := fmt.Fprintf(w, "stop: stopped=%v failed=%v ok=%t\n", sanitizeSlice(rep.StoppedSessions), sanitizeSlice(rep.FailedSessions), rep.OK)
 		return err
 	default:
 		_, err := fmt.Fprintf(w, "session %s: session=%s endpoint=%s active=%d ok=%t\n",
-			rep.Action, rep.Session, rep.Endpoint, len(rep.Sessions), rep.OK)
+			sanitizeText(rep.Action), sanitizeText(rep.Session), sanitizeText(rep.Endpoint), len(rep.Sessions), rep.OK)
 		return err
 	}
-}
-
-func printHelp(w io.Writer) {
-	const helpText = `fibcolab - External on-demand Google Colab & SSH VM orchestrator for CPU/ (fibcalc) and GPU/ (fibtitan)
-
-Usage:
-  fibcolab auth-check [--auth adc|oauth2] [--lease-file <path>] [--json]
-  fibcolab plan <N> [--provider colab|ssh] [--sequence fib|lucas|pair] [--gpu-profile T4|L4|A100-40|A100-80|H100-80|G4-96|CPU] [--mode gpu|cpu|cross-verify] [--json]
-  fibcolab probe [--provider colab|ssh] --gpu <tier> --yes-spend-cu [--max-cu <float>] [--json]
-  fibcolab run <N> [--provider colab|ssh] [--sequence fib|lucas|pair] [--gpu <tier>] [--mode gpu|cpu] [budget flags] [flags]
-  fibcolab cross-verify <N> [--provider colab|ssh] [--sequence fib|lucas|pair] [--gpu <tier>] [--remote-fibc-verify] [budget flags] [flags]
-  fibcolab campaign --provider ssh [--sequence fib|lucas|pair] [--profile A|B] [--dry-run] [--yes-spend-usd --hourly-rate-usd <usd/h> --max-usd <usd>] [flags]
-  fibcolab session <up|status|url|stop> [-s <session>] [flags]
-  fibcolab stop <-s <session|endpoint> | --orphans | --all> [--json]
-  fibcolab version | -v | --version
-  fibcolab help | -h | --help
-
-Key Flags:
-  --provider <colab|ssh>             Remote backend transport (default: colab)
-  --sequence <fib|lucas|pair>        Sequence mode: F(N) (fib, default), L(N) (lucas, LUCC v1 / TitanCert v1.2), or both (pair)
-  --gpu <best|none|T4|L4|G4|A100|H100> Strict GPU tier allowlist ("best"/"auto" sweeps H100->G4->A100->L4->T4 within --max-cu; --tpu rejected)
-  --yes-spend-cu                     Explicit consent required before allocating any Colab VM
-  --max-cu <float>                   Worst-case Compute Unit ceiling in (0, 50] (default: 10.0)
-  --burn-rate <float>                Explicit CU/h burn rate (required for unmeasured tiers T4/G4/H100/none)
-  --ssh-host <host|ip>               Remote SSH hostname or IP literal (required on --provider ssh)
-  --ssh-port <1..65535>              Remote SSH port (default: 22)
-  --ssh-user <user>                  Remote POSIX SSH username (required on --provider ssh)
-  --ssh-key <path>                   Absolute path to 0600 private key (required on --provider ssh)
-  --ssh-known-hosts <path>           Optional explicit known_hosts file (StrictHostKeyChecking=yes always enforced)
-  --remote-work-dir <posix-path>     Remote non-tmpfs work directory on SSH VM (default: /var/tmp/fibcolab)
-  --yes-spend-usd                    Explicit consent required before opening any --provider ssh connection
-  --hourly-rate-usd <float>          Mandatory finite USD/h VM rate on --provider ssh
-  --max-usd <float>                  Worst-case USD ceiling in (0, 100.0] on --provider ssh (default: 5.00)
-  --timeout <duration>               Timeout ceiling: (0, 50m] on Colab, (0, 12h] per run/step on SSH
-  --campaign-timeout <duration>      Global campaign timeout ceiling in (0, 24h] on --provider ssh
-  --profile <A|B>                    Campaign profile for fibcolab campaign (default: B)
-  --steps <N1,N2,...>                Optional comma-separated index override for fibcolab campaign
-  --dry-run                          Evaluate campaign plan offline at 0 USD without SSH connection
-  --max-tbw-gib <uint64>             Optional TBW budget ceiling passed to fibtitan campaign
-  --min-nvme-gbs <float>             Optional minimum NVMe throughput floor passed to fibtitan campaign
-  --out-dir <path>                   Local directory to persist pulled campaign report and TitanCert v1.1/v1.2 files
-  --checkpoint / --checkpoint-policy Enable OOC checkpointing (auto|half|quarter|all|off)
-  --resume                           Resume from preserved checkpoints under <remote-work-dir>/<run_id>/ckpt
-  --merkle-chunk <0|1M..64M>         RFC 6962 Merkle chunk size propagated to both engines (default: 16M)
-  --challenge-primes <16..32>        Interactive 63-bit challenge prime count (default: 16; 32 in cross-verify)
-  -p, --precision <1..34>            Scientific notation significant digits (default: 7; 34 in cross-verify)
-  --remote-fibc-verify               In cross-verify, run 2-pass sequential .fibc/.lucc verify + SHA-256 check on VM
-  --pull-fibc <path>                 Opt-in .fibc/.lucc download bounded by --max-pull-bytes (default: 64M)
-  --cert-out <path>                  Write local TitanCert v1.1/v1.2 JSON atomically
-  --report-out <path>                Write canonical FibColab JSON report atomically
-  --export-notebook <path>           Export session log via colab log before colab stop
-  --fallback-tier / --fallback-cpu   Cheaper GPU tier fallback on 400/503 / CPU worker fallback on nvcc fail
-  --high-mem                         Request Colab high-RAM machine shape (CPU/T4/A100)
-  --lease-file <path>                Override persistent lease registry path (~/.config/fibcolab/leases.json)
-  --progress-stderr                  Emit [worker] phase progress lines on stderr (also enabled when not --quiet)
-  --json / -q, --quiet               Structured JSON stdout (all uint64 string-encoded) / quiet stderr
-`
-	_, _ = io.WriteString(w, helpText)
 }

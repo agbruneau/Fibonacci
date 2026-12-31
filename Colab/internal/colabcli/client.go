@@ -11,11 +11,15 @@ const (
 	AgentSentinelBegin = "FIBCOLAB_AGENT_BEGIN_7F3A"
 	// AgentSentinelEnd marks the end of framed JSON output from remote_agent.py.
 	AgentSentinelEnd = "FIBCOLAB_AGENT_END_7F3A"
+	// MinColabCLIVersion is the minimum supported google-colab-cli release.
+	MinColabCLIVersion = "0.8.1"
 )
 
 var (
 	// ErrColabNotFound indicates the google-colab-cli binary could not be located.
 	ErrColabNotFound = errors.New("colabcli: colab binary not found")
+	// ErrColabVersionUnsupported indicates google-colab-cli is older than MinColabCLIVersion.
+	ErrColabVersionUnsupported = errors.New("colabcli: google-colab-cli version unsupported")
 	// ErrAuthRequired indicates HTTP 401/403 or missing Colab credentials.
 	ErrAuthRequired = errors.New("colabcli: authentication or scopes invalid")
 	// ErrQuotaUnavailable indicates HTTP 400/503 or accelerator capacity refusal.
@@ -91,16 +95,18 @@ type ExecResult struct {
 // AgentSpec is the JSON payload passed to embedded/remote_agent.py via
 // FIBCOLAB_SPEC_B64 (Colab) or length-prefixed stdin frames (SSH).
 type AgentSpec struct {
-	Op        string   `json:"op"`
-	Argv      []string `json:"argv,omitempty"`
-	Cwd       string   `json:"cwd,omitempty"`
-	Path      string   `json:"path,omitempty"`
-	DataB64   string   `json:"data_b64,omitempty"`
-	Dirs      []string `json:"dirs,omitempty"`
-	ShredDirs []string `json:"shred_dirs,omitempty"`
-	WorkDir   string   `json:"work_dir,omitempty"`
-	MaxBytes  int64    `json:"max_bytes,omitempty"`
-	Mode      uint32   `json:"mode,omitempty"`
+	Op         string   `json:"op"`
+	Argv       []string `json:"argv,omitempty"`
+	Cwd        string   `json:"cwd,omitempty"`
+	Path       string   `json:"path,omitempty"`
+	DataB64    string   `json:"data_b64,omitempty"`
+	Dirs       []string `json:"dirs,omitempty"`
+	ShredDirs  []string `json:"shred_dirs,omitempty"`
+	WorkDir    string   `json:"work_dir,omitempty"`
+	MaxBytes   int64    `json:"max_bytes,omitempty"`
+	Mode       uint32   `json:"mode,omitempty"`
+	Nonce      string   `json:"nonce,omitempty"`
+	TimeoutSec int      `json:"timeout_sec,omitempty"`
 }
 
 // AgentResponse is the sentinel-framed JSON envelope emitted by remote_agent.py.

@@ -29,8 +29,8 @@ La chaîne de build racine ([`Makefile`](../Makefile) : `build`, `check`, `check
 flowchart TB
     L5["Étage 5 — Preuves formelles mathématiques & Mutations (formal/ : Z3 QF_BV 42/42 unsat, TLA+ TLC 3 modèles, 14/14 mutations)"]
     L4["Étage 4 — Interopérabilité croisée & E2E hors-ligne (test-interop CPU x GPU, Playwright Cockpit 10/10 & WASM 5/5)"]
-    L3["Étage 3 — Tests property-based, Fuzzing & Sanitizers natifs (rapid, 15 fuzzers Go, ASan/UBSan 50/50, TSan 9/9, compute-sanitizer)"]
-    L2["Étage 2 — Suites unitaires sous -race & Planchers de couverture bloquants (>= 90 % CPU/Web, > 90 % strict Go/natif, >= 95 % 7 paquets critiques)"]
+    L3["Étage 3 — Tests property-based, Fuzzing & Sanitizers natifs (rapid, 22 fuzzers Go, ASan/UBSan 50/50, TSan 9/9, compute-sanitizer)"]
+    L2["Étage 2 — Suites unitaires sous -race & Planchers de couverture bloquants (>= 90 % CPU/Web, > 90 % strict Go/natif, >= 95 % 8 paquets critiques)"]
     L1["Étage 1 — Policy-as-Code AST & Gardes binaires (4 arch_test.go, verify_invariants.go, verify_docs.go 7/7, 0 zmm, 0 spill PTX, readelf -d)"]
 
     L1 --> L2 --> L3 --> L4 --> L5
@@ -51,13 +51,13 @@ Toute règle architecturale critique est encodée sous forme de vérificateur AS
 
 ### 2.2 Synthèse des métriques de test par module
 
-Les plans de test détaillés des moteurs résident dans [`CPU/docs/TESTING.md`](../CPU/docs/TESTING.md) et [`GPU/docs/TESTING.md`](../GPU/docs/TESTING.md). Les planchers bloquants imposent **`>= 90,0 %`** sur `CPU/` (et `Cockpit/web/` Vitest : `>= 90 %` lignes/instructions/fonctions, `>= 80 %` branches), **`> 90,0 %` strict** sur `GPU/` (Go, C++20, CUDA host), `Colab/` et `Cockpit/` Go, et **`>= 95,0 %`** sur les `7` paquets critiques (`GPU/{fibc,oracle}`, `Colab/{budget,remoteprobe}`, `Cockpit/{domain,artifacts,scheduler}`) :
+Les plans de test détaillés des moteurs et de l'orchestrateur résident dans [`CPU/docs/TESTING.md`](../CPU/docs/TESTING.md), [`GPU/docs/TESTING.md`](../GPU/docs/TESTING.md) et [`Colab/docs/TESTING.md`](../Colab/docs/TESTING.md). Les planchers bloquants imposent **`>= 90,0 %`** sur `CPU/` (et `Cockpit/web/` Vitest : `>= 90 %` lignes/instructions/fonctions, `>= 80 %` branches), **`> 90,0 %` strict** sur `GPU/` (Go, C++20, CUDA host), `Colab/` et `Cockpit/` Go, et **`>= 95,0 %`** sur les `8` paquets critiques (`GPU/{fibc,oracle}`, `Colab/{budget,remoteprobe,report}`, `Cockpit/{domain,artifacts,scheduler}`) :
 
 | Module / Cible | Couverture vérifiée | Fuzzing / PBT / Sanitizers | Portes statiques & Sécurité |
 |---|---|---|---|
 | **`CPU/`** (*FibCalc v6.0.0*) | **`91,1 %`** (`-race`, plancher `>= 90,0 %`) | `10` fuzzers `testing.F` + `2` fichiers `pgregory.net/rapid` (`6` tests : `property_test.go` `5`, `merkle_rapid_test.go` `1`) + parité ASM (`61` noyaux) + `26` vecteurs dorés + `test/e2e` | DAG `9/7`, `golangci-lint@v2.15.0`, `gosec@v2.30.0 -tags purego`, `govulncheck@v1.7.0`, `0 zmm`, `6` cross-builds (`CPU/Makefile` `build-all` : `linux`/`windows`/`darwin` `amd64`+`arm64`) |
 | **`GPU/`** (*FibTitan*) | Go **`93,5–93,7 %`** (`fibc` `95,9 %`, `oracle` `95,4 %`) · C++20 **`93,60 %`** · CUDA host **`91,48 %`** | `3` fuzzers (`11,8M` exéc.) + `12` vecteurs dorés binaires + C++20 ASan/UBSan `50/50` & TSan `9/9` + CUDA host ASan/UBSan `3/3`, device `3/3` (`--full-leaf`) & `compute-sanitizer` `0` erreur | DAG `11/13/4`, `golangci-lint`, `govulncheck`, `0` spill PTX (`300/300`), `readelf -d`, WASM `tsc --checkJs` + Playwright `5/5` |
-| **`Colab/`** (*FibColab*) | Go **`90,8–90,9 %`** (`budget` `98,8 %`, `remoteprobe` `99,7 %`) | Suite E2E locale `0 CU / 0 USD` sous `FakeClient` + validation `py_compile` de `remote_agent.py` | DAG `9/10/5`, `golangci-lint`, `govulncheck`, `ZeroCUAutomatedGates` |
+| **`Colab/`** (*FibColab v1.0.0*) | Go **`93,8–93,9 %`** (`budget` `98,3 %`, `remoteprobe` `99,8 %`, `report` `97,6 %` Win / `95,7 %` WSL2) | `7` fuzzers `testing.F` `0-dep` (`make fuzz-smoke`) + suite E2E locale `0 CU / 0 USD` sous `FakeClient` + validation `py_compile` (Win & Linux) de `remote_agent.py` | DAG `9/10/5`, `golangci-lint`, `govulncheck`, `ZeroCUAutomatedGates`, smoke binaire + `4` témoins `exit 2` |
 | **`Cockpit/`** (*FibCockpit v1.3*) | Go **`91,8–92,0 %`** (`domain` `98,6 %`, `artifacts` `95,3 %`, `scheduler` `97,3 %`) · Web Vitest **`93,81 %`** (`57/57`) | `2` fuzzers `testing.F` `0-dep` (`FuzzNormalizeExitCode`, `FuzzSchedulerStateMachine`) + Playwright E2E `10/10` sur `cockpit.exe -tags embed_web` | DAG `10/22/2`, `golangci-lint`, `govulncheck`, `tsc --noEmit`, ESLint `0` constat, `py_compile` `wsl_supervisor.py` |
 
 ---

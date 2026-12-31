@@ -23,9 +23,12 @@ import (
 const (
 	campaignSchemaVersion        = "fibtitan-campaign-v1"
 	defaultCampaignStepDur       = 2 * time.Hour
+	defaultCampaignMerkleChunk   = "16M"
 	maxCampaignReportPullByte    = 1 << 20 // 1 MiB bounded pull for campaign_report.json
 	maxCampaignCertPullBytes     = 4096    // 4 KiB strict TitanCert v1.1/v1.2-lucas bound (EF-P5-04)
 	maxCampaignPairCertPullBytes = 6144    // 6 KiB strict TitanCert v1.2 pair bound (J6)
+	campaignTBWWriteMultiplier   = 1.5
+	bytesPerGiBFloat             = float64(uint64(1) << 30)
 )
 
 // CampaignRequest configures `fibcolab campaign` (EF-P5-04, SEC-P5-01, ISS-02).
@@ -37,6 +40,7 @@ type CampaignRequest struct {
 	DryRun           bool
 	MaxTBWGiB        uint64
 	MinNVMeGBs       float64
+	MerkleChunk      string
 	OutDir           string
 	ReportOutPath    string
 	RemoteWorkDir    string
@@ -48,6 +52,7 @@ type CampaignRequest struct {
 	MaxUSD           float64
 	StepTimeout      time.Duration
 	CampaignTimeout  time.Duration
+	TTL              time.Duration
 	SessionName      string
 	KeepSession      bool
 	LeafLimbs        uint64
@@ -65,27 +70,46 @@ type rawRemoteCampaignReport struct {
 	StopReason      string                       `json:"stop_reason,omitempty"`
 }
 
+type normalizedCampaign struct {
+	req          CampaignRequest
+	stepIndices  []uint64
+	stepTimeouts []time.Duration
+	campTimeout  time.Duration
+	clampedCap   bool
+}
+
 // Campaign orchestrates `fibtitan campaign` over the generic SSH transport
 // (--provider ssh, --timeout <= 12h per step, --campaign-timeout <= 24h) with
-// FinOps USD/h pre-flight, bounded TitanCert v1.1 pull (<= 4 KiB, 0 .fibc WAN),
-// local Ed25519 re-verification, and D-08 remote purge (EF-P5-04).
+// FinOps USD/h pre-flight, bounded TitanCert v1.1/v1.2 pull (<= 4/6 KiB, 0 .fibc WAN),
+// local Ed25519 + (N, Sequence) re-verification, atomic publish-after-verify,
+// and D-08 remote purge (EF-P5-04).
 func (o *Orchestrator) Campaign(ctx context.Context, req CampaignRequest) (*report.CampaignReport, error) {
 	start := time.Now()
-	norm, stepIndices, stepTimeouts, campTimeout, err := normalizeCampaignRequest(req, o.isSSH(req.Provider))
+	nc, err := normalizeCampaignRequest(req, o.isSSH(req.Provider))
 	if err != nil {
 		return nil, err
 	}
-
-	if norm.DryRun {
-		return o.runCampaignDryRun(norm, stepIndices, stepTimeouts, campTimeout, start)
+	norm := nc.req
+	if nc.clampedCap {
+		o.logf("warn: sum of campaign step timeouts (%d * %s) exceeds 24h cap; clamping campaign timeout to %s\n",
+			len(nc.stepTimeouts), norm.StepTimeout, budget.MaxSSHCampaignTimeout)
 	}
 
+	if norm.DryRun {
+		return o.runCampaignDryRun(norm, nc.stepIndices, nc.stepTimeouts, nc.campTimeout, start)
+	}
+
+	effTTL, ttlErr := resolveEffectiveKeepSessionTTL(norm.KeepSession, norm.StepTimeout, norm.TTL, true)
+	if ttlErr != nil {
+		return nil, WithExitCode(ExitUsage, ttlErr)
+	}
 	uRes, err := budget.CheckBudgetUSD(budget.CheckUSDRequest{
 		YesSpendUSD:     norm.YesSpendUSD,
 		HourlyRateUSD:   norm.HourlyRateUSD,
 		MaxUSD:          norm.MaxUSD,
-		StepTimeouts:    stepTimeouts,
-		CampaignTimeout: campTimeout,
+		TTL:             effTTL,
+		StepTimeouts:    nc.stepTimeouts,
+		CampaignTimeout: nc.campTimeout,
 	})
 	if err != nil {
 		return nil, WithExitCode(ExitUsage, err)
@@ -104,13 +128,14 @@ func (o *Orchestrator) Campaign(ctx context.Context, req CampaignRequest) (*repo
 		ReusePrebuilt: true,
 	})
 	if err != nil {
-		return nil, WithExitCode(ExitRuntimeIO, err)
+		return nil, WithExitCode(exitCodeForOp(err, ExitRuntimeIO), err)
 	}
 
 	kp, err := generateEphemeralKeypair(localStage)
 	if err != nil {
 		return nil, WithExitCode(ExitRuntimeIO, err)
 	}
+	defer clear(kp.Seed)
 
 	runCtx, cancel := context.WithTimeout(ctx, uRes.EffectiveTimeout)
 	defer cancel()
@@ -123,6 +148,7 @@ func (o *Orchestrator) Campaign(ctx context.Context, req CampaignRequest) (*repo
 		GPUTier:       "none",
 		KeepSession:   norm.KeepSession,
 		ReuseExisting: norm.SessionName != "",
+		TTL:           effTTL,
 	})
 	if err != nil {
 		return nil, err
@@ -133,22 +159,27 @@ func (o *Orchestrator) Campaign(ctx context.Context, req CampaignRequest) (*repo
 	}
 
 	rep := &report.CampaignReport{
-		SchemaVersion:   campaignSchemaVersion,
-		Provider:        ProviderSSH,
-		Profile:         norm.Profile,
-		DryRun:          false,
-		Session:         lease.SessionName,
-		Endpoint:        lease.Endpoint,
-		Transport:       "ssh",
-		HourlyRateUSD:   uRes.HourlyRateUSD,
-		EstimatedMaxUSD: uRes.EstimatedMaxUSD,
-		TeardownNotice:  report.DefaultSSHTeardownNotice,
+		ReportSchemaVersion: report.SchemaVersion,
+		SchemaVersion:       campaignSchemaVersion,
+		Provider:            ProviderSSH,
+		Profile:             norm.Profile,
+		DryRun:              false,
+		Session:             lease.SessionName,
+		Endpoint:            lease.Endpoint,
+		Transport:           "ssh",
+		HourlyRateUSD:       uRes.HourlyRateUSD,
+		EstimatedMaxUSD:     uRes.EstimatedMaxUSD,
+		TeardownNotice:      report.DefaultSSHTeardownNotice,
 	}
 	if norm.Sequence != remoteprobe.SequenceFib {
 		rep.Sequence = norm.Sequence
 	}
 
-	execErr := o.executeCampaignInLease(runCtx, lease, norm, stepIndices, hostArts, kp, localStage, workDir, start, rep)
+	execErr := o.executeCampaignInLease(runCtx, lease, norm, nc.stepIndices, hostArts, kp, localStage, workDir, start, rep)
+	return finalizeCampaignOutput(rep, lease, start, norm, execErr)
+}
+
+func finalizeCampaignOutput(rep *report.CampaignReport, lease *SessionLease, start time.Time, norm CampaignRequest, execErr error) (*report.CampaignReport, error) {
 	rep.SessionStopped = lease.Stopped
 	rep.RemotePurged = lease.Purged
 	rep.ElapsedMS = uint64(max(int64(0), time.Since(start).Milliseconds()))
@@ -167,15 +198,18 @@ func (o *Orchestrator) Campaign(ctx context.Context, req CampaignRequest) (*repo
 	return rep, nil
 }
 
-func normalizeCampaignRequest(req CampaignRequest, sshMode bool) (norm CampaignRequest, stepIndices []uint64, stepTimeouts []time.Duration, campTimeout time.Duration, err error) {
+func normalizeCampaignRequest(req CampaignRequest, sshMode bool) (normalizedCampaign, error) {
 	if !sshMode {
-		return req, nil, nil, 0, WithExitCode(ExitUsage, errors.New("campaign requires --provider ssh (Colab 50m proxy cap cannot host multi-step OOC campaigns)"))
+		return normalizedCampaign{}, WithExitCode(ExitUsage, errors.New("campaign requires --provider ssh (Colab 50m proxy cap cannot host multi-step OOC campaigns)"))
 	}
-	norm = req
+	if req.Resume {
+		return normalizedCampaign{}, WithExitCode(ExitUsage, errors.New("campaign does not support --resume (fibtitan campaign manages per-step checkpoints independently)"))
+	}
+	norm := req
 	norm.Provider = ProviderSSH
 	seq, seqErr := remoteprobe.NormalizeSequence(req.Sequence)
 	if seqErr != nil {
-		return norm, nil, nil, 0, WithExitCode(ExitUsage, seqErr)
+		return normalizedCampaign{}, WithExitCode(ExitUsage, seqErr)
 	}
 	norm.Sequence = seq
 	norm.Profile = strings.ToUpper(strings.TrimSpace(norm.Profile))
@@ -183,35 +217,56 @@ func normalizeCampaignRequest(req CampaignRequest, sshMode bool) (norm CampaignR
 		norm.Profile = "B"
 	}
 	if norm.Profile != "A" && norm.Profile != "B" {
-		return norm, nil, nil, 0, WithExitCode(ExitUsage, fmt.Errorf("invalid --profile %q (allowed: A, B)", req.Profile))
+		return normalizedCampaign{}, WithExitCode(ExitUsage, fmt.Errorf("invalid --profile %q (allowed: A, B)", req.Profile))
+	}
+	if strings.TrimSpace(norm.MerkleChunk) == "" {
+		norm.MerkleChunk = defaultCampaignMerkleChunk
 	}
 	if norm.MaxUSD == 0 {
 		norm.MaxUSD = budget.DefaultMaxUSD
 	}
+	stepIndices, err := resolveCampaignSteps(norm.Profile, norm.Steps)
+	if err != nil {
+		return normalizedCampaign{}, WithExitCode(ExitUsage, err)
+	}
+	stepTimeouts, campTimeout, clampedCap, err := resolveCampaignTimeouts(&norm, len(stepIndices))
+	if err != nil {
+		return normalizedCampaign{}, err
+	}
+	return normalizedCampaign{
+		req:          norm,
+		stepIndices:  stepIndices,
+		stepTimeouts: stepTimeouts,
+		campTimeout:  campTimeout,
+		clampedCap:   clampedCap,
+	}, nil
+}
+
+func resolveCampaignTimeouts(norm *CampaignRequest, stepCount int) (stepTimeouts []time.Duration, campTimeout time.Duration, clampedCap bool, err error) {
 	if norm.StepTimeout == 0 {
 		norm.StepTimeout = defaultCampaignStepDur
 	}
 	if vErr := budget.ValidateSSHTimeout(norm.StepTimeout); vErr != nil {
-		return norm, nil, nil, 0, WithExitCode(ExitUsage, vErr)
+		return nil, 0, false, WithExitCode(ExitUsage, vErr)
 	}
-
-	stepIndices, err = resolveCampaignSteps(norm.Profile, norm.Steps)
-	if err != nil {
-		return norm, nil, nil, 0, WithExitCode(ExitUsage, err)
-	}
-	stepTimeouts = make([]time.Duration, len(stepIndices))
-	for i := range stepIndices {
+	stepTimeouts = make([]time.Duration, stepCount)
+	for i := range stepTimeouts {
 		stepTimeouts[i] = norm.StepTimeout
 	}
-
 	campTimeout = norm.CampaignTimeout
 	if campTimeout == 0 {
-		campTimeout = min(time.Duration(len(stepIndices))*norm.StepTimeout, budget.MaxSSHCampaignTimeout)
+		totalSteps := time.Duration(stepCount) * norm.StepTimeout
+		if totalSteps > budget.MaxSSHCampaignTimeout {
+			campTimeout = budget.MaxSSHCampaignTimeout
+			clampedCap = true
+		} else {
+			campTimeout = totalSteps
+		}
 	}
 	if vErr := budget.ValidateSSHCampaignTimeout(campTimeout); vErr != nil {
-		return norm, nil, nil, 0, WithExitCode(ExitUsage, vErr)
+		return nil, 0, false, WithExitCode(ExitUsage, vErr)
 	}
-	return norm, stepIndices, stepTimeouts, campTimeout, nil
+	return stepTimeouts, campTimeout, clampedCap, nil
 }
 
 func resolveCampaignSteps(profile, rawSteps string) ([]uint64, error) {
@@ -279,6 +334,13 @@ func parseCampaignIndex(raw string) (uint64, error) {
 	return lo, nil
 }
 
+func estimateDryRunStepTBWGiB(peakDiskBytes uint64) float64 {
+	if peakDiskBytes == 0 {
+		return 0
+	}
+	return (float64(peakDiskBytes) * campaignTBWWriteMultiplier) / bytesPerGiBFloat
+}
+
 func (o *Orchestrator) runCampaignDryRun(
 	norm CampaignRequest,
 	stepIndices []uint64,
@@ -294,7 +356,9 @@ func (o *Orchestrator) runCampaignDryRun(
 
 	steps := make([]report.CampaignStepSummary, 0, len(stepIndices))
 	allFeasible := true
+	overallStatus := "PASS"
 	firstReason := ""
+	var projectedTBW float64
 	for _, n := range stepIndices {
 		offPlan, pErr := remoteprobe.PlanOffline(remoteprobe.OfflinePlanRequest{
 			N:           n,
@@ -312,11 +376,14 @@ func (o *Orchestrator) runCampaignDryRun(
 			st.Bitlen = offPlan.Bitlen
 			st.PeakRAMBytes = offPlan.PeakRAMBytes
 			st.PeakDiskBytes = offPlan.PeakDiskBytes
+			st.EstimatedTBWGiB = estimateDryRunStepTBWGiB(offPlan.PeakDiskBytes)
+			projectedTBW += st.EstimatedTBWGiB
 			st.Feasible = offPlan.Feasible
 			st.Reason = offPlan.Reason
 		}
 		if pErr != nil {
 			allFeasible = false
+			overallStatus = "FAIL"
 			st.Status = "INFEASIBLE"
 			if firstReason == "" {
 				firstReason = pErr.Error()
@@ -324,27 +391,33 @@ func (o *Orchestrator) runCampaignDryRun(
 		}
 		steps = append(steps, st)
 	}
+	if allFeasible && norm.MaxTBWGiB > 0 && projectedTBW > float64(norm.MaxTBWGiB) {
+		allFeasible = false
+		overallStatus = "ABORT_TBW"
+		firstReason = fmt.Sprintf("projected campaign TBW %.2f GiB exceeds --max-tbw-gib %d", projectedTBW, norm.MaxTBWGiB)
+	}
 
 	rep := &report.CampaignReport{
-		SchemaVersion:   campaignSchemaVersion,
-		Provider:        ProviderSSH,
-		Profile:         norm.Profile,
-		DryRun:          true,
-		Transport:       "offline",
-		HourlyRateUSD:   norm.HourlyRateUSD,
-		EstimatedMaxUSD: estUSD,
-		Steps:           steps,
-		OverallStatus:   "PASS",
-		ElapsedMS:       uint64(max(int64(0), time.Since(start).Milliseconds())),
-		TeardownNotice:  report.DefaultSSHTeardownNotice,
-		OK:              allFeasible,
-		Reason:          firstReason,
+		ReportSchemaVersion: report.SchemaVersion,
+		SchemaVersion:       campaignSchemaVersion,
+		Provider:            ProviderSSH,
+		Profile:             norm.Profile,
+		DryRun:              true,
+		Transport:           "offline",
+		HourlyRateUSD:       norm.HourlyRateUSD,
+		EstimatedMaxUSD:     estUSD,
+		ProjectedTBWGiB:     projectedTBW,
+		Steps:               steps,
+		OverallStatus:       overallStatus,
+		ElapsedMS:           uint64(max(int64(0), time.Since(start).Milliseconds())),
+		TeardownNotice:      report.DefaultSSHTeardownNotice,
+		OK:                  allFeasible,
+		Reason:              firstReason,
 	}
 	if norm.Sequence != remoteprobe.SequenceFib {
 		rep.Sequence = norm.Sequence
 	}
 	if !allFeasible {
-		rep.OverallStatus = "FAIL"
 		return rep, WithExitCode(ExitRuntimeIO, errors.New(firstReason))
 	}
 	if err := persistCampaignReport(norm, rep); err != nil {
@@ -382,14 +455,14 @@ func (o *Orchestrator) executeCampaignInLease(
 		BuildEngines: needNative,
 	})
 	if err != nil {
-		return WithExitCode(ExitRuntimeIO, err)
+		return WithExitCode(exitCodeForOp(err, ExitRuntimeIO), err)
 	}
 	o.emitProgress("bundle", 2, 6, start)
 
 	spillDir := lease.RemoteTmpDir + "/spill"
 	ckptDir := lease.RemoteTmpDir + "/ckpt"
 	outDir := lease.RemoteTmpDir + "/out"
-	dp, vm, err := o.prepareRemoteCampaignEnv(ctx, lease, req, linuxArts, spillDir, ckptDir, outDir, workDir, needNative)
+	dp, vm, err := o.prepareRemoteCampaignEnv(ctx, lease, req, stepIndices, linuxArts, spillDir, ckptDir, outDir, workDir, needNative)
 	if err != nil {
 		return err
 	}
@@ -398,15 +471,20 @@ func (o *Orchestrator) executeCampaignInLease(
 
 	remoteSeed := lease.RemoteShmDir + "/ed25519.seed"
 	if err := o.writeRemoteSecret(ctx, lease.SessionName, remoteSeed, kp.Seed); err != nil {
+		clear(kp.Seed)
 		return err
 	}
+	clear(kp.Seed)
 
-	args := buildRemoteCampaignArgs(dp, req, spillDir, ckptDir, outDir, remoteSeed)
+	args := buildRemoteCampaignArgs(ctx, dp, req, spillDir, ckptDir, outDir, remoteSeed)
 	res, tr, execErr := o.execRemote(ctx, lease.SessionName, args, dp.Transport)
 	dp.Transport = tr
 	rep.Transport = dp.Transport
 	if execErr != nil || res.ExitCode != 0 {
 		lease.PreserveCheckpoints = true
+		collectCtx, collectCancel := context.WithTimeout(context.Background(), partialCollectTimeout)
+		_ = o.collectAndVerifyCampaignArtifacts(collectCtx, lease, req, outDir, stdoutOrEmpty(res), hostArts.FibtitanPath, kp.PubPath, localStage, rep)
+		collectCancel()
 		o.shredRemoteDir(ctx, lease.SessionName, lease.RemoteShmDir, workDir)
 		if execErr != nil {
 			return WithExitCode(ExitCodeOf(execErr), execErr)
@@ -421,12 +499,12 @@ func (o *Orchestrator) executeCampaignInLease(
 	}
 	o.emitProgress("verify", 5, 6, start)
 
-	resp, pErr := o.Client.RunExec(ctx, lease.SessionName, colabcli.AgentSpec{
+	resp, pErr := o.Client.RunExec(ctx, lease.SessionName, buildAgentSpecWithDeadline(ctx, colabcli.AgentSpec{
 		Op:        "purge",
 		WorkDir:   lease.RemoteWorkDir,
 		ShredDirs: []string{lease.RemoteShmDir},
 		Dirs:      []string{lease.RemoteTmpDir},
-	})
+	}))
 	if pErr == nil && resp != nil && resp.RC == 0 && resp.Residual == 0 {
 		lease.Purged = true
 	}
@@ -445,53 +523,66 @@ func campaignNeedsNative(steps []uint64, leafLimbs uint64) bool {
 	return false
 }
 
+func maxStepIndex(steps []uint64) uint64 {
+	var maxN uint64
+	for _, n := range steps {
+		if n > maxN {
+			maxN = n
+		}
+	}
+	return maxN
+}
+
 func (o *Orchestrator) prepareRemoteCampaignEnv(
 	ctx context.Context,
 	lease *SessionLease,
 	req CampaignRequest,
+	stepIndices []uint64,
 	linuxArts *bundle.LinuxArtifacts,
 	spillDir, ckptDir, outDir, workDir string,
 	needNative bool,
 ) (*deployedPaths, *remoteprobe.VMInfo, error) {
-	dp, err := o.deployAndBuild(ctx, lease.SessionName, linuxArts, nil, false, false, false, "ssh", true, workDir)
+	dp, err := o.deployRemoteBinaries(ctx, lease.SessionName, linuxArts, true, workDir)
 	if err != nil {
 		return nil, nil, err
 	}
-	vm, err := o.probeVMInfo(ctx, lease.SessionName, dp.FibtitanPath, spillDir, workDir, 0, &dp.Transport)
+	dp.SpillDir = spillDir
+
+	targetN := maxStepIndex(stepIndices)
+	vm, err := o.probeVMInfo(ctx, lease.SessionName, dp.FibtitanPath, spillDir, workDir, targetN, req.Sequence, req.CheckpointPolicy, &dp.Transport)
 	if err != nil {
 		return nil, nil, err
 	}
-	preferCUDA := resolvePreferCUDA("gpu", lease.GPUTier, vm, true)
-	if vm != nil && vm.Extra != nil {
-		if bad, reason := remoteprobe.IsUnsafeSpillFS(vm.Extra.WorkFSType, "", workDir); bad {
-			return nil, nil, WithExitCode(ExitRuntimeIO, errors.New(reason))
-		}
+	if vErr := o.validateAndBuildRemoteEngine(ctx, lease, dp, vm, targetN, req.Sequence, "gpu", linuxArts.EnginesTarGzPath, needNative, req.FallbackCPU, false, true); vErr != nil {
+		return nil, nil, vErr
 	}
-	if needNative {
-		built, bErr := o.buildRemoteNativeWorker(ctx, lease.SessionName, linuxArts.EnginesTarGzPath, dp, vm, preferCUDA, req.FallbackCPU)
-		if bErr != nil {
-			return nil, nil, bErr
-		}
-		dp.EngineBuilt = built
+	if mErr := o.mkdirRemote(ctx, lease.SessionName, []string{spillDir, ckptDir, outDir}, "remote campaign dirs", dp); mErr != nil {
+		return nil, nil, mErr
 	}
-	_, tr, mErr := o.execRemote(ctx, lease.SessionName, []string{"mkdir", "-p", spillDir, ckptDir, outDir}, dp.Transport)
-	if mErr != nil {
-		return nil, nil, WithExitCode(ExitRuntimeIO, fmt.Errorf("create remote campaign dirs: %w", mErr))
-	}
-	dp.Transport = tr
 	return dp, vm, nil
 }
 
-func buildRemoteCampaignArgs(dp *deployedPaths, req CampaignRequest, spillDir, ckptDir, outDir, remoteSeed string) []string {
+func buildRemoteCampaignArgs(ctx context.Context, dp *deployedPaths, req CampaignRequest, spillDir, ckptDir, outDir, remoteSeed string) []string {
+	engine := "auto"
+	if dp.EngineBuilt != "" {
+		engine = dp.EngineBuilt
+	}
+	merkleChunk := strings.TrimSpace(req.MerkleChunk)
+	if merkleChunk == "" {
+		merkleChunk = defaultCampaignMerkleChunk
+	}
+	stepTimeout := remainingTimeout(ctx, req.StepTimeout)
 	args := []string{
 		dp.FibtitanPath, "campaign",
 		"--profile", req.Profile,
+		"--engine", engine,
+		"--merkle-chunk", merkleChunk,
 		"--spill-dir", spillDir,
 		"--checkpoint-dir", ckptDir,
 		"--out-dir", outDir,
 		"--sign-key", remoteSeed,
 		"--worker-dir", dp.WorkerDir,
-		"--timeout", req.StepTimeout.String(),
+		"--timeout", stepTimeout.String(),
 		"--json",
 	}
 	if req.Sequence != "" && req.Sequence != remoteprobe.SequenceFib {
@@ -536,7 +627,7 @@ func (o *Orchestrator) collectAndVerifyCampaignArtifacts(
 	if rep.SchemaVersion == "" {
 		rep.SchemaVersion = campaignSchemaVersion
 	}
-	if parsed.Sequence != "" {
+	if rep.Sequence == "" && parsed.Sequence != "" {
 		rep.Sequence = parsed.Sequence
 	}
 	rep.ProjectedTBWGiB = parsed.ProjectedTBWGiB
@@ -545,12 +636,9 @@ func (o *Orchestrator) collectAndVerifyCampaignArtifacts(
 	rep.Steps = parsed.Steps
 	rep.CampaignPayload = json.RawMessage(rawPayload)
 
-	certDestDir := filepath.Join(localStage, "certs")
-	if strings.TrimSpace(req.OutDir) != "" {
-		certDestDir = req.OutDir
-	}
+	publishOutDir := strings.TrimSpace(req.OutDir)
 	for i := range rep.Steps {
-		if err := o.pullAndVerifyStepCert(ctx, lease.SessionName, remoteOutDir, &rep.Steps[i], certDestDir, localFibtitan, localPub, rep); err != nil {
+		if err := o.pullAndVerifyStepCert(ctx, lease.SessionName, remoteOutDir, &rep.Steps[i], localStage, publishOutDir, localFibtitan, localPub, rep); err != nil {
 			return err
 		}
 	}
@@ -576,45 +664,95 @@ func (o *Orchestrator) fetchCampaignReportPayload(ctx context.Context, session, 
 	return []byte(cleaned), nil
 }
 
+func validateRemoteStepCertBaseName(rawCertPath string) (string, error) {
+	normalized := strings.ReplaceAll(strings.TrimSpace(rawCertPath), "\\", "/")
+	if strings.Contains(normalized, "..") {
+		return "", WithExitCode(ExitVerifyFail, fmt.Errorf("invalid remote cert path %q", rawCertPath))
+	}
+	baseName := path.Base(normalized)
+	if baseName == "." || baseName == "/" || baseName == "" {
+		return "", WithExitCode(ExitVerifyFail, fmt.Errorf("invalid remote cert path %q", rawCertPath))
+	}
+	return baseName, nil
+}
+
 func (o *Orchestrator) pullAndVerifyStepCert(
 	ctx context.Context,
 	session, remoteOutDir string,
 	step *report.CampaignStepSummary,
-	certDestDir, localFibtitan, localPub string,
+	localStage, publishOutDir, localFibtitan, localPub string,
 	rep *report.CampaignReport,
 ) error {
 	if strings.TrimSpace(step.CertPath) == "" {
 		return nil
 	}
-	normalized := strings.ReplaceAll(strings.TrimSpace(step.CertPath), "\\", "/")
-	if strings.Contains(normalized, "..") {
-		return WithExitCode(ExitVerifyFail, fmt.Errorf("invalid remote cert path %q", step.CertPath))
+	baseName, err := validateRemoteStepCertBaseName(step.CertPath)
+	if err != nil {
+		return err
 	}
-	baseName := path.Base(normalized)
-	if baseName == "." || baseName == "/" || baseName == "" {
-		return WithExitCode(ExitVerifyFail, fmt.Errorf("invalid remote cert path %q", step.CertPath))
-	}
-	// Always confine certificate pulls strictly inside remoteOutDir (SEC-P5-03).
+	// Confine pulls strictly inside remoteOutDir and stage locally before verification (SEC-P5-03).
 	remoteCertPath := remoteOutDir + "/" + baseName
-	localCertPath := filepath.Join(certDestDir, baseName)
+	stagedCertPath := filepath.Join(localStage, "certs", baseName)
 	maxCertBytes := int64(maxCampaignCertPullBytes)
 	if rep.Sequence == remoteprobe.SequencePair {
 		maxCertBytes = maxCampaignPairCertPullBytes
 	}
-	if err := o.Client.Download(ctx, session, remoteCertPath, localCertPath, maxCertBytes); err != nil {
-		return WithExitCode(ExitRuntimeIO, fmt.Errorf("download step cert %s: %w", baseName, err))
+	if dErr := o.Client.Download(ctx, session, remoteCertPath, stagedCertPath, maxCertBytes); dErr != nil {
+		return WithExitCode(exitCodeForOp(dErr, ExitRuntimeIO), fmt.Errorf("download step cert %s: %w", baseName, dErr))
 	}
-	ver, err := o.verifyLocalCert(ctx, localFibtitan, localCertPath, localPub)
+	certBytes, err := o.verifyStagedStepCert(ctx, stagedCertPath, baseName, step.N, rep.Sequence, maxCertBytes, localFibtitan, localPub)
 	if err != nil {
 		return err
 	}
-	if !ver.Ed25519Verified {
-		return WithExitCode(ExitVerifyFail, fmt.Errorf("step cert %s missing valid Ed25519 signature", baseName))
-	}
 	step.Ed25519Verified = true
 	step.Verified = true
-	step.CertPath = localCertPath
-	rep.CertPaths = append(rep.CertPaths, localCertPath)
+	return publishVerifiedStepCert(step, rep, publishOutDir, baseName, certBytes)
+}
+
+func (o *Orchestrator) verifyStagedStepCert(
+	ctx context.Context,
+	stagedCertPath, baseName string,
+	expectedN uint64,
+	seq string,
+	maxCertBytes int64,
+	localFibtitan, localPub string,
+) ([]byte, error) {
+	certBytes, rErr := readBoundedFile(stagedCertPath, maxCertBytes)
+	if rErr != nil {
+		return nil, WithExitCode(ExitVerifyFail, fmt.Errorf("read staged step cert %s: %w", baseName, rErr))
+	}
+	cert, pErr := report.ParseNativeTitanCertificate(certBytes)
+	if pErr != nil {
+		return nil, WithExitCode(ExitVerifyFail, fmt.Errorf("parse step cert %s: %w", baseName, pErr))
+	}
+	expectedSeq := seq
+	if expectedSeq == "" {
+		expectedSeq = remoteprobe.SequenceFib
+	}
+	if idErr := verifyCertIdentity(cert, expectedN, expectedSeq); idErr != nil {
+		return nil, fmt.Errorf("step cert %s %w", baseName, idErr)
+	}
+	ver, err := o.verifyLocalCert(ctx, localFibtitan, stagedCertPath, localPub)
+	if err != nil {
+		return nil, err
+	}
+	if !ver.Ed25519Verified {
+		return nil, WithExitCode(ExitVerifyFail, fmt.Errorf("step cert %s missing valid Ed25519 signature", baseName))
+	}
+	return certBytes, nil
+}
+
+func publishVerifiedStepCert(step *report.CampaignStepSummary, rep *report.CampaignReport, publishOutDir, baseName string, certBytes []byte) error {
+	if publishOutDir == "" {
+		step.CertPath = ""
+		return nil
+	}
+	finalCertPath := filepath.Join(publishOutDir, baseName)
+	if wErr := report.WriteBytesAtomic(finalCertPath, certBytes, 0o600); wErr != nil {
+		return WithExitCode(ExitRuntimeIO, fmt.Errorf("publish step cert %s: %w", finalCertPath, wErr))
+	}
+	step.CertPath = finalCertPath
+	rep.CertPaths = append(rep.CertPaths, finalCertPath)
 	return nil
 }
 

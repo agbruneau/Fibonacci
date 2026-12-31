@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -24,12 +25,33 @@ const (
 	DefaultSSHPort = 22
 	// DefaultRemoteWorkDir is the default non-tmpfs remote work root for SSH VMs (EF-P5-01).
 	DefaultRemoteWorkDir = "/var/tmp/fibcolab"
+
+	maxEnvelopeReadBytes = 256 << 10 // 256 KiB cap on sentinel envelope & pre-sentinel banners
+	maxLineReadBytes     = 64 << 10  // 64 KiB cap per line in download sentinel stream
 )
 
 var (
 	sshHostRe  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}$`)
 	sshUserRe  = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 	sshRunIDRe = regexp.MustCompile(`^fibcolab-[a-z0-9-]+$`)
+
+	forbiddenWorkDirPrefixes = []string{
+		"/tmp",
+		"/dev",
+		"/etc",
+		"/usr",
+		"/root",
+		"/home",
+		"/proc",
+		"/sys",
+		"/boot",
+		"/bin",
+		"/sbin",
+		"/lib",
+		"/run",
+		"/content/drive",
+		"/mnt/g",
+	}
 )
 
 // SSHClientConfig configures the zero-dependency hardened OpenSSH Client adapter.
@@ -99,7 +121,7 @@ func NewSSHClient(cfg SSHClientConfig) (*SSHClient, error) {
 		user:          cfg.User,
 		keyPath:       cfg.KeyPath,
 		knownHosts:    strings.TrimSpace(cfg.KnownHosts),
-		remoteWorkDir: strings.TrimRight(workDir, "/"),
+		remoteWorkDir: path.Clean(workDir),
 		leaseStore:    cfg.LeaseStore,
 		goos:          goos,
 	}, nil
@@ -181,94 +203,98 @@ func ValidateSSHPort(port int) error {
 }
 
 // ValidateSSHKeyPath verifies path is an existing absolute non-symlink regular file
-// with mode 0600/0400 (no group/other bits) on POSIX hosts (SEC-P5-02).
-func ValidateSSHKeyPath(path, goos string) error {
-	if path == "" || strings.HasPrefix(path, "-") || hasControlChar(path) || strings.TrimSpace(path) != path {
-		return fmt.Errorf("%w: invalid --ssh-key path %q", ErrInvalidSSHConfig, path)
+// without OpenSSH token/quote characters and with mode 0600/0400 on POSIX hosts (SEC-P5-02).
+func ValidateSSHKeyPath(keyPath, goos string) error {
+	if keyPath == "" || strings.HasPrefix(keyPath, "-") || hasControlChar(keyPath) ||
+		strings.TrimSpace(keyPath) != keyPath || strings.ContainsAny(keyPath, `%"'`) {
+		return fmt.Errorf("%w: invalid --ssh-key path %q", ErrInvalidSSHConfig, keyPath)
 	}
-	if !isAbsoluteLocalPath(path, goos) {
-		return fmt.Errorf("%w: --ssh-key %q must be an absolute path", ErrInvalidSSHConfig, path)
+	if !isAbsoluteLocalPath(keyPath, goos) {
+		return fmt.Errorf("%w: --ssh-key %q must be an absolute path", ErrInvalidSSHConfig, keyPath)
 	}
-	info, err := os.Lstat(path)
+	info, err := os.Lstat(keyPath)
 	if err != nil {
-		return fmt.Errorf("%w: stat --ssh-key %q: %w", ErrInvalidSSHConfig, path, err)
+		return fmt.Errorf("%w: stat --ssh-key %q: %w", ErrInvalidSSHConfig, keyPath, err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("%w: --ssh-key %q must not be a symlink", ErrInvalidSSHConfig, path)
+		return fmt.Errorf("%w: --ssh-key %q must not be a symlink", ErrInvalidSSHConfig, keyPath)
 	}
 	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%w: --ssh-key %q must be a regular file", ErrInvalidSSHConfig, path)
+		return fmt.Errorf("%w: --ssh-key %q must be a regular file", ErrInvalidSSHConfig, keyPath)
 	}
 	if goos != "windows" && info.Mode().Perm()&0o077 != 0 {
-		return fmt.Errorf("%w: --ssh-key %q permissions %04o too open (require 0600 or 0400)", ErrInvalidSSHConfig, path, info.Mode().Perm())
+		return fmt.Errorf("%w: --ssh-key %q permissions %04o too open (require 0600 or 0400)", ErrInvalidSSHConfig, keyPath, info.Mode().Perm())
 	}
 	return nil
 }
 
-// ValidateSSHKnownHostsPath verifies an explicit --ssh-known-hosts file path.
-func ValidateSSHKnownHostsPath(path string) error {
-	if path == "" || strings.HasPrefix(path, "-") || hasControlChar(path) || strings.TrimSpace(path) != path {
-		return fmt.Errorf("%w: invalid --ssh-known-hosts path %q", ErrInvalidSSHConfig, path)
+// ValidateSSHKnownHostsPath verifies an explicit --ssh-known-hosts file path,
+// rejecting OpenSSH token/quote characters (%, ", ') and non-regular files.
+func ValidateSSHKnownHostsPath(khPath string) error {
+	if khPath == "" || strings.HasPrefix(khPath, "-") || hasControlChar(khPath) ||
+		strings.TrimSpace(khPath) != khPath || strings.ContainsAny(khPath, `%"'`) {
+		return fmt.Errorf("%w: invalid --ssh-known-hosts path %q", ErrInvalidSSHConfig, khPath)
 	}
-	if !filepath.IsAbs(path) && !strings.HasPrefix(path, "/") {
-		return fmt.Errorf("%w: --ssh-known-hosts %q must be an absolute path", ErrInvalidSSHConfig, path)
+	if !filepath.IsAbs(khPath) && !strings.HasPrefix(khPath, "/") {
+		return fmt.Errorf("%w: --ssh-known-hosts %q must be an absolute path", ErrInvalidSSHConfig, khPath)
 	}
-	info, err := os.Lstat(path)
+	info, err := os.Lstat(khPath)
 	if err != nil {
-		return fmt.Errorf("%w: stat --ssh-known-hosts %q: %w", ErrInvalidSSHConfig, path, err)
+		return fmt.Errorf("%w: stat --ssh-known-hosts %q: %w", ErrInvalidSSHConfig, khPath, err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return fmt.Errorf("%w: --ssh-known-hosts %q must be a regular non-symlink file", ErrInvalidSSHConfig, path)
+		return fmt.Errorf("%w: --ssh-known-hosts %q must be a regular non-symlink file", ErrInvalidSSHConfig, khPath)
 	}
 	return nil
 }
 
 // ValidateRemoteWorkDir verifies a canonical absolute POSIX remote work root,
-// rejecting leading '-', '..', whitespace, shell metacharacters, /tmp, /content/drive, and /mnt/g (SEC-P5-03).
+// rejecting leading '-', '.', '..', '//', whitespace, shell metacharacters, and
+// forbidden system/tmpfs/Drive prefixes (SEC-P5-03).
 func ValidateRemoteWorkDir(dir string) error {
 	if dir == "" || strings.HasPrefix(dir, "-") || !strings.HasPrefix(dir, "/") {
 		return fmt.Errorf("%w: --remote-work-dir %q must be an absolute POSIX path", ErrInvalidSSHConfig, dir)
 	}
-	if hasControlOrSpace(dir) || strings.ContainsAny(dir, ";|&$`'\"\\") {
+	if hasControlOrSpace(dir) || strings.ContainsAny(dir, ";|&$`'\"\\") || strings.Contains(dir, "//") {
 		return fmt.Errorf("%w: --remote-work-dir %q contains forbidden characters", ErrInvalidSSHConfig, dir)
 	}
 	for seg := range strings.SplitSeq(dir, "/") {
-		if seg == ".." {
-			return fmt.Errorf("%w: --remote-work-dir %q must not contain '..'", ErrInvalidSSHConfig, dir)
+		if seg == "." || seg == ".." {
+			return fmt.Errorf("%w: --remote-work-dir %q must not contain '.' or '..'", ErrInvalidSSHConfig, dir)
 		}
 	}
-	clean := strings.TrimRight(dir, "/")
-	if clean == "" {
-		return fmt.Errorf("%w: --remote-work-dir cannot be '/'", ErrInvalidSSHConfig)
-	}
-	low := strings.ToLower(clean)
-	switch low {
-	case "/tmp", "/home", "/root", "/etc", "/usr", "/var", "/dev", "/dev/shm":
+	clean := path.Clean(dir)
+	if clean == "/" || clean == "/var" {
 		return fmt.Errorf("%w: --remote-work-dir %q is not permitted", ErrInvalidSSHConfig, dir)
 	}
-	if low == "/content/drive" || strings.HasPrefix(low, "/content/drive/") ||
-		low == "/mnt/g" || strings.HasPrefix(low, "/mnt/g/") ||
-		strings.HasPrefix(low, "/home/") {
-		return fmt.Errorf("%w: --remote-work-dir %q points to a forbidden mount", ErrInvalidSSHConfig, dir)
+	low := strings.ToLower(clean)
+	for _, pref := range forbiddenWorkDirPrefixes {
+		if low == pref || strings.HasPrefix(low, pref+"/") {
+			return fmt.Errorf("%w: --remote-work-dir %q points to a forbidden prefix %q", ErrInvalidSSHConfig, dir, pref)
+		}
 	}
 	return nil
 }
 
-// IsUnsafeRemoteFSType reports whether fsType is a forbidden remote spill filesystem (SEC-P5-03).
+// IsUnsafeRemoteFSType reports whether fsType is a forbidden remote spill
+// filesystem (FAT32, FUSE/Google Drive, or RAM-backed tmpfs/ramfs) (SEC-P5-03).
 func IsUnsafeRemoteFSType(fsType string) bool {
-	switch strings.ToLower(strings.TrimSpace(fsType)) {
-	case "vfat", "msdos", "fat32", "fuse.drivefs":
-		return true
-	default:
+	fs := strings.ToLower(strings.TrimSpace(fsType))
+	if fs == "" {
 		return false
 	}
-}
-
-func isAbsoluteLocalPath(path, goos string) bool {
-	if filepath.IsAbs(path) {
+	switch fs {
+	case "vfat", "msdos", "fat32", "fuse", "fuseblk", "fuse.drivefs", "tmpfs", "ramfs":
 		return true
 	}
-	if goos != "windows" && strings.HasPrefix(path, "/") {
+	return strings.HasPrefix(fs, "fuse.") || strings.Contains(fs, "drivefs")
+}
+
+func isAbsoluteLocalPath(p, goos string) bool {
+	if filepath.IsAbs(p) {
+		return true
+	}
+	if goos != "windows" && strings.HasPrefix(p, "/") {
 		return true
 	}
 	return false
@@ -310,8 +336,12 @@ func ResolveSSHBin(goos string) (string, error) {
 	}
 
 	if goos == "windows" {
-		winCand := `C:\Windows\System32\OpenSSH\ssh.exe`
-		if info, err := os.Stat(winCand); err == nil && !info.IsDir() {
+		sysRoot := strings.TrimSpace(os.Getenv("SystemRoot"))
+		if sysRoot == "" {
+			sysRoot = `C:\Windows`
+		}
+		winCand := filepath.Join(sysRoot, "System32", "OpenSSH", "ssh.exe")
+		if validateSSHBinPath(winCand, goos) == nil {
 			return winCand, nil
 		}
 		for _, name := range []string{"ssh.exe", "ssh"} {
@@ -333,10 +363,17 @@ func ResolveSSHBin(goos string) (string, error) {
 	return "", fmt.Errorf("%w: ssh executable not found (set FIBCOLAB_SSH_BIN to override)", ErrSSHUnavailable)
 }
 
+func formatUserKnownHostsOption(khPath string) string {
+	if strings.ContainsRune(khPath, ' ') {
+		return `UserKnownHostsFile="` + khPath + `"`
+	}
+	return "UserKnownHostsFile=" + khPath
+}
+
 // BuildSSHArgs returns the hardened, non-overridable OpenSSH argument slice
 // targeting user@host with remoteCmd placed strictly after `--` (SEC-P5-02).
 func (c *SSHClient) BuildSSHArgs(remoteCmd string) []string {
-	args := make([]string, 0, 26)
+	args := make([]string, 0, 36)
 	args = append(args,
 		"-F", "none",
 		"-T",
@@ -350,10 +387,17 @@ func (c *SSHClient) BuildSSHArgs(remoteCmd string) []string {
 		"-o", "ServerAliveCountMax=3",
 		"-o", "LogLevel=ERROR",
 		"-o", "ClearAllForwardings=yes",
+		"-o", "ForwardAgent=no",
+		"-o", "ForwardX11=no",
+		"-o", "ControlMaster=no",
+		"-o", "ControlPath=none",
 		"-o", "PermitLocalCommand=no",
 	)
 	if c.knownHosts != "" {
-		args = append(args, "-o", "UserKnownHostsFile="+c.knownHosts)
+		args = append(args,
+			"-o", "GlobalKnownHostsFile=none",
+			"-o", formatUserKnownHostsOption(c.knownHosts),
+		)
 	}
 	args = append(args, "--", c.user+"@"+c.host, remoteCmd)
 	return args
@@ -385,7 +429,7 @@ func (c *SSHClient) RemoteWorkDir() string {
 }
 
 func (c *SSHClient) endpoint() string {
-	return fmt.Sprintf("ssh://%s@%s:%d", c.user, c.host, c.port)
+	return fmt.Sprintf("ssh://%s@%s", c.user, net.JoinHostPort(c.host, strconv.Itoa(c.port)))
 }
 
 // Version queries the local OpenSSH client version via `ssh -V`.
@@ -495,7 +539,7 @@ func (c *SSHClient) probeWorkDir(ctx context.Context, session string) (*sshProbe
 }
 
 // NewSession validates SSH reachability and remote work_dir filesystem safety
-// (rejecting vfat/msdos/fat32/fuse.drivefs) and records a provider="ssh" lease.
+// (rejecting vfat/msdos/fat32/fuse*/tmpfs/ramfs) and records a provider="ssh" lease.
 // It never provisions a third-party cloud VM.
 func (c *SSHClient) NewSession(ctx context.Context, opts NewSessionOptions) (*SessionInfo, error) {
 	probe, err := c.probeWorkDir(ctx, opts.SessionName)
@@ -521,7 +565,7 @@ func (c *SSHClient) NewSession(ctx context.Context, opts NewSessionOptions) (*Se
 		Status:   "READY",
 	}
 	if c.leaseStore != nil {
-		_ = c.leaseStore.Upsert(LeaseRecord{
+		rec := LeaseRecord{
 			SessionName:   opts.SessionName,
 			Endpoint:      info.Endpoint,
 			GPUTier:       hw,
@@ -529,33 +573,101 @@ func (c *SSHClient) NewSession(ctx context.Context, opts NewSessionOptions) (*Se
 			SSHHost:       c.host,
 			RemoteWorkDir: c.remoteWorkDir,
 			CreatedAt:     time.Now().UTC(),
-		})
+		}
+		if sshRunIDRe.MatchString(opts.SessionName) {
+			rec.RunID = opts.SessionName
+			rec.RemoteTmpDir = c.remoteWorkDir + "/" + opts.SessionName
+			rec.RemoteShmDir = "/dev/shm/" + opts.SessionName
+		}
+		if uErr := c.leaseStore.Upsert(rec); uErr != nil {
+			return nil, fmt.Errorf("%w: persist SSH lease: %w", ErrTransport, uErr)
+		}
 	}
 	return info, nil
 }
 
-// StopSession purges /dev/shm/<runID> and <remoteWorkDir>/<runID> when
-// sessionOrEndpoint is a fibcolab-* run ID and removes the local lease record.
-// It never terminates an external provider VM.
-func (c *SSHClient) StopSession(ctx context.Context, sessionOrEndpoint string) error {
-	var purgeErr error
-	if sshRunIDRe.MatchString(sessionOrEndpoint) {
-		resp, err := c.RunExec(ctx, sessionOrEndpoint, AgentSpec{
-			Op:        "purge",
-			WorkDir:   c.remoteWorkDir,
-			ShredDirs: []string{"/dev/shm/" + sessionOrEndpoint},
-			Dirs:      []string{c.remoteWorkDir + "/" + sessionOrEndpoint},
-		})
+type sshPurgePlan struct {
+	workDir     string
+	shredDirs   []string
+	dirs        []string
+	removeNames []string
+}
+
+func (c *SSHClient) resolveSSHPurgePlan(sessionOrEndpoint string) (sshPurgePlan, error) {
+	plan := sshPurgePlan{workDir: c.remoteWorkDir}
+	if c.leaseStore != nil {
+		matches, err := c.leaseStore.FindSSHMatches(sessionOrEndpoint)
 		if err != nil {
-			purgeErr = err
-		} else if resp.RC != 0 {
-			purgeErr = fmt.Errorf("%w: remote purge failed (rc=%d): %s", ErrTransport, resp.RC, resp.Error)
+			return plan, err
+		}
+		for i := range matches {
+			m := &matches[i]
+			if m.SessionName != "" {
+				plan.removeNames = append(plan.removeNames, m.SessionName)
+			}
+			workDir := c.remoteWorkDir
+			if m.RemoteWorkDir != "" {
+				workDir = m.RemoteWorkDir
+				plan.workDir = workDir
+			}
+			if m.RemoteShmDir != "" {
+				plan.shredDirs = append(plan.shredDirs, m.RemoteShmDir)
+			} else if sshRunIDRe.MatchString(m.RunID) {
+				plan.shredDirs = append(plan.shredDirs, "/dev/shm/"+m.RunID)
+			}
+			if m.RemoteTmpDir != "" {
+				plan.dirs = append(plan.dirs, m.RemoteTmpDir)
+			} else if sshRunIDRe.MatchString(m.RunID) {
+				plan.dirs = append(plan.dirs, workDir+"/"+m.RunID)
+			}
 		}
 	}
-	if c.leaseStore != nil {
-		_ = c.leaseStore.Remove(sessionOrEndpoint)
+	if len(plan.shredDirs) == 0 && len(plan.dirs) == 0 && sshRunIDRe.MatchString(sessionOrEndpoint) {
+		plan.shredDirs = []string{"/dev/shm/" + sessionOrEndpoint}
+		plan.dirs = []string{c.remoteWorkDir + "/" + sessionOrEndpoint}
 	}
-	return purgeErr
+	return plan, nil
+}
+
+// StopSession purges /dev/shm/<runID> and <remoteWorkDir>/<runID> resolved from
+// LeaseStore (or from a fibcolab-* run ID) and removes the local lease only when
+// remote D-08 purge confirms rc == 0 and residual_bytes == 0.
+// It never terminates an external provider VM.
+func (c *SSHClient) StopSession(ctx context.Context, sessionOrEndpoint string) error {
+	plan, err := c.resolveSSHPurgePlan(sessionOrEndpoint)
+	if err != nil {
+		return fmt.Errorf("%w: resolve SSH lease for stop: %w", ErrTransport, err)
+	}
+	if len(plan.shredDirs) > 0 || len(plan.dirs) > 0 {
+		resp, runErr := c.RunExec(ctx, sessionOrEndpoint, AgentSpec{
+			Op:        "purge",
+			WorkDir:   plan.workDir,
+			ShredDirs: plan.shredDirs,
+			Dirs:      plan.dirs,
+		})
+		if runErr != nil {
+			return runErr
+		}
+		if resp.RC != 0 || resp.Residual != 0 {
+			return fmt.Errorf("%w: remote purge incomplete (rc=%d, residual=%d): %s",
+				ErrTransport, resp.RC, resp.Residual, resp.Error)
+		}
+	}
+	if c.leaseStore == nil {
+		return nil
+	}
+	if len(plan.removeNames) > 0 {
+		for _, name := range plan.removeNames {
+			if rErr := c.leaseStore.Remove(name); rErr != nil {
+				return fmt.Errorf("%w: remove SSH lease %q: %w", ErrTransport, name, rErr)
+			}
+		}
+		return nil
+	}
+	if rErr := c.leaseStore.Remove(sessionOrEndpoint); rErr != nil {
+		return fmt.Errorf("%w: remove SSH lease %q: %w", ErrTransport, sessionOrEndpoint, rErr)
+	}
+	return nil
 }
 
 // SessionURL returns the ssh:// target URI for the configured VM.
@@ -563,13 +675,15 @@ func (c *SSHClient) SessionURL(_ context.Context, _ string) (string, error) {
 	return c.endpoint(), nil
 }
 
-// ExportLog writes a concise JSON session summary locally (SSH VMs have no Colab notebook).
+// ExportLog writes a concise JSON session summary atomically in mode 0600
+// (SSH VMs have no Colab notebook).
 func (c *SSHClient) ExportLog(_ context.Context, session, localPath string) error {
 	absLocal, err := filepath.Abs(localPath)
 	if err != nil {
 		return err
 	}
-	if mkErr := os.MkdirAll(filepath.Dir(absLocal), 0o700); mkErr != nil {
+	dir := filepath.Dir(absLocal)
+	if mkErr := os.MkdirAll(dir, 0o700); mkErr != nil {
 		return mkErr
 	}
 	payload, err := json.MarshalIndent(map[string]any{
@@ -582,12 +696,64 @@ func (c *SSHClient) ExportLog(_ context.Context, session, localPath string) erro
 		return err
 	}
 	payload = append(payload, '\n')
-	return os.WriteFile(absLocal, payload, 0o600)
+	return writeFileAtomic0600(dir, absLocal, payload)
+}
+
+func createTemp0600(dir, pattern string) (*os.File, error) {
+	f, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return nil, err
+	}
+	if runtime.GOOS != "windows" {
+		if chErr := f.Chmod(0o600); chErr != nil {
+			_ = f.Close()
+			_ = os.Remove(f.Name())
+			return nil, chErr
+		}
+	}
+	return f, nil
+}
+
+func syncAndCloseFile(f *os.File) error {
+	if sErr := f.Sync(); sErr != nil {
+		_ = f.Close()
+		return sErr
+	}
+	return f.Close()
+}
+
+func writeFileAtomic0600(dir, absDst string, data []byte) error {
+	tmp, err := createTemp0600(dir, ".fibcolab-log-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, wErr := tmp.Write(data); wErr != nil {
+		_ = tmp.Close()
+		return wErr
+	}
+	if cErr := syncAndCloseFile(tmp); cErr != nil {
+		return cErr
+	}
+	if rErr := renameLeaseFile(tmpPath, absDst); rErr != nil {
+		return rErr
+	}
+	ok = true
+	return nil
 }
 
 // Upload streams localPath directly over stdin to remote_agent.py `upload_stream`
 // with O(1) memory and atomic remote publication (zero scp/sftp, zero shell).
 func (c *SSHClient) Upload(ctx context.Context, _, localPath, remotePath string) error {
+	if err := validateRemotePathArg(remotePath); err != nil {
+		return err
+	}
 	absSrc, err := filepath.Abs(localPath)
 	if err != nil {
 		return err
@@ -616,10 +782,13 @@ func (c *SSHClient) Upload(ctx context.Context, _, localPath, remotePath string)
 		mode = 0o755
 	}
 
+	nonce := GenerateAgentNonce()
 	specJSON, err := json.Marshal(AgentSpec{
-		Op:   "upload_stream",
-		Path: remotePath,
-		Mode: mode,
+		Op:      "upload_stream",
+		Path:    remotePath,
+		WorkDir: c.remoteWorkDir,
+		Mode:    mode,
+		Nonce:   nonce,
 	})
 	if err != nil {
 		return err
@@ -636,7 +805,7 @@ func (c *SSHClient) Upload(ctx context.Context, _, localPath, remotePath string)
 	if runErr != nil {
 		return fmt.Errorf("%w: %w", ErrSSHUnavailable, runErr)
 	}
-	resp, pErr := ParseAgentResponse(stdout)
+	resp, pErr := ParseAgentResponseWithNonce(stdout, nonce)
 	if pErr != nil {
 		if rc != 0 {
 			return ClassifyCLIError(rc, stdout, stderr)
@@ -650,8 +819,12 @@ func (c *SSHClient) Upload(ctx context.Context, _, localPath, remotePath string)
 }
 
 // Download streams remotePath from remote_agent.py `download_stream` directly
-// through io.LimitReader and publishes it atomically via copyBoundedAtomic.
+// through io.LimitReader into a 0600 staging file and publishes it atomically
+// without a redundant second copy.
 func (c *SSHClient) Download(ctx context.Context, _, remotePath, localPath string, maxBytes int64) error {
+	if err := validateRemotePathArg(remotePath); err != nil {
+		return err
+	}
 	absLocal, err := filepath.Abs(localPath)
 	if err != nil {
 		return err
@@ -661,10 +834,13 @@ func (c *SSHClient) Download(ctx context.Context, _, remotePath, localPath strin
 		return mkErr
 	}
 
+	nonce := GenerateAgentNonce()
 	specJSON, err := json.Marshal(AgentSpec{
 		Op:       "download_stream",
 		Path:     remotePath,
+		WorkDir:  c.remoteWorkDir,
 		MaxBytes: maxBytes,
+		Nonce:    nonce,
 	})
 	if err != nil {
 		return err
@@ -674,10 +850,10 @@ func (c *SSHClient) Download(ctx context.Context, _, remotePath, localPath strin
 		bytes.NewReader(EncodeLengthPrefixedFrame(remoteAgentScript)),
 		bytes.NewReader(EncodeLengthPrefixedFrame(specJSON)),
 	)
-	return runSSHDownloadProcess(ctx, c.sshBin, c.BuildSSHArgs(SSHRemoteBootstrapCmd), stdin, absLocal, maxBytes)
+	return runSSHDownloadProcess(ctx, c.sshBin, c.BuildSSHArgs(SSHRemoteBootstrapCmd), stdin, absLocal, maxBytes, nonce)
 }
 
-func runSSHDownloadProcess(ctx context.Context, bin string, args []string, stdin io.Reader, absLocal string, maxBytes int64) error {
+func runSSHDownloadProcess(ctx context.Context, bin string, args []string, stdin io.Reader, absLocal string, maxBytes int64, nonce string) error {
 	dlCtx, dlCancel := context.WithCancel(ctx)
 	defer dlCancel()
 
@@ -687,21 +863,31 @@ func runSSHDownloadProcess(ctx context.Context, bin string, args []string, stdin
 	if err != nil {
 		return err
 	}
-	var errBuf bytes.Buffer
-	cmd.Stderr = &errBuf
+	errBuf := &limitedBuffer{limit: maxProcessOutputBytes}
+	cmd.Stderr = errBuf
 	if sErr := cmd.Start(); sErr != nil {
 		return fmt.Errorf("%w: %w", ErrSSHUnavailable, sErr)
 	}
 
-	stagePath, dlErr := receiveBoundedDownload(stdoutPipe, filepath.Dir(absLocal), maxBytes)
-	if stagePath != "" {
-		defer func() { _ = os.Remove(stagePath) }()
-	}
+	stagePath, dlErr := receiveBoundedDownloadWithNonce(stdoutPipe, filepath.Dir(absLocal), maxBytes, nonce)
+	published := false
+	defer func() {
+		if stagePath != "" && !published {
+			_ = os.Remove(stagePath)
+		}
+	}()
 	if dlErr != nil {
 		dlCancel()
 	}
 	waitErr := cmd.Wait()
 	if dlErr != nil {
+		if errors.Is(dlErr, ErrDownloadLimitExceeded) {
+			return dlErr
+		}
+		var exitErr *exec.ExitError
+		if waitErr != nil && errors.As(waitErr, &exitErr) && strings.TrimSpace(errBuf.String()) != "" {
+			return ClassifyCLIError(exitErr.ExitCode(), "", errBuf.String())
+		}
 		return dlErr
 	}
 	if waitErr != nil {
@@ -711,12 +897,20 @@ func runSSHDownloadProcess(ctx context.Context, bin string, args []string, stdin
 		}
 		return fmt.Errorf("%w: %w", ErrSSHUnavailable, waitErr)
 	}
-	return copyBoundedAtomic(stagePath, absLocal, maxBytes)
+	if rErr := renameLeaseFile(stagePath, absLocal); rErr != nil {
+		return rErr
+	}
+	published = true
+	return nil
 }
 
 func receiveBoundedDownload(r io.Reader, stageDir string, maxBytes int64) (string, error) {
+	return receiveBoundedDownloadWithNonce(r, stageDir, maxBytes, "")
+}
+
+func receiveBoundedDownloadWithNonce(r io.Reader, stageDir string, maxBytes int64, nonce string) (string, error) {
 	br := bufio.NewReader(r)
-	resp, err := readSentinelEnvelope(br)
+	resp, err := readSentinelEnvelopeWithNonce(br, nonce)
 	if err != nil {
 		return "", err
 	}
@@ -727,7 +921,7 @@ func receiveBoundedDownload(r io.Reader, stageDir string, maxBytes int64) (strin
 		return "", fmt.Errorf("%w: remote download failed (rc=%d): %s", ErrTransport, resp.RC, resp.Error)
 	}
 
-	sizeLine, err := br.ReadString('\n')
+	sizeLine, err := readBoundedLine(br, 64)
 	if err != nil {
 		return "", fmt.Errorf("%w: read download length header: %w", ErrTransport, err)
 	}
@@ -739,7 +933,11 @@ func receiveBoundedDownload(r io.Reader, stageDir string, maxBytes int64) (strin
 		return "", fmt.Errorf("%w: remote file %d > %d bytes", ErrDownloadLimitExceeded, size, maxBytes)
 	}
 
-	stageFile, err := os.CreateTemp(stageDir, ".fibcolab-ssh-dl-*.tmp")
+	return writeBoundedStageFile(br, stageDir, size, maxBytes)
+}
+
+func writeBoundedStageFile(br *bufio.Reader, stageDir string, size, maxBytes int64) (string, error) {
+	stageFile, err := createTemp0600(stageDir, ".fibcolab-ssh-dl-*.tmp")
 	if err != nil {
 		return "", err
 	}
@@ -749,11 +947,11 @@ func receiveBoundedDownload(r io.Reader, stageDir string, maxBytes int64) (strin
 		limit = maxBytes
 	}
 	written, copyErr := io.Copy(stageFile, io.LimitReader(br, limit))
-	closeErr := stageFile.Close()
 	if copyErr != nil {
+		_ = stageFile.Close()
 		return stagePath, copyErr
 	}
-	if closeErr != nil {
+	if closeErr := syncAndCloseFile(stageFile); closeErr != nil {
 		return stagePath, closeErr
 	}
 	if written != size {
@@ -762,26 +960,53 @@ func receiveBoundedDownload(r io.Reader, stageDir string, maxBytes int64) (strin
 	return stagePath, nil
 }
 
-func readSentinelEnvelope(br *bufio.Reader) (*AgentResponse, error) {
+func readBoundedLine(br *bufio.Reader, maxLen int) (string, error) {
+	var line bytes.Buffer
+	for {
+		frag, isPrefix, err := br.ReadLine()
+		if len(frag) > 0 {
+			if line.Len()+len(frag) > maxLen {
+				return "", fmt.Errorf("%w: line exceeds %d bytes", ErrTransport, maxLen)
+			}
+			line.Write(frag)
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) && line.Len() > 0 {
+				return line.String(), nil
+			}
+			return "", err
+		}
+		if !isPrefix {
+			return line.String(), nil
+		}
+	}
+}
+
+func readSentinelEnvelopeWithNonce(br *bufio.Reader, nonce string) (*AgentResponse, error) {
+	beginMark, endMark := sentinelMarkers(nonce)
 	var collected bytes.Buffer
+	totalRead := 0
 	foundBegin := false
 	for {
-		line, err := br.ReadString('\n')
-		if line != "" {
-			trimmed := strings.TrimSpace(line)
-			if trimmed == AgentSentinelBegin {
-				foundBegin = true
-			}
-			if foundBegin {
-				collected.WriteString(line)
-				if trimmed == AgentSentinelEnd {
-					return ParseAgentResponse(collected.String())
-				}
+		line, err := readBoundedLine(br, maxLineReadBytes)
+		totalRead += len(line) + 1
+		if totalRead > maxEnvelopeReadBytes {
+			return nil, fmt.Errorf("%w: remote agent sentinel envelope exceeded %d bytes", ErrTransport, maxEnvelopeReadBytes)
+		}
+		trimmed := strings.TrimSpace(line)
+		if !foundBegin && trimmed == beginMark {
+			foundBegin = true
+		}
+		if foundBegin {
+			collected.WriteString(line)
+			collected.WriteByte('\n')
+			if trimmed == endMark {
+				return ParseAgentResponseWithNonce(collected.String(), nonce)
 			}
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) && foundBegin {
-				return ParseAgentResponse(collected.String())
+				return ParseAgentResponseWithNonce(collected.String(), nonce)
 			}
 			return nil, fmt.Errorf("%w: missing remote agent sentinel in download stream: %w", ErrTransport, err)
 		}
@@ -815,6 +1040,15 @@ func (c *SSHClient) RunExec(ctx context.Context, _ string, spec AgentSpec) (*Age
 	if spec.WorkDir == "" && (spec.Op == "probe" || spec.Op == "purge") {
 		spec.WorkDir = c.remoteWorkDir
 	}
+	if spec.Nonce == "" {
+		spec.Nonce = GenerateAgentNonce()
+	}
+	if spec.TimeoutSec == 0 {
+		if dl, ok := ctx.Deadline(); ok {
+			rem := max(int(time.Until(dl).Seconds()), 1)
+			spec.TimeoutSec = rem
+		}
+	}
 	specJSON, err := json.Marshal(spec)
 	if err != nil {
 		return nil, fmt.Errorf("colabcli: encode agent spec: %w", err)
@@ -828,20 +1062,21 @@ func (c *SSHClient) RunExec(ctx context.Context, _ string, spec AgentSpec) (*Age
 		return nil, fmt.Errorf("%w: %w", ErrSSHUnavailable, runErr)
 	}
 	if rc != 0 {
-		if resp, pErr := ParseAgentResponse(stdout); pErr == nil {
+		if resp, pErr := ParseAgentResponseWithNonce(stdout, spec.Nonce); pErr == nil {
 			return resp, nil
 		}
 		return nil, ClassifyCLIError(rc, stdout, stderr)
 	}
-	return ParseAgentResponse(stdout)
+	return ParseAgentResponseWithNonce(stdout, spec.Nonce)
 }
 
 func runSSHProcess(ctx context.Context, bin string, args []string, stdin io.Reader) (stdout, stderr string, rc int, err error) {
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Stdin = stdin
-	var outBuf, errBuf bytes.Buffer
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &errBuf
+	outBuf := &limitedBuffer{limit: maxProcessOutputBytes}
+	errBuf := &limitedBuffer{limit: maxProcessOutputBytes}
+	cmd.Stdout = outBuf
+	cmd.Stderr = errBuf
 	runErr := cmd.Run()
 	if runErr == nil {
 		return outBuf.String(), errBuf.String(), 0, nil

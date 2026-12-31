@@ -8,7 +8,7 @@ sequenceDiagram
     participant Srv as "Serveur & Scheduler Cockpit (127.0.0.1)"
     participant CPU as "FibCalc v6.0.0 (CPU/)"
     participant GPU as "FibTitan Go + Worker CUDA (GPU/)"
-    participant Cloud as "FibColab -> VM Colab/SSH (opt-in)"
+    participant Cloud as "FibColab v1.0.0 -> VM Colab/SSH (opt-in)"
 
     UI->>Srv: POST /api/v1/plan (N, sequence=pair, cibles, X-Cockpit-Token)
     Srv-->>UI: Dimensionnement Q128 exact, régimes, RAM/NVMe et estimation CU/USD (0 CU dépensé)
@@ -42,8 +42,8 @@ sequenceDiagram
 | **HTTP REST & `fetch()` SSE** | SPA `Cockpit/web/` ↔ `Cockpit/internal/api` | `22` points de terminaison `/api/v1/*` (`21` REST + `1` SSE) sur HTTP loopback strict (`127.0.0.1`), en-tête `X-Cockpit-Token` 256 bits, `0` cookie / `0` `EventSource`, flux SSE `snapshot`, `job.updated`, `target.progress` (`>= 200 ms` / `<= 5 Hz`), `target.log`, `colab.status` avec reprise `Last-Event-ID`, encodage `uint64 -> string` / `BigInt`. |
 | **CLI boîte noire locale** | `Cockpit/` ou opérateur → `fibcalc`, `fibtitan`, `fibcolab` | Invocation directe sans shell (`SEC-EXEC-01`), `BuildSanitizedEnv`, sorties structurées `-machine` / `--json`, progression normalisée `stderr` `[worker] phase=... step=s/t elapsed=...ms`, tampons bornés. |
 | **IPC natif JSONL v4** | `GPU/internal/protocol` ↔ `fibtitan-{cpu,cuda}` | Protocole `stdin`/`stdout` `--stdio-v4` `Commit-Then-Challenge` (`MaxLineBytes = 4096 o`, `stderr <= 64 KiB`, `16..32` premiers 63 bits tirés après `COMMIT_ITEM`). |
-| **Transport Colab opt-in** | `Colab/` → `google-colab-cli v0.8.1` → VM Colab | Sous Windows via `wsl.exe -e` sans shell (`WSLENV`), ADC 4 scopes, agent embarqué `remote_agent.py`, graine Ed25519 en `/dev/shm` (`0600`), plafond `--max-pull-bytes 64 MiB`, libération `SessionLease` (`3` tentatives). |
-| **Transport OpenSSH durci** | `Colab/` (`--provider ssh`) → VM GPU NVMe | `ssh` direct sans shell (`-F none`, `StrictHostKeyChecking=yes`, `ClearAllForwardings=yes`, `PermitLocalCommand=no`, `--`), amorce constante `/usr/bin/python3 -I -c`, garde `USD/h` (`<= 12h` / `<= 24h`), purge `D-08` + `teardown_notice`. |
+| **Transport Colab opt-in** | `Colab/` → `google-colab-cli >= 0.8.1` → VM Colab | Sous Windows via `wsl.exe -e` sans shell (`WSLENV`), ADC 4 scopes, agent embarqué `remote_agent.py` (`AgentSpec.Nonce`, `killpg`), schéma `fibcolab-v1`, graine Ed25519 en `/dev/shm` (`dir_fd` + `O_NOFOLLOW` + `0600`, `shred_file` `64 KiB`), plafond `--max-pull-bytes 64 MiB`, sous-contextes `SessionLease.Release()` (`< 30 s`, `3` tentatives). |
+| **Transport OpenSSH durci** | `Colab/` (`--provider ssh`) → VM GPU NVMe | `ssh` direct sans shell (`-F none`, `StrictHostKeyChecking=yes`, `ClearAllForwardings=yes`, `ForwardAgent=no`, `ForwardX11=no`, `ControlMaster=no`, `GlobalKnownHostsFile=none`, `PermitLocalCommand=no`, `--`), amorce constante `/usr/bin/python3 -I -c`, garde `USD/h` (`<= 12h` / `<= 24h`), reprise `--resume`/`--resume-run-id`, purge `D-08` + `teardown_notice`. |
 | **Vérification hors-ligne WASM** | Navigateur ↔ `GPU/build/verifier/titancert.wasm` | Exécution 100 % locale sans serveur ni réseau : `VerifyCertJSON`, `CompareCertsJSON`, `VerifyMerkleInclusionJSON` et `FrameVerifier` par tranches `File.slice()` `16 MiB` en RAM $O(1)$. |
 
 ---

@@ -210,8 +210,10 @@ func (e cycleError) Error() string {
 
 func moduleImports(t *testing.T) map[string][]string {
 	t.Helper()
-	out, err := exec.CommandContext(t.Context(), "go", "list", "-f",
-		"{{.ImportPath}}{{range .Imports}} {{.}}{{end}}", modulePath+"...").Output()
+	cmd := exec.CommandContext(t.Context(), "go", "list", "-f",
+		"{{.ImportPath}}{{range .Imports}} {{.}}{{end}}", modulePath+"...")
+	cmd.Env = envWithLocalToolchain()
+	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("go list %s... failed: %v", modulePath, err)
 	}

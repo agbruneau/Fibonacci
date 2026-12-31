@@ -299,8 +299,14 @@ func TestCLIRunSubcommandsWithFakeOrchestrator(t *testing.T) {
 	if b, bErr := parseStrictBool("1"); bErr != nil || !b {
 		t.Errorf("parseStrictBool(1) = (%t, %v)", b, bErr)
 	}
-	if cmdStop, sErr := ParseArgs([]string{"stop", "-s", "m-s-abc123", "--yes-spend-cu=false"}); sErr != nil || cmdStop.SessionName != "m-s-abc123" {
+	if cmdStop, sErr := ParseArgs([]string{"stop", "-s", "m-s-abc123"}); sErr != nil || cmdStop.SessionName != "m-s-abc123" {
 		t.Errorf("ParseArgs stop endpoint = (%+v, %v)", cmdStop, sErr)
+	}
+	if cmdBoolFalse, bErr := ParseArgs([]string{"run", "1M", "--gpu", "L4", "--yes-spend-cu=false"}); bErr != nil || cmdBoolFalse.YesSpendCU {
+		t.Errorf("ParseArgs --yes-spend-cu=false = (%+v, %v)", cmdBoolFalse, bErr)
+	}
+	if _, badStopErr := ParseArgs([]string{"stop", "-s", "m-s-abc123", "--yes-spend-cu=false"}); !errors.Is(badStopErr, ErrUsage) {
+		t.Errorf("stop --yes-spend-cu=false err = %v, want ErrUsage", badStopErr)
 	}
 	failRunner := &runner{
 		newOrchFn: func(_ context.Context, _ *Command, _ io.Writer) (*orchestrator.Orchestrator, error) {
@@ -499,7 +505,9 @@ func TestCLIRunSSHAndCampaignFormatting(t *testing.T) {
 		t.Errorf("emitCampaign fail = (%v, %q)", err, out.String())
 	}
 	out.Reset()
-	printHelp(&out)
+	if err := printHelp(&out); err != nil {
+		t.Fatalf("printHelp failed: %v", err)
+	}
 	if !strings.Contains(out.String(), "fibcolab campaign") || !strings.Contains(out.String(), "--yes-spend-usd") || !strings.Contains(out.String(), "--progress-stderr") {
 		t.Errorf("help text missing campaign, --yes-spend-usd, or --progress-stderr: %s", out.String())
 	}
@@ -594,7 +602,9 @@ func TestCLISequenceFlagParsingAndFormatting(t *testing.T) {
 		t.Errorf("emitRun(pair) = (%v, %q)", err, out.String())
 	}
 	out.Reset()
-	printHelp(&out)
+	if err := printHelp(&out); err != nil {
+		t.Fatalf("printHelp failed: %v", err)
+	}
 	if !strings.Contains(out.String(), "--sequence <fib|lucas|pair>") {
 		t.Errorf("help text missing --sequence flag")
 	}
@@ -672,10 +682,10 @@ func TestColabClassifyErrorCodeAndJSONErrorReport(t *testing.T) {
 	if err := json.Unmarshal(planOut.Bytes(), &planRep); err != nil {
 		t.Fatalf("unmarshal planRep: %v (raw=%q)", err, planOut.String())
 	}
-	if planRep.Feasible || planRep.ErrorCode != orchestrator.ErrCodeRuntimeIO {
-		t.Errorf("expected planRep.ErrorCode=ERR_RUNTIME_IO, got %+v", planRep)
+	if planRep.Feasible || planRep.ErrorCode != orchestrator.ErrCodePreflightDisk {
+		t.Errorf("expected planRep.ErrorCode=ERR_PREFLIGHT_DISK, got %+v", planRep)
 	}
-	if !strings.Contains(planErr.String(), "[error] code=ERR_RUNTIME_IO exit=4") {
+	if !strings.Contains(planErr.String(), "[error] code=ERR_PREFLIGHT_DISK exit=4") {
 		t.Errorf("stderr missing [error] line for plan, got %q", planErr.String())
 	}
 

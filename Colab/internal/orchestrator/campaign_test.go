@@ -13,6 +13,7 @@ import (
 
 	"github.com/agbruneau/Fib/Colab/internal/bundle"
 	"github.com/agbruneau/Fib/Colab/internal/colabcli"
+	"github.com/agbruneau/Fib/Colab/internal/remoteprobe"
 	"github.com/agbruneau/Fib/Colab/internal/report"
 )
 
@@ -173,6 +174,7 @@ func TestCampaignSSHNominalPartialFailureAndOversizedCert(t *testing.T) {
 						{
 							"n":                 "100000",
 							"regime":            "R1",
+							"toom_chain":        []int{3, 2},
 							"status":            "PASS",
 							"elapsed_ms":        "42",
 							"peak_ram_bytes":    "1048576",
@@ -182,11 +184,15 @@ func TestCampaignSSHNominalPartialFailureAndOversizedCert(t *testing.T) {
 							"residual_bytes":    "0",
 							"cert_path":         certRemote,
 							"verified":          true,
+							"bin_e2e_verified":  true,
 							"feasible":          true,
 						},
 					},
 				})
 				_ = os.WriteFile(filepath.Join(outLocal, "campaign_report.json"), rawRep, 0o600)
+				if mode == "abort-tbw" {
+					return &colabcli.ExecResult{ExitCode: 4, Stdout: string(rawRep), Stderr: "max TBW exceeded"}, nil
+				}
 				return &colabcli.ExecResult{ExitCode: 0, Stdout: string(rawRep)}, nil
 			}
 			return &colabcli.ExecResult{ExitCode: 0}, nil
@@ -246,8 +252,8 @@ func TestCampaignSSHNominalPartialFailureAndOversizedCert(t *testing.T) {
 		if !rep.OK || rep.OverallStatus != "PASS" || !rep.RemotePurged || rep.RemoteArch != "aarch64" || rep.IOBackendMode != "io_uring_direct" || rep.TeardownNotice == "" {
 			t.Fatalf("unexpected nominal CampaignReport: %+v", rep)
 		}
-		if len(rep.CertPaths) != 1 || !rep.Steps[0].Ed25519Verified {
-			t.Fatalf("expected 1 Ed25519-verified step cert, got %+v", rep.Steps)
+		if len(rep.CertPaths) != 1 || !rep.Steps[0].Ed25519Verified || len(rep.Steps[0].ToomChain) != 2 || !rep.Steps[0].BinE2EVerified {
+			t.Fatalf("expected 1 Ed25519-verified step cert with ToomChain & BinE2EVerified, got %+v", rep.Steps)
 		}
 		if _, statErr := os.Stat(rep.CertPaths[0]); statErr != nil {
 			t.Errorf("local pulled cert missing: %v", statErr)
@@ -304,21 +310,23 @@ func TestCampaignSSHNominalPartialFailureAndOversizedCert(t *testing.T) {
 		assertZeroResidualDir(t, filepath.Join(vmRoot, "dev", "shm"))
 	})
 
-	// 4. Remote overall_status != PASS mapped to ExitVerifyFail (3).
+	// 4. Remote ABORT_TBW exits 4 while still collecting partial campaign_report.json + step certs.
 	t.Run("AbortTBWStatus", func(t *testing.T) {
 		t.Parallel()
 		orch, _, vmRoot, _ := makeCampaignFixture(t, "abort-tbw")
+		outDir := t.TempDir()
 		rep, err := orch.Campaign(t.Context(), CampaignRequest{
 			Provider:      ProviderSSH,
 			Profile:       "B",
 			Steps:         "100k",
+			OutDir:        outDir,
 			YesSpendUSD:   true,
 			HourlyRateUSD: 1.0,
 			MaxUSD:        5.0,
 			StepTimeout:   1 * time.Hour,
 		})
-		if ExitCodeOf(err) != ExitVerifyFail || rep == nil || rep.OverallStatus != "ABORT_TBW" {
-			t.Fatalf("abort-tbw = (%+v, %v), want ExitVerifyFail", rep, err)
+		if ExitCodeOf(err) != ExitRuntimeIO || rep == nil || rep.OverallStatus != "ABORT_TBW" || len(rep.Steps) != 1 || !rep.Steps[0].Ed25519Verified || len(rep.CertPaths) != 1 {
+			t.Fatalf("abort-tbw = (%+v, %v), want ExitRuntimeIO + collected partial report/cert", rep, err)
 		}
 		assertZeroResidualDir(t, filepath.Join(vmRoot, "dev", "shm"))
 	})
@@ -327,7 +335,8 @@ func TestCampaignSSHNominalPartialFailureAndOversizedCert(t *testing.T) {
 	t.Run("NativeBuildAndErrorGuards", func(t *testing.T) {
 		t.Parallel()
 		orch, fc, _, _ := makeCampaignFixture(t, "nominal")
-		rep, err := orch.Campaign(t.Context(), CampaignRequest{
+		// aarch64 + CUDA without --fallback-cpu fails closed with ErrCUDAAarch64Unsupported.
+		if _, armErr := orch.Campaign(t.Context(), CampaignRequest{
 			Provider:      ProviderSSH,
 			Profile:       "B",
 			Steps:         "100k",
@@ -336,9 +345,22 @@ func TestCampaignSSHNominalPartialFailureAndOversizedCert(t *testing.T) {
 			HourlyRateUSD: 1.0,
 			MaxUSD:        5.0,
 			StepTimeout:   1 * time.Hour,
+		}); ExitCodeOf(armErr) != ExitRuntimeIO || !errors.Is(armErr, remoteprobe.ErrCUDAAarch64Unsupported) {
+			t.Fatalf("Campaign aarch64 without --fallback-cpu err = %v, want ErrCUDAAarch64Unsupported", armErr)
+		}
+		rep, err := orch.Campaign(t.Context(), CampaignRequest{
+			Provider:      ProviderSSH,
+			Profile:       "B",
+			Steps:         "100k",
+			LeafLimbs:     64,
+			FallbackCPU:   true,
+			YesSpendUSD:   true,
+			HourlyRateUSD: 1.0,
+			MaxUSD:        5.0,
+			StepTimeout:   1 * time.Hour,
 		})
 		if err != nil || !rep.OK {
-			t.Fatalf("Campaign with LeafLimbs=64 failed: (%+v, %v)", rep, err)
+			t.Fatalf("Campaign with LeafLimbs=64 + FallbackCPU failed: (%+v, %v)", rep, err)
 		}
 
 		// Unsafe work FS rejected fail-closed.
@@ -375,10 +397,10 @@ func TestCampaignSSHNominalPartialFailureAndOversizedCert(t *testing.T) {
 		if _, fErr := orch.fetchCampaignReportPayload(t.Context(), "fc-1", "/var/tmp/missing", "   ", t.TempDir()); ExitCodeOf(fErr) != ExitVerifyFail {
 			t.Errorf("fetchCampaignReportPayload empty exit = %d, want 3", ExitCodeOf(fErr))
 		}
-		if pErr := orch.pullAndVerifyStepCert(t.Context(), "fc-1", "/var/tmp/out", &report.CampaignStepSummary{CertPath: "../escape.json"}, t.TempDir(), "fibtitan", "pub", &report.CampaignReport{}); ExitCodeOf(pErr) != ExitVerifyFail {
+		if pErr := orch.pullAndVerifyStepCert(t.Context(), "fc-1", "/var/tmp/out", &report.CampaignStepSummary{N: 10, CertPath: "../escape.json"}, t.TempDir(), t.TempDir(), "fibtitan", "pub", &report.CampaignReport{}); ExitCodeOf(pErr) != ExitVerifyFail {
 			t.Errorf("pullAndVerifyStepCert traversal exit = %d, want 3", ExitCodeOf(pErr))
 		}
-		if pErr := orch.pullAndVerifyStepCert(t.Context(), "fc-1", "/var/tmp/out", &report.CampaignStepSummary{CertPath: ""}, t.TempDir(), "fibtitan", "pub", &report.CampaignReport{}); pErr != nil {
+		if pErr := orch.pullAndVerifyStepCert(t.Context(), "fc-1", "/var/tmp/out", &report.CampaignStepSummary{N: 10, CertPath: ""}, t.TempDir(), t.TempDir(), "fibtitan", "pub", &report.CampaignReport{}); pErr != nil {
 			t.Errorf("pullAndVerifyStepCert empty path err = %v", pErr)
 		}
 		noSigOrch := New(Config{
@@ -389,19 +411,20 @@ func TestCampaignSSHNominalPartialFailureAndOversizedCert(t *testing.T) {
 		})
 		outRemote := "/var/tmp/fibcolab/out"
 		_ = os.MkdirAll(fc.MapRemotePath(outRemote), 0o700)
-		_ = os.WriteFile(fc.MapRemotePath(outRemote+"/ok.cert.json"), []byte(`{"n":10}`), 0o600)
-		if pErr := noSigOrch.pullAndVerifyStepCert(t.Context(), "fc-1", outRemote, &report.CampaignStepSummary{CertPath: "ok.cert.json"}, t.TempDir(), "fibtitan", "pub", &report.CampaignReport{}); ExitCodeOf(pErr) != ExitVerifyFail {
+		_ = os.WriteFile(fc.MapRemotePath(outRemote+"/ok.cert.json"), []byte(`{"cert_version":"1.1","n":10}`), 0o600)
+		if pErr := noSigOrch.pullAndVerifyStepCert(t.Context(), "fc-1", outRemote, &report.CampaignStepSummary{N: 10, CertPath: "ok.cert.json"}, t.TempDir(), t.TempDir(), "fibtitan", "pub", &report.CampaignReport{}); ExitCodeOf(pErr) != ExitVerifyFail {
 			t.Errorf("pullAndVerifyStepCert unsigned exit = %d, want 3", ExitCodeOf(pErr))
 		}
 		// Pair TitanCert v1.2 allows up to 6144 bytes (4 KiB < 5 KiB <= 6 KiB), rejecting > 6144 bytes.
 		pairCertPath := outRemote + "/pair_5k.cert.json"
-		_ = os.WriteFile(fc.MapRemotePath(pairCertPath), bytes.Repeat([]byte(" "), 5000), 0o600)
-		if pErr := orch.pullAndVerifyStepCert(t.Context(), "fc-1", outRemote, &report.CampaignStepSummary{CertPath: "pair_5k.cert.json"}, t.TempDir(), "fibtitan", "pub", &report.CampaignReport{Sequence: "pair"}); pErr != nil {
+		pairJSON := append([]byte(`{"cert_version":"1.2","sequence":"pair","n":10}`), bytes.Repeat([]byte(" "), 5000-47)...)
+		_ = os.WriteFile(fc.MapRemotePath(pairCertPath), pairJSON, 0o600)
+		if pErr := orch.pullAndVerifyStepCert(t.Context(), "fc-1", outRemote, &report.CampaignStepSummary{N: 10, CertPath: "pair_5k.cert.json"}, t.TempDir(), "", "fibtitan", "pub", &report.CampaignReport{Sequence: "pair"}); pErr != nil {
 			t.Errorf("pullAndVerifyStepCert(pair 5KB) failed: %v", pErr)
 		}
 		overPairCertPath := outRemote + "/pair_7k.cert.json"
 		_ = os.WriteFile(fc.MapRemotePath(overPairCertPath), bytes.Repeat([]byte(" "), maxCampaignPairCertPullBytes+64), 0o600)
-		if pErr := orch.pullAndVerifyStepCert(t.Context(), "fc-1", outRemote, &report.CampaignStepSummary{CertPath: "pair_7k.cert.json"}, t.TempDir(), "fibtitan", "pub", &report.CampaignReport{Sequence: "pair"}); ExitCodeOf(pErr) != ExitRuntimeIO {
+		if pErr := orch.pullAndVerifyStepCert(t.Context(), "fc-1", outRemote, &report.CampaignStepSummary{N: 10, CertPath: "pair_7k.cert.json"}, t.TempDir(), t.TempDir(), "fibtitan", "pub", &report.CampaignReport{Sequence: "pair"}); ExitCodeOf(pErr) != ExitRuntimeIO {
 			t.Errorf("pullAndVerifyStepCert(pair >6KB) exit = %d, want 4", ExitCodeOf(pErr))
 		}
 	})

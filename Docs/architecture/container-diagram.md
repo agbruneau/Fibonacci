@@ -17,7 +17,7 @@ C4Container
         Container(gpu_workers, "Workers natifs FibTitan (GPU/engines/)", "C++20 & CUDA C++20 (12 en-têtes common/, 0 lib tierce)", "fibtitan-cpu (multi-thread, SHA-NI/ARMv8.2) & fibtitan-cuda (12 kernels sm_80..sm_120 0-spill, --cudart static), R2 NTT 15-smooth & R3 OOC SlabFile")
         Container(wasm_ver, "Vérificateur WASM (GPU/cmd/titancert-wasm)", "Go -> WebAssembly + ES2022 (0-dep)", "Portail hors-ligne GPU/build/verifier/ (web/verifier/) : VerifyCertJSON, CompareCertsJSON, VerifyMerkleInclusionJSON et FrameVerifier File.slice() 16 MiB O(1) RAM")
 
-        Container(colab_orch, "FibColab (Colab/)", "Go 1.26.1 (0-dep, DAG 9/10/5)", "Orchestrateur distant opt-in (--provider colab & --provider ssh), cross-build linux/{amd64,arm64}, SessionLease, remote_agent.py")
+        Container(colab_orch, "FibColab v1.0.0 (Colab/)", "Go 1.26.1 (0-dep, DAG 9/10/5)", "Orchestrateur distant opt-in (--provider colab & --provider ssh), cross-build linux/{amd64,arm64}, SessionLease, remote_agent.py")
 
         Container(gov_gates, "Gouvernance & Preuves (scripts/ & formal/)", "Go 0-dep, Z3 5.4.1, TLA+ TLC 1.8.0", "verify_docs.go (7/7), verify_invariants.go, test-interop, test-wasm-verifier, 42 preuves SMT QF_BV, 3 modèles TLA+, 14 mutations")
     }
@@ -43,7 +43,7 @@ C4Container
 |---|---|---|---|
 | `CPU/` (`github.com/agbruneau/Fib/CPU`) | `FibCalc v6.0.0` (`dev`) | `9` paquets / `7` arêtes (`7` prod + `2` test ; `2` feuilles `internal/`) | `3` deps Go directes (`x/sync`, `x/sys`, `rapid` test), `0` indirecte |
 | `GPU/` (`github.com/agbruneau/Fib/GPU`) | `FibTitan` (`0.2.0-m2`, jalons `J6 v1.6.0` / `v2.0.0`) | `11` paquets / `13` arêtes / `4` feuilles pures | `0` dep Go (`0 go.sum`), `0 package.json`, `0` lib C++ tierce |
-| `Colab/` (`github.com/agbruneau/Fib/Colab`) | `FibColab` (`0.1.0`) | `9` paquets / `10` arêtes / `5` feuilles pures | `0` dep Go (`0 go.sum`), `0 unsafe`, agent Python stdlib embarqué |
+| `Colab/` (`github.com/agbruneau/Fib/Colab`) | `FibColab v1.0.0` (`1.0.0`) | `9` paquets / `10` arêtes / `5` feuilles pures | `0` dep Go (`0 go.sum`), `0 unsafe`, agent Python stdlib embarqué |
 | `Cockpit/` (`github.com/agbruneau/Fib/Cockpit`) | `FibCockpit v1.3` (`0.1.0-dev`) | `10` paquets / `22` arêtes / `2` feuilles pures | `0` dep Go (`0 go.sum`), SPA embarquée (`0` Node au runtime) |
 
 ---

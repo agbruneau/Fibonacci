@@ -176,7 +176,11 @@ func (f *FakeClient) NewSession(_ context.Context, opts NewSessionOptions) (*Ses
 		Variant:  "GPU",
 		Status:   "IDLE",
 	}
-	if hw == "CPU" {
+	if strings.EqualFold(f.Provider, "ssh") {
+		info.Endpoint = "ssh://ubuntu@fake-ssh:22"
+		info.Variant = "SSH"
+		info.Status = "READY"
+	} else if hw == "CPU" {
 		info.Variant = "DEFAULT"
 	}
 	f.Active = append(f.Active, info)
@@ -335,7 +339,7 @@ func (f *FakeClient) RunSSH(ctx context.Context, session string, argv []string) 
 	return &ExecResult{ExitCode: 0}, nil
 }
 
-// RunExec delegates to ExecHandler or handles write_secret/purge locally under LocalRootDir.
+// RunExec delegates to ExecHandler or handles known agent ops locally.
 func (f *FakeClient) RunExec(ctx context.Context, session string, spec AgentSpec) (*AgentResponse, error) {
 	f.mu.Lock()
 	f.record("exec:" + session + ":" + spec.Op)
@@ -348,11 +352,18 @@ func (f *FakeClient) RunExec(ctx context.Context, session string, spec AgentSpec
 	if localRoot != "" {
 		return f.handleLocalAgentOp(spec)
 	}
-	return &AgentResponse{RC: 0}, nil
+	switch spec.Op {
+	case "exec", "write_secret", "probe", "purge", "upload_stream", "download_stream":
+		return &AgentResponse{RC: 0}, nil
+	default:
+		return &AgentResponse{RC: 2, Error: fmt.Sprintf("unknown op %q", spec.Op)}, nil
+	}
 }
 
 func (f *FakeClient) handleLocalAgentOp(spec AgentSpec) (*AgentResponse, error) {
 	switch spec.Op {
+	case "exec":
+		return &AgentResponse{RC: 0}, nil
 	case "write_secret":
 		raw, err := base64.StdEncoding.DecodeString(spec.DataB64)
 		if err != nil {
@@ -367,7 +378,10 @@ func (f *FakeClient) handleLocalAgentOp(spec AgentSpec) (*AgentResponse, error) 
 		}
 		return &AgentResponse{RC: 0}, nil
 	case "purge":
-		for _, d := range append(spec.ShredDirs, spec.Dirs...) {
+		allDirs := make([]string, 0, len(spec.ShredDirs)+len(spec.Dirs))
+		allDirs = append(allDirs, spec.ShredDirs...)
+		allDirs = append(allDirs, spec.Dirs...)
+		for _, d := range allDirs {
 			if d == "/" || d == "/home" || strings.Contains(d, "..") {
 				return &AgentResponse{RC: 2, Error: "purge path rejected: " + d}, nil
 			}
@@ -375,52 +389,57 @@ func (f *FakeClient) handleLocalAgentOp(spec AgentSpec) (*AgentResponse, error) 
 		}
 		return &AgentResponse{RC: 0, Residual: 0}, nil
 	case "probe":
-		arch := f.RemoteArch
-		if arch == "" {
-			arch = "x86_64"
-		}
-		workDir := spec.WorkDir
-		if workDir == "" {
-			workDir = "/tmp"
-		}
-		workFS := f.WorkFSType
-		if workFS == "" {
-			workFS = "ext4"
-		}
-		workFree := f.WorkFreeBytes
-		if workFree == 0 {
-			workFree = uint64(200) << 30
-		}
-		raw, _ := json.Marshal(map[string]any{
-			"arch":               arch,
-			"work_dir":           workDir,
-			"work_fs_type":       workFS,
-			"work_free_bytes":    workFree,
-			"nvcc_version":       "release 13.0",
-			"gxx_version":        "g++ 13.3",
-			"make_present":       true,
-			"objdump_present":    true,
-			"readelf_present":    true,
-			"ldd_present":        true,
-			"nproc_count":        8,
-			"bash_present":       true,
-			"avx2":               arch == "x86_64",
-			"bmi2":               arch == "x86_64",
-			"dev_shm_bytes":      uint64(16) << 30,
-			"tmp_fs_type":        "ext4",
-			"tmp_free_bytes":     uint64(200) << 30,
-			"io_uring_ok":        true,
-			"punch_hole_ok":      true,
-			"gpu_name":           "NVIDIA L4",
-			"gpu_compute_cap":    "8.9",
-			"gpu_vram_total_mib": 23034,
-			"ram_total_bytes":    uint64(52) << 30,
-			"ram_avail_bytes":    uint64(50) << 30,
-		})
-		return &AgentResponse{RC: 0, DataJSON: raw}, nil
+		return f.handleLocalProbe(spec), nil
 	default:
-		return &AgentResponse{RC: 0}, nil
+		return &AgentResponse{RC: 2, Error: fmt.Sprintf("unknown op %q", spec.Op)}, nil
 	}
+}
+
+func (f *FakeClient) handleLocalProbe(spec AgentSpec) *AgentResponse {
+	arch := f.RemoteArch
+	if arch == "" {
+		arch = "x86_64"
+	}
+	workDir := spec.WorkDir
+	if workDir == "" {
+		workDir = "/tmp"
+	}
+	workFS := f.WorkFSType
+	if workFS == "" {
+		workFS = "ext4"
+	}
+	workFree := f.WorkFreeBytes
+	if workFree == 0 {
+		workFree = uint64(200) << 30
+	}
+	raw, _ := json.Marshal(map[string]any{
+		"arch":               arch,
+		"work_dir":           workDir,
+		"work_fs_type":       workFS,
+		"work_free_bytes":    workFree,
+		"nvcc_version":       "release 13.0",
+		"gxx_version":        "g++ 13.3",
+		"make_present":       true,
+		"objdump_present":    true,
+		"readelf_present":    true,
+		"ldd_present":        true,
+		"nproc_count":        8,
+		"bash_present":       true,
+		"avx2":               arch == "x86_64",
+		"bmi2":               arch == "x86_64",
+		"dev_shm_bytes":      uint64(16) << 30,
+		"tmp_fs_type":        "ext4",
+		"tmp_free_bytes":     uint64(200) << 30,
+		"io_uring_ok":        true,
+		"io_backend_mode":    "io_uring_direct",
+		"punch_hole_ok":      true,
+		"gpu_name":           "NVIDIA L4",
+		"gpu_compute_cap":    "8.9",
+		"gpu_vram_total_mib": 23034,
+		"ram_total_bytes":    uint64(52) << 30,
+		"ram_avail_bytes":    uint64(50) << 30,
+	})
+	return &AgentResponse{RC: 0, DataJSON: raw}
 }
 
 // MapRemotePath maps a Linux remote path (/tmp/..., /dev/shm/..., /content/...)

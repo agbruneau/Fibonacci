@@ -1,6 +1,6 @@
 # `FibCockpit v1.3` (`Cockpit/`) — Cockpit Web Local Windows 11 pour `CPU/`, `GPU/` et `Colab/`
 
-> **Monorepo [`agbruneau/Fibonacci`](../README.md)** · [`CPU/` (`fibcalc`)](../CPU/README.md) · [`GPU/` (`fibtitan`)](../GPU/README.md) · [`Colab/` (`fibcolab`)](../Colab/README.md) · **`Cockpit/` (`FibCockpit v1.3`, ici)**
+> **Monorepo [`agbruneau/Fibonacci`](../README.md)** · [`CPU/` (`fibcalc`)](../CPU/README.md) · [`GPU/` (`fibtitan`)](../GPU/README.md) · [`Colab/` (`FibColab v1.0.0`)](../Colab/README.md) · **`Cockpit/` (`FibCockpit v1.3`, ici)**
 
 `FibCockpit v1.3` (`module github.com/agbruneau/Fib/Cockpit`, Go `1.26.1`, **`0` dépendance tierce Go**, **`0` `go.sum`**) est l'interface Web locale du monorepo `Fib`. Elle réunit dans un seul exécutable autonome (`cockpit.exe`, avec SPA React `19+` / TypeScript / Vite `8+` embarquée par `//go:embed -tags embed_web`) le diagnostic matériel, la planification pré-vol, l'exécution multi-moteurs (`--sequence fib|lucas|pair`) avec progression temps réel SSE universelle (`stderr` `[worker]` sur `CPU`, `GPU` `inproc`/`cpu`/`cuda` et `Colab`/`SSH`), la gestion confinée des checkpoints OOC (`fibtitan-ckpt-v1`), la vérification cryptographique avec inspecteur visuel SVG **`MerkleProofTree`** (`TitanCert v1.1` / `v1.2`, trames `"FIBC"` v1 & `"LUCC"` v1, identité de Pell et RFC 6962), le pilotage `--provider ssh` (`USD/h`) et l'historique des calculs sur [`CPU/`](../CPU/README.md), [`GPU/`](../GPU/README.md) et [`Colab/`](../Colab/README.md) en boîte noire — sans aucun import Go croisé.
 
@@ -102,4 +102,4 @@ make check
 ## Références
 
 - Guide du monorepo `Fib` : [`../README.md`](../README.md)
-- Moteurs pilotés en boîte noire : [`../CPU/README.md`](../CPU/README.md) · [`../GPU/README.md`](../GPU/README.md) · [`../Colab/README.md`](../Colab/README.md)
+- Moteurs pilotés en boîte noire : [`../CPU/README.md`](../CPU/README.md) · [`../GPU/README.md`](../GPU/README.md) · [`../Colab/README.md`](../Colab/README.md) ([`Colab/docs/ARCH.md`](../Colab/docs/ARCH.md), [`Colab/docs/CONTRACTS.md`](../Colab/docs/CONTRACTS.md))

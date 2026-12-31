@@ -93,6 +93,7 @@ type repoSnapshot struct {
 	SadMD               []byte
 	CPUDocs             map[string][]byte
 	GPUDocs             map[string][]byte
+	ColabDocs           map[string][]byte
 	CPUArithNatGo       []byte
 	CPUInternalGo       map[string][]byte
 	LinkDocs            map[string][]byte
@@ -190,6 +191,7 @@ func loadRepoSnapshot(root string) (*repoSnapshot, error) {
 	snap := &repoSnapshot{
 		CPUDocs:       make(map[string][]byte),
 		GPUDocs:       make(map[string][]byte),
+		ColabDocs:     make(map[string][]byte),
 		CPUInternalGo: make(map[string][]byte),
 		LinkDocs:      make(map[string][]byte),
 		RootPS1:       make(map[string][]byte),
@@ -368,6 +370,38 @@ func loadRepoSnapshot(root string) (*repoSnapshot, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	// Collect Colab/docs/**/*.md excluding Colab/docs/adr/, plus Colab/README.md for Rule 5.
+	colabDocsRoot := filepath.Join(root, "Colab", "docs")
+	err = filepath.WalkDir(colabDocsRoot, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, rErr := filepath.Rel(root, p)
+		if rErr != nil {
+			return rErr
+		}
+		relSlash := filepath.ToSlash(rel)
+		if d.IsDir() {
+			if relSlash == "Colab/docs/adr" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(strings.ToLower(d.Name()), ".md") {
+			data, fErr := os.ReadFile(p)
+			if fErr != nil {
+				return fmt.Errorf("read %s: %w", relSlash, fErr)
+			}
+			snap.ColabDocs[relSlash] = data
+			snap.LinkDocs[relSlash] = data
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	snap.LinkDocs["Colab/README.md"] = snap.ColabReadmeMD
 
 	// Collect CPU/internal/**/*.go.
 	cpuInternalRoot := filepath.Join(root, "CPU", "internal")
@@ -977,6 +1011,25 @@ func checkRule3DAGCounters(snap *repoSnapshot) (string, error) {
 		if !docContainsDAGTriplet(collapseDocText(string(data)), gpuDAG.Packages, gpuDAG.Edges, gpuDAG.Leaves) {
 			errs = append(errs, fmt.Errorf("  - %s does not state current GPU DAG count (%d/%d/%d)", mustDoc, gpuDAG.Packages, gpuDAG.Edges, gpuDAG.Leaves))
 		}
+	}
+
+	// Check living Colab/docs/**/*.md (excluding Colab/docs/adr/).
+	colabDocKeys := sortedKeys(snap.ColabDocs)
+	for _, rel := range colabDocKeys {
+		collapsed := collapseDocText(string(snap.ColabDocs[rel]))
+		for _, m := range directImportsRe.FindAllStringSubmatch(collapsed, -1) {
+			gotEdges, pErr := strconv.Atoi(m[1])
+			if pErr == nil && gotEdges != colabDAG.Edges {
+				errs = append(errs, fmt.Errorf("  - %s claims %q (want %d direct internal imports from Colab/internal/arch_test.go)", rel, m[0], colabDAG.Edges))
+			}
+		}
+	}
+
+	// Positive assertion on authoritative Colab architecture doc.
+	if data, ok := snap.ColabDocs["Colab/docs/ARCH.md"]; !ok {
+		errs = append(errs, errors.New("  - missing Colab/docs/ARCH.md"))
+	} else if !docContainsDAGTriplet(collapseDocText(string(data)), colabDAG.Packages, colabDAG.Edges, colabDAG.Leaves) {
+		errs = append(errs, fmt.Errorf("  - Colab/docs/ARCH.md does not state current Colab DAG count (%d/%d/%d)", colabDAG.Packages, colabDAG.Edges, colabDAG.Leaves))
 	}
 
 	if len(errs) > 0 {
@@ -2570,7 +2623,12 @@ func runSelfTest() error {
 	if _, err := checkRule3DAGCounters(s3d); err == nil {
 		return errors.New("self-test 3/7 FAILED: expected GPU/docs/ARCH.md stale GPU 10/11/4 to be rejected")
 	}
-	fmt.Println("[self-test 3/7] 23/48 & 24/50 CPU and 10/11/4 GPU DAG drift rejected: PASS")
+	s3e := makeCleanSyntheticSnapshot()
+	s3e.ColabDocs["Colab/docs/ARCH.md"] = []byte("# ARCH\nDAG 8 paquets / 9 arêtes / 4 feuilles.\n")
+	if _, err := checkRule3DAGCounters(s3e); err == nil {
+		return errors.New("self-test 3/7 FAILED: expected Colab/docs/ARCH.md stale Colab 8/9/4 to be rejected")
+	}
+	fmt.Println("[self-test 3/7] 23/48 & 24/50 CPU, 10/11/4 GPU and 8/9/4 Colab DAG drift rejected: PASS")
 
 	// 4. Negative case (d): 1 152 mots/limbs Fermat in doc AND 1,152 words in .go comment.
 	s4a := makeCleanSyntheticSnapshot()
@@ -3031,13 +3089,18 @@ export const COLAB_PROFILES = [
 			"GPU/docs/ARCH.md":                          []byte("# ARCH\nLe module compte **11 paquets / 13 arêtes / 4 feuilles** (**13 direct internal imports**).\n"),
 			"GPU/docs/architecture/dependency-graph.md": []byte("# Graph\n**11 paquets / 13 arêtes / 4 feuilles** (**13 direct internal imports**).\n"),
 		},
+		ColabDocs: map[string][]byte{
+			"Colab/docs/ARCH.md": []byte("# ARCH\nLe module compte **9 paquets / 10 arêtes / 5 feuilles** (**10 direct internal imports**).\n"),
+		},
 		CPUArithNatGo: []byte("package arith\nconst DefaultFermatRecLimbs = 704\n"),
 		CPUInternalGo: map[string][]byte{
 			"CPU/internal/arith/fermat.go": []byte("package arith\n// recursive negacyclic FFT above 704 limbs\nconst c = 1\n"),
 		},
 		LinkDocs: map[string][]byte{
-			"README.md": readme,
-			sadRelPath:  sad,
+			"README.md":          readme,
+			sadRelPath:           sad,
+			"Colab/README.md":    []byte("# FibColab\nRates (2026-12-23): L4 = 3.09, A100 = 13.10, DefaultProvisionOverhead = 45s.\n"),
+			"Colab/docs/ARCH.md": []byte("# ARCH\nLe module compte **9 paquets / 10 arêtes / 5 feuilles** (**10 direct internal imports**).\n"),
 		},
 		RootPS1: map[string][]byte{
 			"scripts/check.ps1": []byte("$ErrorActionPreference = 'Stop'\nSet-StrictMode -Version Latest\n$v = [int]::Parse('1', [System.Globalization.CultureInfo]::InvariantCulture)\n"),

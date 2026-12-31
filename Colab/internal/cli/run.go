@@ -4,15 +4,18 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"runtime"
+	"runtime/debug"
 	"strings"
 
+	"github.com/agbruneau/Fib/Colab/internal/budget"
 	"github.com/agbruneau/Fib/Colab/internal/orchestrator"
 	"github.com/agbruneau/Fib/Colab/internal/report"
 )
 
 var (
 	// Version is the semantic version overridden at link time via -ldflags.
-	Version = "0.1.0"
+	Version = "1.0.0"
 	// Commit is the short git commit hash overridden at link time via -ldflags.
 	Commit = "unknown"
 )
@@ -54,6 +57,35 @@ func defaultRunner() *runner {
 	}
 }
 
+func resolveBuildCommit(commit string, bi *debug.BuildInfo, ok bool) string {
+	if c := strings.TrimSpace(commit); c != "" && c != "unknown" {
+		return c
+	}
+	if !ok || bi == nil {
+		return "unknown"
+	}
+	var rev string
+	var modified bool
+	for _, s := range bi.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			rev = strings.TrimSpace(s.Value)
+		case "vcs.modified":
+			modified = s.Value == "true"
+		}
+	}
+	if rev == "" {
+		return "unknown"
+	}
+	if len(rev) > 7 {
+		rev = rev[:7]
+	}
+	if modified {
+		rev += "-dirty"
+	}
+	return rev
+}
+
 // Run parses args, executes the requested fibcolab subcommand, and returns an ARC-07 exit code.
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return defaultRunner().run(ctx, args, stdout, stderr)
@@ -69,14 +101,18 @@ func (r *runner) run(ctx context.Context, args []string, stdout, stderr io.Write
 
 	cmd, err := ParseArgs(args)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+		jsonHint, quietHint := scanOutputHints(args)
+		if !quietHint {
+			_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+		}
 		_, _ = fmt.Fprintf(stderr, "[error] code=%s exit=%d\n", orchestrator.ErrCodeUsage, ExitUsage)
-		if hasJSONFlag(args) {
+		if jsonHint {
 			_ = emitJSON(stdout, report.ErrorReport{
-				OK:        false,
-				ErrorCode: orchestrator.ErrCodeUsage,
-				ExitCode:  ExitUsage,
-				Error:     err.Error(),
+				SchemaVersion: report.SchemaVersion,
+				OK:            false,
+				ErrorCode:     orchestrator.ErrCodeUsage,
+				ExitCode:      ExitUsage,
+				Error:         err.Error(),
 			})
 		}
 		return ExitUsage
@@ -84,76 +120,96 @@ func (r *runner) run(ctx context.Context, args []string, stdout, stderr io.Write
 
 	switch cmd.Subcommand {
 	case "version":
-		_, _ = fmt.Fprintf(stdout, "fibcolab %s (commit %s)\n", Version, Commit)
+		bi, ok := debug.ReadBuildInfo()
+		resolvedCommit := resolveBuildCommit(Commit, bi, ok)
+		if wErr := emitVersion(stdout, Version, resolvedCommit, runtime.Version(), budget.RateVersion, cmd.JSON); wErr != nil {
+			return reportStdoutWriteError(stderr, cmd.Quiet, wErr)
+		}
 		return ExitOK
 	case "help":
-		printHelp(stdout)
+		if wErr := printSubcommandHelp(stdout, cmd.HelpTarget); wErr != nil {
+			return reportStdoutWriteError(stderr, cmd.Quiet, wErr)
+		}
 		return ExitOK
 	}
 
 	orch, err := r.newOrchFn(ctx, cmd, stderr)
 	if err != nil {
-		exitCode := orchestrator.ExitCodeOf(err)
-		errCode := orchestrator.ClassifyErrorCode(err)
-		if !cmd.Quiet {
-			_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
-		}
-		_, _ = fmt.Fprintf(stderr, "[error] code=%s exit=%d\n", errCode, exitCode)
-		if cmd.JSON {
-			_ = emitJSON(stdout, report.ErrorReport{
-				OK:        false,
-				ErrorCode: errCode,
-				ExitCode:  exitCode,
-				Error:     err.Error(),
-			})
-		}
-		return exitCode
+		return emitFailure(stdout, stderr, cmd.JSON, cmd.Quiet, false, err)
 	}
 
-	emittedJSON, execErr := r.dispatch(ctx, orch, cmd, stdout)
+	emittedJSON, emitErr, execErr := r.dispatch(ctx, orch, cmd, stdout)
 	if execErr == nil {
+		if emitErr != nil {
+			return reportStdoutWriteError(stderr, cmd.Quiet, emitErr)
+		}
 		return ExitOK
 	}
-	exitCode := orchestrator.ExitCodeOf(execErr)
-	errCode := orchestrator.ClassifyErrorCode(execErr)
-	if !cmd.Quiet {
-		_, _ = fmt.Fprintf(stderr, "error: %v\n", execErr)
+	return emitFailure(stdout, stderr, cmd.JSON, cmd.Quiet, emittedJSON, execErr)
+}
+
+func emitFailure(stdout, stderr io.Writer, asJSON, quiet, alreadyEmittedJSON bool, err error) int {
+	exitCode := orchestrator.ExitCodeOf(err)
+	errCode := orchestrator.ClassifyErrorCode(err)
+	if !quiet {
+		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 	}
 	_, _ = fmt.Fprintf(stderr, "[error] code=%s exit=%d\n", errCode, exitCode)
-	if cmd.JSON && !emittedJSON {
+	if asJSON && !alreadyEmittedJSON {
 		_ = emitJSON(stdout, report.ErrorReport{
-			OK:        false,
-			ErrorCode: errCode,
-			ExitCode:  exitCode,
-			Error:     execErr.Error(),
+			SchemaVersion: report.SchemaVersion,
+			OK:            false,
+			ErrorCode:     errCode,
+			ExitCode:      exitCode,
+			Error:         err.Error(),
 		})
 	}
 	return exitCode
 }
 
-func hasJSONFlag(args []string) bool {
-	jsonMode := false
-	for _, tok := range args {
+func reportStdoutWriteError(stderr io.Writer, quiet bool, err error) int {
+	if !quiet {
+		_, _ = fmt.Fprintf(stderr, "error: write output: %v\n", err)
+	}
+	_, _ = fmt.Fprintf(stderr, "[error] code=%s exit=%d\n", orchestrator.ErrCodeRuntimeIO, ExitRuntimeIO)
+	return ExitRuntimeIO
+}
+
+func scanOutputHints(args []string) (jsonMode, quietMode bool) {
+	for i := 0; i < len(args); i++ {
+		tok := args[i]
 		if tok == "--" {
 			break
 		}
-		if tok == "--json" {
-			jsonMode = true
+		if !strings.HasPrefix(tok, "-") || tok == "-" {
 			continue
 		}
-		if val, ok := strings.CutPrefix(tok, "--json="); ok {
-			switch strings.ToLower(val) {
-			case "true", "1":
-				jsonMode = true
-			case "false", "0":
-				jsonMode = false
+		name, eqVal, hasEq := strings.Cut(tok, "=")
+		switch canonicalFlagName(name) {
+		case "--json":
+			jsonMode = applyHintBool(jsonMode, eqVal, hasEq)
+		case "--quiet":
+			quietMode = applyHintBool(quietMode, eqVal, hasEq)
+		default:
+			if !hasEq && isValueFlag(name) {
+				i++
 			}
 		}
 	}
-	return jsonMode
+	return jsonMode, quietMode
 }
 
-func (r *runner) dispatch(ctx context.Context, orch *orchestrator.Orchestrator, cmd *Command, stdout io.Writer) (bool, error) {
+func applyHintBool(cur bool, eqVal string, hasEq bool) bool {
+	if !hasEq {
+		return true
+	}
+	if b, err := parseStrictBool(eqVal); err == nil {
+		return b
+	}
+	return cur
+}
+
+func (r *runner) dispatch(ctx context.Context, orch *orchestrator.Orchestrator, cmd *Command, stdout io.Writer) (emittedJSON bool, emitErr, execErr error) {
 	switch cmd.Subcommand {
 	case "auth-check":
 		rep, err := orch.AuthCheck(ctx)
@@ -161,10 +217,10 @@ func (r *runner) dispatch(ctx context.Context, orch *orchestrator.Orchestrator, 
 			if err != nil {
 				rep.ErrorCode = orchestrator.ClassifyErrorCode(err)
 			}
-			_ = emitAuthCheck(stdout, rep, cmd.JSON)
-			return cmd.JSON, err
+			wErr := emitAuthCheck(stdout, rep, cmd.JSON)
+			return cmd.JSON && wErr == nil, wErr, err
 		}
-		return false, err
+		return false, nil, err
 	case "plan":
 		return dispatchPlan(orch, cmd, stdout)
 	case "probe":
@@ -187,16 +243,16 @@ func (r *runner) dispatch(ctx context.Context, orch *orchestrator.Orchestrator, 
 			if err != nil {
 				rep.ErrorCode = orchestrator.ClassifyErrorCode(err)
 			}
-			_ = emitSession(stdout, rep, cmd.JSON)
-			return cmd.JSON, err
+			wErr := emitSession(stdout, rep, cmd.JSON)
+			return cmd.JSON && wErr == nil, wErr, err
 		}
-		return false, err
+		return false, nil, err
 	default:
-		return false, orchestrator.WithExitCode(ExitUsage, fmt.Errorf("unsupported subcommand %q", cmd.Subcommand))
+		return false, nil, orchestrator.WithExitCode(ExitUsage, fmt.Errorf("unsupported subcommand %q", cmd.Subcommand))
 	}
 }
 
-func dispatchPlan(orch *orchestrator.Orchestrator, cmd *Command, stdout io.Writer) (bool, error) {
+func dispatchPlan(orch *orchestrator.Orchestrator, cmd *Command, stdout io.Writer) (bool, error, error) {
 	rep, err := orch.Plan(orchestrator.PlanRequest{
 		N:                cmd.TargetN,
 		Sequence:         cmd.Sequence,
@@ -214,13 +270,13 @@ func dispatchPlan(orch *orchestrator.Orchestrator, cmd *Command, stdout io.Write
 		if err != nil {
 			rep.ErrorCode = orchestrator.ClassifyErrorCode(err)
 		}
-		_ = emitPlan(stdout, rep, cmd.JSON)
-		return cmd.JSON, err
+		wErr := emitPlan(stdout, rep, cmd.JSON)
+		return cmd.JSON && wErr == nil, wErr, err
 	}
-	return false, err
+	return false, nil, err
 }
 
-func dispatchProbe(ctx context.Context, orch *orchestrator.Orchestrator, cmd *Command, stdout io.Writer) (bool, error) {
+func dispatchProbe(ctx context.Context, orch *orchestrator.Orchestrator, cmd *Command, stdout io.Writer) (bool, error, error) {
 	rep, err := orch.Probe(ctx, orchestrator.ProbeRequest{
 		Provider:         cmd.Provider,
 		RemoteWorkDir:    cmd.RemoteWorkDir,
@@ -244,13 +300,13 @@ func dispatchProbe(ctx context.Context, orch *orchestrator.Orchestrator, cmd *Co
 		if err != nil {
 			rep.ErrorCode = orchestrator.ClassifyErrorCode(err)
 		}
-		_ = emitProbe(stdout, rep, cmd.JSON)
-		return cmd.JSON, err
+		wErr := emitProbe(stdout, rep, cmd.JSON)
+		return cmd.JSON && wErr == nil, wErr, err
 	}
-	return false, err
+	return false, nil, err
 }
 
-func dispatchRun(ctx context.Context, orch *orchestrator.Orchestrator, cmd *Command, stdout io.Writer) (bool, error) {
+func dispatchRun(ctx context.Context, orch *orchestrator.Orchestrator, cmd *Command, stdout io.Writer) (bool, error, error) {
 	rep, err := orch.Run(ctx, orchestrator.RunRequest{
 		N:                  cmd.TargetN,
 		Sequence:           cmd.Sequence,
@@ -279,6 +335,7 @@ func dispatchRun(ctx context.Context, orch *orchestrator.Orchestrator, cmd *Comm
 		Checkpoint:         cmd.Checkpoint,
 		CheckpointPolicy:   cmd.CheckpointPolicy,
 		Resume:             cmd.Resume,
+		ResumeRunID:        cmd.ResumeRunID,
 		PullFIBCPath:       cmd.PullFIBC,
 		MaxPullBytes:       cmd.MaxPullBytes,
 		CertOutPath:        cmd.CertOut,
@@ -289,13 +346,13 @@ func dispatchRun(ctx context.Context, orch *orchestrator.Orchestrator, cmd *Comm
 		if err != nil {
 			rep.ErrorCode = orchestrator.ClassifyErrorCode(err)
 		}
-		_ = emitRun(stdout, rep, cmd.JSON)
-		return cmd.JSON, err
+		wErr := emitRun(stdout, rep, cmd.JSON)
+		return cmd.JSON && wErr == nil, wErr, err
 	}
-	return false, err
+	return false, nil, err
 }
 
-func dispatchCrossVerify(ctx context.Context, orch *orchestrator.Orchestrator, cmd *Command, stdout io.Writer) (bool, error) {
+func dispatchCrossVerify(ctx context.Context, orch *orchestrator.Orchestrator, cmd *Command, stdout io.Writer) (bool, error, error) {
 	rep, err := orch.CrossVerify(ctx, orchestrator.CrossVerifyRequest{
 		N:                  cmd.TargetN,
 		Sequence:           cmd.Sequence,
@@ -323,6 +380,7 @@ func dispatchCrossVerify(ctx context.Context, orch *orchestrator.Orchestrator, c
 		Checkpoint:         cmd.Checkpoint,
 		CheckpointPolicy:   cmd.CheckpointPolicy,
 		Resume:             cmd.Resume,
+		ResumeRunID:        cmd.ResumeRunID,
 		RemoteFIBCVerify:   cmd.RemoteFIBCVerify,
 		PullFIBCPath:       cmd.PullFIBC,
 		MaxPullBytes:       cmd.MaxPullBytes,
@@ -334,13 +392,13 @@ func dispatchCrossVerify(ctx context.Context, orch *orchestrator.Orchestrator, c
 		if err != nil {
 			rep.ErrorCode = orchestrator.ClassifyErrorCode(err)
 		}
-		_ = emitRun(stdout, rep, cmd.JSON)
-		return cmd.JSON, err
+		wErr := emitRun(stdout, rep, cmd.JSON)
+		return cmd.JSON && wErr == nil, wErr, err
 	}
-	return false, err
+	return false, nil, err
 }
 
-func dispatchCampaign(ctx context.Context, orch *orchestrator.Orchestrator, cmd *Command, stdout io.Writer) (bool, error) {
+func dispatchCampaign(ctx context.Context, orch *orchestrator.Orchestrator, cmd *Command, stdout io.Writer) (bool, error, error) {
 	rep, err := orch.Campaign(ctx, orchestrator.CampaignRequest{
 		Provider:         cmd.Provider,
 		Sequence:         cmd.Sequence,
@@ -349,6 +407,7 @@ func dispatchCampaign(ctx context.Context, orch *orchestrator.Orchestrator, cmd 
 		DryRun:           cmd.DryRun,
 		MaxTBWGiB:        cmd.MaxTBWGiB,
 		MinNVMeGBs:       cmd.MinNVMeGBs,
+		MerkleChunk:      cmd.MerkleChunk,
 		OutDir:           cmd.OutDir,
 		ReportOutPath:    cmd.ReportOut,
 		RemoteWorkDir:    cmd.RemoteWorkDir,
@@ -360,6 +419,7 @@ func dispatchCampaign(ctx context.Context, orch *orchestrator.Orchestrator, cmd 
 		MaxUSD:           cmd.MaxUSD,
 		StepTimeout:      cmd.Timeout,
 		CampaignTimeout:  cmd.CampaignTimeout,
+		TTL:              cmd.TTL,
 		SessionName:      cmd.SessionName,
 		KeepSession:      cmd.KeepSession,
 		LeafLimbs:        cmd.LeafLimbs,
@@ -368,16 +428,17 @@ func dispatchCampaign(ctx context.Context, orch *orchestrator.Orchestrator, cmd 
 		if err != nil {
 			rep.ErrorCode = orchestrator.ClassifyErrorCode(err)
 		}
-		_ = emitCampaign(stdout, rep, cmd.JSON)
-		return cmd.JSON, err
+		wErr := emitCampaign(stdout, rep, cmd.JSON)
+		return cmd.JSON && wErr == nil, wErr, err
 	}
-	return false, err
+	return false, nil, err
 }
 
-func dispatchSession(ctx context.Context, orch *orchestrator.Orchestrator, cmd *Command, stdout io.Writer) (bool, error) {
+func dispatchSession(ctx context.Context, orch *orchestrator.Orchestrator, cmd *Command, stdout io.Writer) (bool, error, error) {
 	switch cmd.SessionAction {
 	case "up":
 		rep, err := orch.SessionUp(ctx, orchestrator.SessionUpRequest{
+			Provider:         cmd.Provider,
 			SessionName:      cmd.SessionName,
 			GPUTier:          cmd.GPUTier,
 			HighMem:          cmd.HighMem,
@@ -388,45 +449,28 @@ func dispatchSession(ctx context.Context, orch *orchestrator.Orchestrator, cmd *
 			BurnRateOverride: cmd.BurnRate,
 			TTL:              cmd.TTL,
 		})
-		if rep != nil {
-			if err != nil {
-				rep.ErrorCode = orchestrator.ClassifyErrorCode(err)
-			}
-			_ = emitSession(stdout, rep, cmd.JSON)
-			return cmd.JSON, err
-		}
-		return false, err
+		return finishSessionDispatch(stdout, rep, cmd.JSON, err)
 	case "status":
 		rep, err := orch.SessionStatus(ctx, cmd.SessionName)
-		if rep != nil {
-			if err != nil {
-				rep.ErrorCode = orchestrator.ClassifyErrorCode(err)
-			}
-			_ = emitSession(stdout, rep, cmd.JSON)
-			return cmd.JSON, err
-		}
-		return false, err
+		return finishSessionDispatch(stdout, rep, cmd.JSON, err)
 	case "url":
 		rep, err := orch.SessionURL(ctx, cmd.SessionName)
-		if rep != nil {
-			if err != nil {
-				rep.ErrorCode = orchestrator.ClassifyErrorCode(err)
-			}
-			_ = emitSession(stdout, rep, cmd.JSON)
-			return cmd.JSON, err
-		}
-		return false, err
+		return finishSessionDispatch(stdout, rep, cmd.JSON, err)
 	case "stop":
 		rep, err := orch.Stop(ctx, orchestrator.StopRequest{Session: cmd.SessionName})
-		if rep != nil {
-			if err != nil {
-				rep.ErrorCode = orchestrator.ClassifyErrorCode(err)
-			}
-			_ = emitSession(stdout, rep, cmd.JSON)
-			return cmd.JSON, err
-		}
-		return false, err
+		return finishSessionDispatch(stdout, rep, cmd.JSON, err)
 	default:
-		return false, orchestrator.WithExitCode(ExitUsage, fmt.Errorf("unsupported session action %q", cmd.SessionAction))
+		return false, nil, orchestrator.WithExitCode(ExitUsage, fmt.Errorf("unsupported session action %q", cmd.SessionAction))
 	}
+}
+
+func finishSessionDispatch(stdout io.Writer, rep *report.SessionReport, asJSON bool, err error) (bool, error, error) {
+	if rep == nil {
+		return false, nil, err
+	}
+	if err != nil {
+		rep.ErrorCode = orchestrator.ClassifyErrorCode(err)
+	}
+	wErr := emitSession(stdout, rep, asJSON)
+	return asJSON && wErr == nil, wErr, err
 }

@@ -22,25 +22,27 @@ const (
 var (
 	// ErrUSDConsentRequired is returned when --yes-spend-usd is omitted before an SSH connection.
 	ErrUSDConsentRequired = errors.New("budget: explicit --yes-spend-usd consent is required before connecting to an SSH VM")
-	// ErrInvalidHourlyRateUSD is returned when --hourly-rate-usd is missing, non-positive, NaN, or infinite.
-	ErrInvalidHourlyRateUSD = errors.New("budget: --hourly-rate-usd must be finite and strictly positive")
+	// ErrInvalidHourlyRateUSD is returned when --hourly-rate-usd is missing, non-finite, or below MinRateFloor.
+	ErrInvalidHourlyRateUSD = errors.New("budget: --hourly-rate-usd must be finite and >= 0.001")
 	// ErrInvalidMaxUSD is returned when --max-usd is not finite or outside (0, 100].
 	ErrInvalidMaxUSD = errors.New("budget: --max-usd must be finite and in (0, 100]")
-	// ErrInvalidSSHTimeout is returned when an SSH step timeout exceeds (0, 12h] or campaign timeout exceeds (0, 24h].
+	// ErrInvalidSSHTimeout is returned when an SSH step/TTL timeout exceeds (0, 12h] or campaign timeout exceeds (0, 24h].
 	ErrInvalidSSHTimeout = errors.New("budget: SSH timeout must be in (0, 12h] per step and (0, 24h] per campaign")
 	// ErrUSDBudgetExceeded is returned when worst-case EstimatedMaxUSD exceeds MaxUSD.
 	ErrUSDBudgetExceeded = errors.New("budget: worst-case estimated USD exceeds --max-usd ceiling")
 )
 
 // CheckUSDRequest holds all inputs required to evaluate SEC-P5-01 before opening an SSH session.
-// For single runs (probe/run/cross-verify), set Timeout in (0, 12h].
+// For single runs (probe/run/cross-verify), set Timeout in (0, 12h] (and optional TTL in (0, 12h]
+// for --keep-session; effective duration is max(Timeout, TTL)).
 // For multi-step campaigns, set StepTimeouts (each in (0, 12h]) and/or CampaignTimeout (in (0, 24h]);
-// effective timeout is computed as min(sum(StepTimeouts), CampaignTimeout).
+// effective timeout is computed as max(min(sum(StepTimeouts), CampaignTimeout), TTL).
 type CheckUSDRequest struct {
 	YesSpendUSD       bool
 	HourlyRateUSD     float64
 	MaxUSD            float64
 	Timeout           time.Duration
+	TTL               time.Duration
 	StepTimeouts      []time.Duration
 	CampaignTimeout   time.Duration
 	ProvisionOverhead time.Duration
@@ -78,7 +80,7 @@ func CheckBudgetUSD(req CheckUSDRequest) (CheckUSDResult, error) {
 	if !req.YesSpendUSD {
 		return CheckUSDResult{}, ErrUSDConsentRequired
 	}
-	if math.IsNaN(req.HourlyRateUSD) || math.IsInf(req.HourlyRateUSD, 0) || req.HourlyRateUSD <= 0 {
+	if math.IsNaN(req.HourlyRateUSD) || math.IsInf(req.HourlyRateUSD, 0) || req.HourlyRateUSD < MinRateFloor {
 		return CheckUSDResult{}, fmt.Errorf("%w: got %v", ErrInvalidHourlyRateUSD, req.HourlyRateUSD)
 	}
 	if math.IsNaN(req.MaxUSD) || math.IsInf(req.MaxUSD, 0) || req.MaxUSD <= 0 || req.MaxUSD > MaxAllowedMaxUSD {
@@ -89,13 +91,15 @@ func CheckBudgetUSD(req CheckUSDRequest) (CheckUSDResult, error) {
 	if err != nil {
 		return CheckUSDResult{}, err
 	}
-
-	overhead := req.ProvisionOverhead
-	if overhead <= 0 {
-		overhead = DefaultProvisionOverhead
+	overhead, err := ValidateProvisionOverhead(req.ProvisionOverhead)
+	if err != nil {
+		return CheckUSDResult{}, err
 	}
-	estMaxUSD := req.HourlyRateUSD * (effectiveTimeout + overhead).Hours()
-	allowed := !math.IsNaN(estMaxUSD) && !math.IsInf(estMaxUSD, 0) && estMaxUSD <= req.MaxUSD
+
+	estMaxUSD, allowed, cErr := computeRationalCost(req.HourlyRateUSD, effectiveTimeout, overhead, req.MaxUSD)
+	if cErr != nil {
+		return CheckUSDResult{}, cErr
+	}
 	res := CheckUSDResult{
 		HourlyRateUSD:     req.HourlyRateUSD,
 		EffectiveTimeout:  effectiveTimeout,
@@ -105,31 +109,48 @@ func CheckBudgetUSD(req CheckUSDRequest) (CheckUSDResult, error) {
 		Allowed:           allowed,
 	}
 	if !res.Allowed {
-		return res, fmt.Errorf("%w: $%.4f > $%.4f (rate=$%.2f/h effective_timeout=%s overhead=%s)",
+		return res, fmt.Errorf("%w: $%.4f > $%.4f (rate=$%.4f/h effective_timeout=%s overhead=%s)",
 			ErrUSDBudgetExceeded, estMaxUSD, req.MaxUSD, req.HourlyRateUSD, effectiveTimeout, overhead)
 	}
 	return res, nil
 }
 
 func resolveEffectiveSSHTimeout(req CheckUSDRequest) (time.Duration, error) {
+	if req.TTL != 0 {
+		if err := ValidateSSHTimeout(req.TTL); err != nil {
+			return 0, err
+		}
+	}
 	if len(req.StepTimeouts) == 0 && req.CampaignTimeout == 0 {
+		if req.Timeout == 0 && req.TTL > 0 {
+			return req.TTL, nil
+		}
 		if err := ValidateSSHTimeout(req.Timeout); err != nil {
 			return 0, err
 		}
-		return req.Timeout, nil
+		return max(req.Timeout, req.TTL), nil
 	}
-
+	if req.Timeout != 0 {
+		if err := ValidateSSHTimeout(req.Timeout); err != nil {
+			return 0, err
+		}
+	}
 	if req.CampaignTimeout != 0 {
 		if err := ValidateSSHCampaignTimeout(req.CampaignTimeout); err != nil {
 			return 0, err
 		}
 	}
 
+	base, err := resolveSSHCampaignBaseTimeout(req)
+	if err != nil {
+		return 0, err
+	}
+	return max(base, req.TTL), nil
+}
+
+func resolveSSHCampaignBaseTimeout(req CheckUSDRequest) (time.Duration, error) {
 	if len(req.StepTimeouts) == 0 {
 		if req.Timeout != 0 {
-			if err := ValidateSSHTimeout(req.Timeout); err != nil {
-				return 0, err
-			}
 			return min(req.Timeout, req.CampaignTimeout), nil
 		}
 		return req.CampaignTimeout, nil

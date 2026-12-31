@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -48,6 +49,7 @@ type RunRequest struct {
 	Checkpoint         bool
 	CheckpointPolicy   string
 	Resume             bool
+	ResumeRunID        string
 	PullFIBCPath       string
 	MaxPullBytes       uint64
 	CertOutPath        string
@@ -60,6 +62,7 @@ type runBudgetOutcome struct {
 	Candidates                []TierCandidate
 	AllowA100StandardFallback bool
 	Timeout                   time.Duration
+	EffectiveTTL              time.Duration
 	TimeoutByTier             map[string]time.Duration
 	EstimatedMaxCU            float64
 	EstimatedCUByTier         map[string]float64
@@ -110,7 +113,7 @@ func (o *Orchestrator) Run(ctx context.Context, req RunRequest) (*report.RunRepo
 			BuildEngines: norm.Mode == "gpu" && norm.N > remoteprobe.R1AutoMaxIndex,
 		})
 		if err != nil {
-			return nil, WithExitCode(ExitRuntimeIO, err)
+			return nil, WithExitCode(exitCodeForOp(err, ExitRuntimeIO), err)
 		}
 	}
 	hostArts, err := o.BuildHostFn(ctx, o.RepoPaths, bundle.BuildHostOptions{
@@ -120,7 +123,7 @@ func (o *Orchestrator) Run(ctx context.Context, req RunRequest) (*report.RunRepo
 		ReusePrebuilt: true,
 	})
 	if err != nil {
-		return nil, WithExitCode(ExitRuntimeIO, err)
+		return nil, WithExitCode(exitCodeForOp(err, ExitRuntimeIO), err)
 	}
 	if !sshMode {
 		o.emitProgress("bundle", 1, 6, start)
@@ -130,6 +133,7 @@ func (o *Orchestrator) Run(ctx context.Context, req RunRequest) (*report.RunRepo
 	if err != nil {
 		return nil, WithExitCode(ExitRuntimeIO, err)
 	}
+	defer clear(kp.Seed)
 
 	workDir := ""
 	if sshMode {
@@ -158,13 +162,14 @@ func buildRunLeaseOptions(norm RunRequest, workDir string, bOut runBudgetOutcome
 		SessionName:               norm.SessionName,
 		GPUTier:                   bOut.GPUTier,
 		HighMem:                   norm.HighMem,
-		FallbackTier:              norm.FallbackTier || len(bOut.Candidates) > 1,
+		FallbackTier:              len(bOut.Candidates) > 1,
 		Candidates:                bOut.Candidates,
 		AllowA100StandardFallback: bOut.AllowA100StandardFallback,
 		KeepSession:               norm.KeepSession,
 		ReuseExisting:             norm.SessionName != "",
-		TTL:                       norm.TTL,
+		TTL:                       bOut.EffectiveTTL,
 		ExportPath:                norm.ExportNotebookPath,
+		RunID:                     norm.ResumeRunID,
 	}
 }
 
@@ -207,6 +212,7 @@ func newRunReport(
 	bOut runBudgetOutcome,
 ) *report.RunReport {
 	rep := &report.RunReport{
+		SchemaVersion:      report.SchemaVersion,
 		Command:            command,
 		Mode:               mode,
 		Sequence:           offPlan.Sequence,
@@ -230,6 +236,8 @@ func newRunReport(
 		rep.HourlyRateUSD = bOut.HourlyRateUSD
 		rep.EstimatedMaxUSD = bOut.EstimatedMaxUSD
 		rep.TeardownNotice = report.DefaultSSHTeardownNotice
+	} else {
+		rep.RateVersion = budget.RateVersion
 	}
 	return rep
 }
@@ -241,6 +249,9 @@ func prepareRunPreFlight(req RunRequest, sshMode bool) (RunRequest, *remoteprobe
 		return norm, nil, runBudgetOutcome{}, WithExitCode(ExitUsage, seqErr)
 	}
 	norm.Sequence = seq
+	if err := validateRunCheckpointAndResume(&norm); err != nil {
+		return norm, nil, runBudgetOutcome{}, err
+	}
 	if norm.PullFIBCPath != "" {
 		frameBytes := remoteprobe.EstimateSequenceBytes(norm.N, norm.Sequence)
 		if frameBytes > norm.MaxPullBytes {
@@ -281,7 +292,7 @@ func prepareRunPreFlight(req RunRequest, sshMode bool) (RunRequest, *remoteprobe
 		return norm, nil, runBudgetOutcome{}, WithExitCode(ExitCodeOf(planErr), planErr)
 	}
 
-	bOut, err := checkRunBudget(norm, offPlan, sshMode)
+	bOut, err := checkRunBudget(norm, offPlan, sshMode, false)
 	if err != nil {
 		return norm, nil, runBudgetOutcome{}, WithExitCode(ExitUsage, err)
 	}
@@ -290,6 +301,21 @@ func prepareRunPreFlight(req RunRequest, sshMode bool) (RunRequest, *remoteprobe
 	}
 	norm.Timeout = bOut.Timeout
 	return norm, offPlan, bOut, nil
+}
+
+func validateRunCheckpointAndResume(norm *RunRequest) error {
+	norm.ResumeRunID = strings.TrimSpace(norm.ResumeRunID)
+	hasCkptFlags := norm.Checkpoint || norm.Resume || norm.CheckpointPolicy != "" || norm.ResumeRunID != ""
+	if norm.Mode == "cpu" && hasCkptFlags {
+		return WithExitCode(ExitUsage, errors.New("--checkpoint, --checkpoint-policy, --resume, and --resume-run-id are not supported in --mode cpu"))
+	}
+	if norm.ResumeRunID != "" {
+		if err := validateResumeRunID(norm.ResumeRunID); err != nil {
+			return err
+		}
+		norm.Resume = true
+	}
+	return nil
 }
 
 func isA100StandardFeasible(n uint64, sequence, mode string, allowUnmeasured, remoteFIBCVerify bool) bool {
@@ -307,6 +333,9 @@ func isA100StandardFeasible(n uint64, sequence, mode string, allowUnmeasured, re
 }
 
 func prepareColabBestPreFlight(norm RunRequest, remoteFIBCVerify bool) (*remoteprobe.OfflinePlan, runBudgetOutcome, error) {
+	if norm.BurnRateOverride != 0 {
+		return nil, runBudgetOutcome{}, WithExitCode(ExitUsage, fmt.Errorf("%w: --burn-rate cannot be combined with --gpu best", budget.ErrInvalidBurnRate))
+	}
 	order := budget.BestGPUTiers()
 	if norm.FallbackCPU && norm.Mode != "cross-verify" {
 		order = append(order, "none")
@@ -318,6 +347,7 @@ func prepareColabBestPreFlight(norm RunRequest, remoteFIBCVerify bool) (*remotep
 	var (
 		bestPlan       *remoteprobe.OfflinePlan
 		bestTimeout    time.Duration
+		bestTTL        time.Duration
 		bestEstCU      float64
 		firstPlanErr   error
 		firstBudgetErr error
@@ -332,13 +362,20 @@ func prepareColabBestPreFlight(norm RunRequest, remoteFIBCVerify bool) (*remotep
 			continue
 		}
 		candTimeout := derivePlanTimeout(norm.Timeout, plan, false)
+		candTTL, ttlErr := resolveEffectiveKeepSessionTTL(norm.KeepSession, candTimeout, norm.TTL, false)
+		if ttlErr != nil {
+			if firstBudgetErr == nil {
+				firstBudgetErr = ttlErr
+			}
+			continue
+		}
 		bRes, bErr := budget.Check(budget.CheckRequest{
-			YesSpendCU:       norm.YesSpendCU,
-			GPUTier:          tier,
-			MaxCU:            norm.MaxCU,
-			BurnRateOverride: norm.BurnRateOverride,
-			AllowUnmeasured:  true,
-			Timeout:          candTimeout,
+			YesSpendCU:      norm.YesSpendCU,
+			GPUTier:         tier,
+			MaxCU:           norm.MaxCU,
+			AllowUnmeasured: true,
+			Timeout:         candTimeout,
+			TTL:             candTTL,
 		})
 		if bErr != nil {
 			if firstBudgetErr == nil {
@@ -352,6 +389,7 @@ func prepareColabBestPreFlight(norm RunRequest, remoteFIBCVerify bool) (*remotep
 		if bestPlan == nil {
 			bestPlan = plan
 			bestTimeout = bRes.Timeout
+			bestTTL = candTTL
 			bestEstCU = bRes.EstimatedMaxCU
 		}
 	}
@@ -367,6 +405,7 @@ func prepareColabBestPreFlight(norm RunRequest, remoteFIBCVerify bool) (*remotep
 		Candidates:                candidates,
 		AllowA100StandardFallback: isA100StandardFeasible(norm.N, norm.Sequence, norm.Mode, norm.AllowUnmeasured, remoteFIBCVerify),
 		Timeout:                   bestTimeout,
+		EffectiveTTL:              bestTTL,
 		TimeoutByTier:             timeoutByTier,
 		EstimatedMaxCU:            bestEstCU,
 		EstimatedCUByTier:         cuByTier,
@@ -426,7 +465,7 @@ func normalizeRunDefaults(req RunRequest, sshMode bool) RunRequest {
 	if norm.MaxPullBytes == 0 {
 		norm.MaxPullBytes = DefaultMaxPullBytes
 	}
-	if sshMode && (norm.Checkpoint || norm.Resume) && norm.CheckpointPolicy == "" {
+	if sshMode && norm.Mode != "cpu" && (norm.Checkpoint || norm.Resume || strings.TrimSpace(norm.ResumeRunID) != "") && norm.CheckpointPolicy == "" {
 		norm.CheckpointPolicy = "auto"
 	}
 	return norm
@@ -443,8 +482,12 @@ func resolveRunTierAndProfile(rawTier string, sshMode bool) (tier, profileName s
 	return tier, profileForTier(tier), nil
 }
 
-func checkRunBudget(norm RunRequest, offPlan *remoteprobe.OfflinePlan, sshMode bool) (runBudgetOutcome, error) {
+func checkRunBudget(norm RunRequest, offPlan *remoteprobe.OfflinePlan, sshMode, remoteFIBCVerify bool) (runBudgetOutcome, error) {
 	timeout := derivePlanTimeout(norm.Timeout, offPlan, sshMode)
+	effTTL, ttlErr := resolveEffectiveKeepSessionTTL(norm.KeepSession, timeout, norm.TTL, sshMode)
+	if ttlErr != nil {
+		return runBudgetOutcome{}, ttlErr
+	}
 	if sshMode {
 		maxUSD := norm.MaxUSD
 		if maxUSD == 0 {
@@ -455,19 +498,24 @@ func checkRunBudget(norm RunRequest, offPlan *remoteprobe.OfflinePlan, sshMode b
 			HourlyRateUSD: norm.HourlyRateUSD,
 			MaxUSD:        maxUSD,
 			Timeout:       timeout,
+			TTL:           effTTL,
 		})
 		if err != nil {
 			return runBudgetOutcome{}, err
 		}
 		return runBudgetOutcome{
 			GPUTier:         norm.GPUTier,
-			Timeout:         uRes.EffectiveTimeout,
+			Timeout:         timeout,
+			EffectiveTTL:    effTTL,
 			HourlyRateUSD:   uRes.HourlyRateUSD,
 			EstimatedMaxUSD: uRes.EstimatedMaxUSD,
 			SSHMode:         true,
 		}, nil
 	}
 
+	if norm.FallbackTier && norm.BurnRateOverride != 0 {
+		return runBudgetOutcome{}, fmt.Errorf("%w: --burn-rate cannot be combined with --fallback-tier", budget.ErrInvalidBurnRate)
+	}
 	bRes, err := budget.Check(budget.CheckRequest{
 		YesSpendCU:       norm.YesSpendCU,
 		GPUTier:          norm.GPUTier,
@@ -475,18 +523,60 @@ func checkRunBudget(norm RunRequest, offPlan *remoteprobe.OfflinePlan, sshMode b
 		BurnRateOverride: norm.BurnRateOverride,
 		AllowUnmeasured:  norm.AllowUnmeasured,
 		Timeout:          timeout,
+		TTL:              effTTL,
 	})
 	if err != nil {
 		return runBudgetOutcome{}, err
 	}
-	return runBudgetOutcome{
-		GPUTier:           bRes.GPUTier,
+	out := runBudgetOutcome{
+		GPUTier: bRes.GPUTier,
+		Candidates: []TierCandidate{{
+			GPUTier: bRes.GPUTier,
+			HighMem: norm.HighMem && colabcli.SupportsHighMem(bRes.GPUTier),
+		}},
 		Timeout:           bRes.Timeout,
+		EffectiveTTL:      effTTL,
 		TimeoutByTier:     map[string]time.Duration{bRes.GPUTier: bRes.Timeout},
 		EstimatedMaxCU:    bRes.EstimatedMaxCU,
 		EstimatedCUByTier: map[string]float64{bRes.GPUTier: bRes.EstimatedMaxCU},
 		SSHMode:           false,
-	}, nil
+	}
+	if norm.FallbackTier {
+		appendValidatedFallbackCandidates(&out, norm, remoteFIBCVerify)
+	}
+	return out, nil
+}
+
+func appendValidatedFallbackCandidates(out *runBudgetOutcome, norm RunRequest, remoteFIBCVerify bool) {
+	cheaper, err := budget.FallbackTiers(out.GPUTier)
+	if err != nil {
+		return
+	}
+	for _, ft := range cheaper {
+		plan, hm, pErr := planOfflineForCandidateTier(norm, ft, remoteFIBCVerify)
+		if pErr != nil {
+			continue
+		}
+		candTimeout := derivePlanTimeout(norm.Timeout, plan, false)
+		candTTL, ttlErr := resolveEffectiveKeepSessionTTL(norm.KeepSession, candTimeout, norm.TTL, false)
+		if ttlErr != nil {
+			continue
+		}
+		fRes, cErr := budget.Check(budget.CheckRequest{
+			YesSpendCU:      norm.YesSpendCU,
+			GPUTier:         ft,
+			MaxCU:           norm.MaxCU,
+			AllowUnmeasured: norm.AllowUnmeasured,
+			Timeout:         candTimeout,
+			TTL:             candTTL,
+		})
+		if cErr != nil {
+			continue
+		}
+		out.Candidates = append(out.Candidates, TierCandidate{GPUTier: fRes.GPUTier, HighMem: hm})
+		out.TimeoutByTier[fRes.GPUTier] = fRes.Timeout
+		out.EstimatedCUByTier[fRes.GPUTier] = fRes.EstimatedMaxCU
+	}
 }
 
 func (o *Orchestrator) executeRunInLease(
@@ -513,8 +603,7 @@ func (o *Orchestrator) executeRunInLease(
 		o.emitProgress("bundle", 2, 6, start)
 	}
 
-	spillDir := lease.RemoteTmpDir + "/spill"
-	dp, vm, err := o.prepareRemoteRunEnv(ctx, lease, req, linuxArts, spillDir, sshMode, workDir)
+	dp, vm, spillDir, ckptDir, err := o.prepareRemoteRunEnv(ctx, lease, req, linuxArts, sshMode, workDir)
 	if err != nil {
 		return err
 	}
@@ -528,10 +617,12 @@ func (o *Orchestrator) executeRunInLease(
 		remoteFIBC = lease.RemoteTmpDir + "/result" + remoteBinExt(req.Sequence)
 	}
 	if err := o.writeRemoteSecret(ctx, lease.SessionName, remoteSeed, kp.Seed); err != nil {
+		clear(kp.Seed)
 		return err
 	}
+	clear(kp.Seed)
 
-	if err := o.executeRemoteEngineForRun(ctx, lease, dp, vm, req, spillDir, remoteCert, remoteSeed, remoteFIBC); err != nil {
+	if err := o.executeRemoteEngineForRun(ctx, lease, dp, vm, req, spillDir, ckptDir, remoteCert, remoteSeed, remoteFIBC); err != nil {
 		o.handleSSHRemoteFailure(ctx, lease, sshMode, req.Checkpoint || req.Resume || req.CheckpointPolicy != "", workDir)
 		return err
 	}
@@ -542,11 +633,15 @@ func (o *Orchestrator) executeRunInLease(
 	}
 
 	localCert := filepath.Join(localStage, "result.cert.json")
-	if err := o.downloadAndPurgeRun(ctx, lease, remoteCert, localCert, remoteFIBC, req, rep); err != nil {
+	stagedFIBC := ""
+	if remoteFIBC != "" {
+		stagedFIBC = filepath.Join(localStage, "pulled"+remoteBinExt(req.Sequence))
+	}
+	if err := o.downloadAndPurgeRun(ctx, lease, remoteCert, localCert, remoteFIBC, stagedFIBC, req); err != nil {
 		return err
 	}
 	rep.Transport = dp.Transport
-	if err := o.finalizeLocalRunVerification(ctx, hostArts.FibtitanPath, localCert, kp.PubPath, req, rep); err != nil {
+	if err := o.finalizeLocalRunVerification(ctx, hostArts.FibtitanPath, localCert, stagedFIBC, kp.PubPath, req, rep); err != nil {
 		return err
 	}
 	o.emitProgress("verify", 5, 6, start)
@@ -579,7 +674,7 @@ func (o *Orchestrator) ensureRunLinuxArtifacts(
 		BuildEngines: req.Mode == "gpu" && req.N > remoteprobe.R1AutoMaxIndex,
 	})
 	if bErr != nil {
-		return nil, WithExitCode(ExitRuntimeIO, bErr)
+		return nil, WithExitCode(exitCodeForOp(bErr, ExitRuntimeIO), bErr)
 	}
 	return arts, nil
 }
@@ -606,40 +701,41 @@ func (o *Orchestrator) prepareRemoteRunEnv(
 	lease *SessionLease,
 	req RunRequest,
 	linuxArts *bundle.LinuxArtifacts,
-	spillDir string,
 	sshMode bool,
 	workDir string,
-) (*deployedPaths, *remoteprobe.VMInfo, error) {
+) (dp *deployedPaths, vm *remoteprobe.VMInfo, spillDir, ckptDir string, err error) {
 	needNative := req.Mode == "gpu" && req.N > remoteprobe.R1AutoMaxIndex
-	dp, err := o.deployAndBuild(ctx, lease.SessionName, linuxArts, nil, false, false, false, "ssh", sshMode, workDir)
+	dp, err = o.deployRemoteBinaries(ctx, lease.SessionName, linuxArts, sshMode, workDir)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", "", err
 	}
-	vm, err := o.probeVMInfo(ctx, lease.SessionName, dp.FibtitanPath, spillDir, workDir, req.N, &dp.Transport)
-	if err != nil {
-		return nil, nil, err
-	}
-	preferCUDA := resolvePreferCUDA(req.Mode, lease.GPUTier, vm, sshMode)
-	if vErr := remoteprobe.ValidateVMForMode(vm, req.N, req.Mode, needNative, preferCUDA && !req.FallbackCPU, false); vErr != nil {
-		return nil, nil, WithExitCode(ExitRuntimeIO, vErr)
-	}
-	if needNative {
-		built, bErr := o.buildRemoteNativeWorker(ctx, lease.SessionName, linuxArts.EnginesTarGzPath, dp, vm, preferCUDA, req.FallbackCPU)
-		if bErr != nil {
-			return nil, nil, bErr
+
+	if req.Resume {
+		ckptDir, err = o.resolveRemoteResumeCkptDir(ctx, lease, dp, req.N, req.ResumeRunID, sshMode, workDir)
+		if err != nil {
+			return nil, nil, "", "", err
 		}
-		dp.EngineBuilt = built
+	} else if req.Checkpoint || req.CheckpointPolicy != "" {
+		ckptDir = lease.RemoteTmpDir + "/ckpt"
 	}
-	mkDirs := []string{"mkdir", "-p", spillDir}
-	if req.Checkpoint || req.Resume || req.CheckpointPolicy != "" {
-		mkDirs = append(mkDirs, lease.RemoteTmpDir+"/ckpt")
+	spillDir = lease.RemoteTmpDir + "/spill"
+	dp.SpillDir = spillDir
+
+	vm, err = o.probeVMInfo(ctx, lease.SessionName, dp.FibtitanPath, spillDir, workDir, req.N, req.Sequence, req.CheckpointPolicy, &dp.Transport)
+	if err != nil {
+		return nil, nil, "", "", err
 	}
-	_, tr, mErr := o.execRemote(ctx, lease.SessionName, mkDirs, dp.Transport)
-	if mErr != nil {
-		return nil, nil, WithExitCode(ExitRuntimeIO, fmt.Errorf("create remote spill dir: %w", mErr))
+	if vErr := o.validateAndBuildRemoteEngine(ctx, lease, dp, vm, req.N, req.Sequence, req.Mode, linuxArts.EnginesTarGzPath, needNative, req.FallbackCPU, false, sshMode); vErr != nil {
+		return nil, nil, "", "", vErr
 	}
-	dp.Transport = tr
-	return dp, vm, nil
+	dirs := []string{spillDir}
+	if ckptDir != "" && !req.Resume {
+		dirs = append(dirs, ckptDir)
+	}
+	if mErr := o.mkdirRemote(ctx, lease.SessionName, dirs, "remote spill dir", dp); mErr != nil {
+		return nil, nil, "", "", mErr
+	}
+	return dp, vm, spillDir, ckptDir, nil
 }
 
 func resolvePreferCUDA(mode, gpuTier string, vm *remoteprobe.VMInfo, sshMode bool) bool {
@@ -658,10 +754,10 @@ func (o *Orchestrator) executeRemoteEngineForRun(
 	dp *deployedPaths,
 	vm *remoteprobe.VMInfo,
 	req RunRequest,
-	spillDir, remoteCert, remoteSeed, remoteFIBC string,
+	spillDir, ckptDir, remoteCert, remoteSeed, remoteFIBC string,
 ) error {
 	if req.Mode == "gpu" {
-		return o.invokeRemoteFibtitan(ctx, lease, dp, req, spillDir, remoteCert, remoteSeed, remoteFIBC)
+		return o.invokeRemoteFibtitan(ctx, lease, dp, req, spillDir, ckptDir, remoteCert, remoteSeed, remoteFIBC)
 	}
 	return o.invokeRemoteFibcalc(ctx, lease, dp, vm, req, remoteCert, remoteSeed, remoteFIBC)
 }
@@ -669,25 +765,23 @@ func (o *Orchestrator) executeRemoteEngineForRun(
 func (o *Orchestrator) downloadAndPurgeRun(
 	ctx context.Context,
 	lease *SessionLease,
-	remoteCert, localCert, remoteFIBC string,
+	remoteCert, localCert, remoteFIBC, stagedFIBC string,
 	req RunRequest,
-	rep *report.RunReport,
 ) error {
 	if err := o.Client.Download(ctx, lease.SessionName, remoteCert, localCert, remoteprobe.DefaultMaxCertBytes); err != nil {
-		return WithExitCode(ExitRuntimeIO, fmt.Errorf("download remote certificate: %w", err))
+		return WithExitCode(exitCodeForOp(err, ExitRuntimeIO), fmt.Errorf("download remote certificate: %w", err))
 	}
-	if remoteFIBC != "" {
-		if err := o.Client.Download(ctx, lease.SessionName, remoteFIBC, req.PullFIBCPath, clampUint64ToInt64(req.MaxPullBytes)); err != nil {
-			return WithExitCode(ExitRuntimeIO, fmt.Errorf("download remote .fibc: %w", err))
+	if remoteFIBC != "" && stagedFIBC != "" {
+		if err := o.Client.Download(ctx, lease.SessionName, remoteFIBC, stagedFIBC, clampUint64ToInt64(req.MaxPullBytes)); err != nil {
+			return WithExitCode(exitCodeForOp(err, ExitRuntimeIO), fmt.Errorf("download remote binary artifact: %w", err))
 		}
-		rep.PulledFIBCPath = req.PullFIBCPath
 	}
-	resp, pErr := o.Client.RunExec(ctx, lease.SessionName, colabcli.AgentSpec{
+	resp, pErr := o.Client.RunExec(ctx, lease.SessionName, buildAgentSpecWithDeadline(ctx, colabcli.AgentSpec{
 		Op:        "purge",
 		WorkDir:   lease.RemoteWorkDir,
 		ShredDirs: []string{lease.RemoteShmDir},
 		Dirs:      []string{lease.RemoteTmpDir},
-	})
+	}))
 	if pErr == nil && resp != nil && resp.RC == 0 && resp.Residual == 0 {
 		lease.Purged = true
 	}
@@ -699,12 +793,13 @@ func (o *Orchestrator) invokeRemoteFibtitan(
 	lease *SessionLease,
 	dp *deployedPaths,
 	req RunRequest,
-	spillDir, remoteCert, remoteSeed, remoteFIBC string,
+	spillDir, ckptDir, remoteCert, remoteSeed, remoteFIBC string,
 ) error {
 	engine := "auto"
 	if req.N > remoteprobe.R1AutoMaxIndex && dp.EngineBuilt != "" {
 		engine = dp.EngineBuilt
 	}
+	remTimeout := remainingTimeout(ctx, req.Timeout)
 	args := []string{
 		dp.FibtitanPath, "calc", strconv.FormatUint(req.N, 10),
 		"--engine", engine,
@@ -715,7 +810,7 @@ func (o *Orchestrator) invokeRemoteFibtitan(
 		"--spill-dir", spillDir,
 		"--cert-out", remoteCert,
 		"--sign-key", remoteSeed,
-		"--timeout", req.Timeout.String(),
+		"--timeout", remTimeout.String(),
 		"--json",
 	}
 	if req.Sequence != "" && req.Sequence != remoteprobe.SequenceFib {
@@ -726,14 +821,13 @@ func (o *Orchestrator) invokeRemoteFibtitan(
 	} else {
 		args = append(args, "--format", "sci")
 	}
-	ckptDir := lease.RemoteTmpDir + "/ckpt"
-	if req.Checkpoint || req.Resume || req.CheckpointPolicy != "" {
+	if ckptDir != "" {
 		args = append(args, "--checkpoint-dir", ckptDir)
 	}
 	if req.CheckpointPolicy != "" {
 		args = append(args, "--checkpoint-policy", req.CheckpointPolicy)
 	}
-	if req.Resume {
+	if req.Resume && ckptDir != "" {
 		args = append(args, "--resume", ckptDir)
 	}
 
@@ -756,6 +850,7 @@ func (o *Orchestrator) invokeRemoteFibcalc(
 	req RunRequest,
 	remoteCert, remoteSeed, remoteFIBC string,
 ) error {
+	remTimeout := remainingTimeout(ctx, req.Timeout)
 	args := []string{
 		dp.FibcalcPath,
 		"-n", strconv.FormatUint(req.N, 10),
@@ -765,8 +860,11 @@ func (o *Orchestrator) invokeRemoteFibcalc(
 		"-merkle-chunk", req.MerkleChunk,
 		"-cert-out", remoteCert,
 		"-sign-key", remoteSeed,
-		"-timeout", req.Timeout.String(),
+		"-timeout", remTimeout.String(),
 		"-q", "-machine",
+	}
+	if o.progressEnabled() {
+		args = append(args, "-progress-stderr")
 	}
 	if req.Sequence != "" && req.Sequence != remoteprobe.SequenceFib {
 		args = append(args, "-sequence", req.Sequence)
@@ -795,7 +893,7 @@ func (o *Orchestrator) invokeRemoteFibcalc(
 
 func (o *Orchestrator) finalizeLocalRunVerification(
 	ctx context.Context,
-	localFibtitan, localCert, localPub string,
+	localFibtitan, localCert, stagedFIBC, localPub string,
 	req RunRequest,
 	rep *report.RunReport,
 ) error {
@@ -806,6 +904,9 @@ func (o *Orchestrator) finalizeLocalRunVerification(
 	cert, err := report.ParseNativeTitanCertificate(certBytes)
 	if err != nil {
 		return WithExitCode(ExitVerifyFail, err)
+	}
+	if idErr := verifyCertIdentity(cert, req.N, req.Sequence); idErr != nil {
+		return idErr
 	}
 
 	ver, err := o.verifyLocalCert(ctx, localFibtitan, localCert, localPub)
@@ -822,15 +923,19 @@ func (o *Orchestrator) finalizeLocalRunVerification(
 	applyCertFieldsToRunReport(rep, cert, ver.Ed25519Verified, ver.Status)
 	rep.ProofStatus = report.ProofRemoteCertConsistent
 
-	if req.PullFIBCPath != "" {
+	if req.PullFIBCPath != "" && stagedFIBC != "" {
 		expRoot := expectedPulledMerkleRoot(req.Sequence, cert)
-		fVer, fErr := o.verifyLocalFIBC(ctx, localFibtitan, req.PullFIBCPath, req.ChallengePrimes, req.MerkleChunk, expRoot)
+		fVer, fErr := o.verifyLocalFIBC(ctx, localFibtitan, stagedFIBC, req.ChallengePrimes, req.MerkleChunk, expRoot)
 		if fErr != nil {
 			return fErr
 		}
 		if hErr := verifyPulledArtifactHashes(req.Sequence, fVer, cert); hErr != nil {
 			return hErr
 		}
+		if pErr := publishStagedFileAtomic(stagedFIBC, req.PullFIBCPath, clampUint64ToInt64(req.MaxPullBytes)); pErr != nil {
+			return pErr
+		}
+		rep.PulledFIBCPath = req.PullFIBCPath
 		rep.LocalVerifyStatus = fVer.Status
 		rep.ProofStatus = report.ProofLocalFIBCVerified
 	}

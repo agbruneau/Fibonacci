@@ -6,12 +6,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 )
 
 const (
+	// SchemaVersion identifies the frozen FibColab v1 JSON report schema.
+	SchemaVersion = "fibcolab-v1"
+
+	// MaxCertBytes is the hard internal upper bound (64 KiB) enforced by
+	// ParseNativeTitanCertificate against unbounded certificate payloads.
+	MaxCertBytes = 64 * 1024
+
 	// ProofLocalFIBCVerified indicates a .fibc artifact was pulled locally and
 	// verified end-to-end with fresh local challenge primes (strongest proof).
 	ProofLocalFIBCVerified = "LOCAL_FIBC_VERIFIED_END_TO_END"
@@ -27,6 +36,13 @@ const (
 	// DefaultSSHTeardownNotice reminds operators that FibColab never calls cloud
 	// provider billing APIs and cannot terminate external SSH VMs automatically.
 	DefaultSSHTeardownNotice = "REMINDER: FibColab purged remote run artifacts and /dev/shm secrets, but does NOT call cloud provider APIs. Manually stop or terminate your external SSH VM in your provider console to stop hourly USD billing."
+)
+
+var (
+	// ErrCertTooLarge is returned when a raw TitanCert payload exceeds MaxCertBytes.
+	ErrCertTooLarge = errors.New("report: certificate payload exceeds maximum allowed size")
+	// ErrNonFiniteFloat is returned when a report contains a NaN or infinite float64.
+	ErrNonFiniteFloat = errors.New("report: non-finite floating-point value cannot be encoded in canonical JSON")
 )
 
 // ProofRank returns an integer strength rank for SEC-COL-06 proof statuses.
@@ -85,13 +101,18 @@ type NativeTitanCertificate struct {
 	Ed25519Sig            string   `json:"ed25519_sig,omitempty"`
 }
 
-// ParseNativeTitanCertificate decodes a .cert.json document from fibcalc or fibtitan.
+// ParseNativeTitanCertificate decodes a .cert.json document from fibcalc or
+// fibtitan while enforcing MaxCertBytes (64 KiB) fail-closed.
 func ParseNativeTitanCertificate(data []byte) (*NativeTitanCertificate, error) {
-	if len(data) == 0 {
+	if len(data) > MaxCertBytes {
+		return nil, fmt.Errorf("%w: %d > %d bytes", ErrCertTooLarge, len(data), MaxCertBytes)
+	}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
 		return nil, errors.New("report: empty certificate payload")
 	}
 	var cert NativeTitanCertificate
-	if err := json.Unmarshal(bytes.TrimSpace(data), &cert); err != nil {
+	if err := json.Unmarshal(trimmed, &cert); err != nil {
 		return nil, fmt.Errorf("report: parse TitanCert JSON: %w", err)
 	}
 	return &cert, nil
@@ -108,17 +129,29 @@ type SessionSummary struct {
 	Orphan   bool   `json:"orphan,omitempty"`
 }
 
+// VersionReport is the structured JSON output of `fibcolab version --json`.
+type VersionReport struct {
+	SchemaVersion string `json:"schema_version,omitempty"`
+	Version       string `json:"version"`
+	Commit        string `json:"commit"`
+	GoVersion     string `json:"go_version,omitempty"`
+	RateVersion   string `json:"rate_version,omitempty"`
+	OK            bool   `json:"ok"`
+}
+
 // ErrorReport is emitted on stdout in --json mode when a CLI command fails
 // before producing a subcommand-specific report.
 type ErrorReport struct {
-	OK        bool   `json:"ok"`
-	ErrorCode string `json:"error_code"`
-	ExitCode  int    `json:"exit_code"`
-	Error     string `json:"error"`
+	SchemaVersion string `json:"schema_version,omitempty"`
+	OK            bool   `json:"ok"`
+	ErrorCode     string `json:"error_code"`
+	ExitCode      int    `json:"exit_code"`
+	Error         string `json:"error"`
 }
 
 // AuthCheckReport is the structured JSON output of `fibcolab auth-check --json`.
 type AuthCheckReport struct {
+	SchemaVersion     string           `json:"schema_version,omitempty"`
 	ColabBin          string           `json:"colab_bin"`
 	ColabVersion      string           `json:"colab_version"`
 	AuthMode          string           `json:"auth_mode"`
@@ -138,6 +171,7 @@ type AuthCheckReport struct {
 
 // PlanReport is the structured JSON output of `fibcolab plan --json`.
 type PlanReport struct {
+	SchemaVersion     string   `json:"schema_version,omitempty"`
 	N                 uint64   `json:"n,string"`
 	Sequence          string   `json:"sequence,omitempty"`
 	Bitlen            uint64   `json:"bitlen,string"`
@@ -158,6 +192,7 @@ type PlanReport struct {
 	PeakDiskBytes     uint64   `json:"peak_disk_bytes,string"`
 	EstimatedRunSec   uint64   `json:"estimated_run_sec,string"`
 	DerivedTimeoutSec uint64   `json:"derived_timeout_sec,string"`
+	RateVersion       string   `json:"rate_version,omitempty"`
 	BurnRateCUHour    float64  `json:"burn_rate_cu_hour"`
 	BurnRateMeasured  bool     `json:"burn_rate_measured"`
 	EstimatedMaxCU    float64  `json:"estimated_max_cu"`
@@ -175,6 +210,7 @@ type PlanReport struct {
 
 // ProbeReport is the structured JSON output of `fibcolab probe --json`.
 type ProbeReport struct {
+	SchemaVersion     string  `json:"schema_version,omitempty"`
 	Session           string  `json:"session"`
 	Endpoint          string  `json:"endpoint,omitempty"`
 	Provider          string  `json:"provider,omitempty"`
@@ -203,6 +239,7 @@ type ProbeReport struct {
 	IOBackendMode     string  `json:"io_backend_mode,omitempty"`
 	ToolchainReady    bool    `json:"toolchain_ready"`
 	ElapsedMS         uint64  `json:"elapsed_ms,string"`
+	RateVersion       string  `json:"rate_version,omitempty"`
 	EstimatedMaxCU    float64 `json:"estimated_max_cu"`
 	HourlyRateUSD     float64 `json:"hourly_rate_usd,omitempty"`
 	EstimatedMaxUSD   float64 `json:"estimated_max_usd,omitempty"`
@@ -251,10 +288,10 @@ type FieldDiff struct {
 // CrossVerifyComparison records deterministic parity assertions between CPU and GPU.
 type CrossVerifyComparison struct {
 	Match                    bool        `json:"match"`
-	SciMatch                 bool        `json:"sci_match"`
-	FIBCSHA256Match          bool        `json:"fibc_sha256_match"`
-	BoundarySHA256Match      bool        `json:"boundary_sha256_match"`
-	MerkleRootMatch          bool        `json:"merkle_root_match"`
+	SciMatch                 bool        `json:"sci_match,omitempty"`
+	FIBCSHA256Match          bool        `json:"fibc_sha256_match,omitempty"`
+	BoundarySHA256Match      bool        `json:"boundary_sha256_match,omitempty"`
+	MerkleRootMatch          bool        `json:"merkle_root_match,omitempty"`
 	LucasSciMatch            bool        `json:"lucas_sci_match,omitempty"`
 	LUCCSHA256Match          bool        `json:"lucc_sha256_match,omitempty"`
 	LucasBoundarySHA256Match bool        `json:"lucas_boundary_sha256_match,omitempty"`
@@ -267,6 +304,7 @@ type CrossVerifyComparison struct {
 
 // RunReport is the structured JSON output of `fibcolab run` and `fibcolab cross-verify`.
 type RunReport struct {
+	SchemaVersion         string                 `json:"schema_version,omitempty"`
 	Command               string                 `json:"command"`
 	Mode                  string                 `json:"mode"`
 	Sequence              string                 `json:"sequence,omitempty"`
@@ -301,6 +339,7 @@ type RunReport struct {
 	CPU                   *EngineRunSummary      `json:"cpu,omitempty"`
 	Comparison            *CrossVerifyComparison `json:"comparison,omitempty"`
 	ElapsedMS             uint64                 `json:"elapsed_ms,string"`
+	RateVersion           string                 `json:"rate_version,omitempty"`
 	EstimatedMaxCU        float64                `json:"estimated_max_cu"`
 	Provider              string                 `json:"provider,omitempty"`
 	HourlyRateUSD         float64                `json:"hourly_rate_usd,omitempty"`
@@ -317,12 +356,18 @@ type RunReport struct {
 
 // SessionReport is the structured JSON output of `fibcolab session` and `fibcolab stop`.
 type SessionReport struct {
+	SchemaVersion   string           `json:"schema_version,omitempty"`
 	Action          string           `json:"action"`
 	Provider        string           `json:"provider,omitempty"`
 	Session         string           `json:"session,omitempty"`
 	Endpoint        string           `json:"endpoint,omitempty"`
 	GPUTier         string           `json:"gpu_tier,omitempty"`
 	URL             string           `json:"url,omitempty"`
+	RateVersion     string           `json:"rate_version,omitempty"`
+	BurnRateCUHour  float64          `json:"burn_rate_cu_hour,omitempty"`
+	EstimatedMaxCU  float64          `json:"estimated_max_cu,omitempty"`
+	TTLSec          uint64           `json:"ttl_sec,string,omitempty"`
+	ExpiresAt       string           `json:"expires_at,omitempty"`
 	HourlyRateUSD   float64          `json:"hourly_rate_usd,omitempty"`
 	EstimatedMaxUSD float64          `json:"estimated_max_usd,omitempty"`
 	IOBackendMode   string           `json:"io_backend_mode,omitempty"`
@@ -343,6 +388,7 @@ type CampaignStepSummary struct {
 	Regime          string  `json:"regime"`
 	Compact         string  `json:"compact,omitempty"`
 	Bitlen          uint64  `json:"bitlen,string,omitempty"`
+	ToomChain       []int   `json:"toom_chain,omitempty"`
 	IOBackendMode   string  `json:"io_backend_mode,omitempty"`
 	Status          string  `json:"status"`
 	ElapsedMS       uint64  `json:"elapsed_ms,string"`
@@ -356,40 +402,44 @@ type CampaignStepSummary struct {
 	CertSHA256      string  `json:"cert_sha256,omitempty"`
 	CertPath        string  `json:"cert_path,omitempty"`
 	Verified        bool    `json:"verified"`
+	BinE2EVerified  bool    `json:"bin_e2e_verified,omitempty"`
 	Ed25519Verified bool    `json:"ed25519_verified,omitempty"`
 	Feasible        bool    `json:"feasible"`
 	Reason          string  `json:"reason,omitempty"`
 }
 
 // CampaignReport is the structured JSON output of `fibcolab campaign --json`.
+// SchemaVersion preserves the upstream `fibtitan-campaign-v1` payload schema;
+// ReportSchemaVersion carries FibColab's own `fibcolab-v1` schema identifier.
 type CampaignReport struct {
-	SchemaVersion   string                `json:"schema_version,omitempty"`
-	Sequence        string                `json:"sequence,omitempty"`
-	Provider        string                `json:"provider"`
-	Profile         string                `json:"profile"`
-	DryRun          bool                  `json:"dry_run"`
-	Session         string                `json:"session,omitempty"`
-	Endpoint        string                `json:"endpoint,omitempty"`
-	Transport       string                `json:"transport,omitempty"`
-	HourlyRateUSD   float64               `json:"hourly_rate_usd,omitempty"`
-	EstimatedMaxUSD float64               `json:"estimated_max_usd,omitempty"`
-	EstimatedMaxCU  float64               `json:"estimated_max_cu,omitempty"`
-	IOBackendMode   string                `json:"io_backend_mode,omitempty"`
-	RemoteArch      string                `json:"remote_arch,omitempty"`
-	ProjectedTBWGiB float64               `json:"projected_tbw_gib,omitempty"`
-	MeasuredTBWGiB  float64               `json:"measured_tbw_gib,omitempty"`
-	OverallStatus   string                `json:"overall_status,omitempty"`
-	Steps           []CampaignStepSummary `json:"steps,omitempty"`
-	CampaignPayload json.RawMessage       `json:"campaign_payload,omitempty"`
-	CertPaths       []string              `json:"cert_paths,omitempty"`
-	ReportPath      string                `json:"report_path,omitempty"`
-	ElapsedMS       uint64                `json:"elapsed_ms,string"`
-	RemotePurged    bool                  `json:"remote_purged"`
-	SessionStopped  bool                  `json:"session_stopped"`
-	TeardownNotice  string                `json:"teardown_notice,omitempty"`
-	OK              bool                  `json:"ok"`
-	ErrorCode       string                `json:"error_code,omitempty"`
-	Reason          string                `json:"reason,omitempty"`
+	ReportSchemaVersion string                `json:"report_schema_version,omitempty"`
+	SchemaVersion       string                `json:"schema_version,omitempty"`
+	Sequence            string                `json:"sequence,omitempty"`
+	Provider            string                `json:"provider"`
+	Profile             string                `json:"profile"`
+	DryRun              bool                  `json:"dry_run"`
+	Session             string                `json:"session,omitempty"`
+	Endpoint            string                `json:"endpoint,omitempty"`
+	Transport           string                `json:"transport,omitempty"`
+	HourlyRateUSD       float64               `json:"hourly_rate_usd,omitempty"`
+	EstimatedMaxUSD     float64               `json:"estimated_max_usd,omitempty"`
+	EstimatedMaxCU      float64               `json:"estimated_max_cu,omitempty"`
+	IOBackendMode       string                `json:"io_backend_mode,omitempty"`
+	RemoteArch          string                `json:"remote_arch,omitempty"`
+	ProjectedTBWGiB     float64               `json:"projected_tbw_gib,omitempty"`
+	MeasuredTBWGiB      float64               `json:"measured_tbw_gib,omitempty"`
+	OverallStatus       string                `json:"overall_status,omitempty"`
+	Steps               []CampaignStepSummary `json:"steps,omitempty"`
+	CampaignPayload     json.RawMessage       `json:"campaign_payload,omitempty"`
+	CertPaths           []string              `json:"cert_paths,omitempty"`
+	ReportPath          string                `json:"report_path,omitempty"`
+	ElapsedMS           uint64                `json:"elapsed_ms,string"`
+	RemotePurged        bool                  `json:"remote_purged"`
+	SessionStopped      bool                  `json:"session_stopped"`
+	TeardownNotice      string                `json:"teardown_notice,omitempty"`
+	OK                  bool                  `json:"ok"`
+	ErrorCode           string                `json:"error_code,omitempty"`
+	Reason              string                `json:"reason,omitempty"`
 }
 
 // CompareEngineSummaries performs a deterministic cryptographic comparison
@@ -410,6 +460,13 @@ func CompareEngineSummaries(cpu, gpu *EngineRunSummary, remoteFIBCVerified bool)
 		return cmp
 	}
 
+	if cpu.SciPrecision != gpu.SciPrecision {
+		cmp.Diffs = append(cmp.Diffs, FieldDiff{
+			Field: "sci_precision",
+			Left:  fmt.Sprintf("%d", cpu.SciPrecision),
+			Right: fmt.Sprintf("%d", gpu.SciPrecision),
+		})
+	}
 	if cpu.MerkleChunkBytes != gpu.MerkleChunkBytes {
 		cmp.Diffs = append(cmp.Diffs, FieldDiff{
 			Field: "merkle_chunk_bytes",
@@ -417,11 +474,12 @@ func CompareEngineSummaries(cpu, gpu *EngineRunSummary, remoteFIBCVerified bool)
 			Right: fmt.Sprintf("%d", gpu.MerkleChunkBytes),
 		})
 	}
+	merkleEnabled := cpu.MerkleChunkBytes > 0 || gpu.MerkleChunkBytes > 0
 	if cpuSeq != "lucas" {
-		compareFibFields(&cmp, cpu, gpu)
+		compareFibFields(&cmp, cpu, gpu, merkleEnabled)
 	}
 	if cpuSeq == "lucas" || cpuSeq == "pair" {
-		compareLucasFields(&cmp, cpu, gpu)
+		compareLucasFields(&cmp, cpu, gpu, merkleEnabled)
 	}
 	cmp.Match = len(cmp.Diffs) == 0
 	return cmp
@@ -436,7 +494,7 @@ func normalizeSummarySequence(raw string) string {
 	}
 }
 
-func compareFibFields(cmp *CrossVerifyComparison, cpu, gpu *EngineRunSummary) {
+func compareFibFields(cmp *CrossVerifyComparison, cpu, gpu *EngineRunSummary, merkleEnabled bool) {
 	if cpu.Bitlen != gpu.Bitlen {
 		cmp.Diffs = append(cmp.Diffs, FieldDiff{Field: "bitlen", Left: fmt.Sprintf("%d", cpu.Bitlen), Right: fmt.Sprintf("%d", gpu.Bitlen)})
 	}
@@ -445,7 +503,7 @@ func compareFibFields(cmp *CrossVerifyComparison, cpu, gpu *EngineRunSummary) {
 	}
 
 	cmp.SciMatch = cpu.Sci != "" && cpu.Sci == gpu.Sci && cpu.SciPrecision == gpu.SciPrecision
-	if !cmp.SciMatch {
+	if cpu.Sci == "" || cpu.Sci != gpu.Sci {
 		cmp.Diffs = append(cmp.Diffs, FieldDiff{Field: "sci", Left: cpu.Sci, Right: gpu.Sci})
 	}
 
@@ -454,18 +512,18 @@ func compareFibFields(cmp *CrossVerifyComparison, cpu, gpu *EngineRunSummary) {
 		cmp.Diffs = append(cmp.Diffs, FieldDiff{Field: "fibc_sha256", Left: cpu.FIBCSHA256, Right: gpu.FIBCSHA256})
 	}
 
-	cmp.BoundarySHA256Match = equalConstantTime(cpu.BoundarySHA256, gpu.BoundarySHA256)
+	cmp.BoundarySHA256Match = cpu.BoundarySHA256 != "" && equalConstantTime(cpu.BoundarySHA256, gpu.BoundarySHA256)
 	if !cmp.BoundarySHA256Match {
 		cmp.Diffs = append(cmp.Diffs, FieldDiff{Field: "boundary_sha256", Left: cpu.BoundarySHA256, Right: gpu.BoundarySHA256})
 	}
 
-	cmp.MerkleRootMatch = equalConstantTime(cpu.MerkleRootSHA256, gpu.MerkleRootSHA256)
+	cmp.MerkleRootMatch = merkleRootsMatch(cpu.MerkleRootSHA256, gpu.MerkleRootSHA256, merkleEnabled)
 	if !cmp.MerkleRootMatch {
 		cmp.Diffs = append(cmp.Diffs, FieldDiff{Field: "merkle_root_sha256", Left: cpu.MerkleRootSHA256, Right: gpu.MerkleRootSHA256})
 	}
 }
 
-func compareLucasFields(cmp *CrossVerifyComparison, cpu, gpu *EngineRunSummary) {
+func compareLucasFields(cmp *CrossVerifyComparison, cpu, gpu *EngineRunSummary, merkleEnabled bool) {
 	if cpu.LucasBitlen != gpu.LucasBitlen {
 		cmp.Diffs = append(cmp.Diffs, FieldDiff{Field: "lucas_bitlen", Left: fmt.Sprintf("%d", cpu.LucasBitlen), Right: fmt.Sprintf("%d", gpu.LucasBitlen)})
 	}
@@ -474,21 +532,21 @@ func compareLucasFields(cmp *CrossVerifyComparison, cpu, gpu *EngineRunSummary) 
 	}
 
 	cmp.LucasSciMatch = cpu.LucasSci != "" && cpu.LucasSci == gpu.LucasSci && cpu.SciPrecision == gpu.SciPrecision
-	if !cmp.LucasSciMatch {
+	if cpu.LucasSci == "" || cpu.LucasSci != gpu.LucasSci {
 		cmp.Diffs = append(cmp.Diffs, FieldDiff{Field: "lucas_sci", Left: cpu.LucasSci, Right: gpu.LucasSci})
 	}
 
-	cmp.LUCCSHA256Match = cpu.LUCCSHA256 != "" && equalConstantTime(cpu.LUCCSHA256, gpu.LUCCSHA256)
+	cmp.LUCCSHA256Match = nonEmptyEqualConstantTime(cpu.LUCCSHA256, gpu.LUCCSHA256)
 	if !cmp.LUCCSHA256Match {
 		cmp.Diffs = append(cmp.Diffs, FieldDiff{Field: "lucc_sha256", Left: cpu.LUCCSHA256, Right: gpu.LUCCSHA256})
 	}
 
-	cmp.LucasBoundarySHA256Match = cpu.LucasBoundarySHA256 != "" && equalConstantTime(cpu.LucasBoundarySHA256, gpu.LucasBoundarySHA256)
+	cmp.LucasBoundarySHA256Match = nonEmptyEqualConstantTime(cpu.LucasBoundarySHA256, gpu.LucasBoundarySHA256)
 	if !cmp.LucasBoundarySHA256Match {
 		cmp.Diffs = append(cmp.Diffs, FieldDiff{Field: "lucas_boundary_sha256", Left: cpu.LucasBoundarySHA256, Right: gpu.LucasBoundarySHA256})
 	}
 
-	cmp.LucasMerkleRootMatch = equalConstantTime(cpu.LucasMerkleRootSHA256, gpu.LucasMerkleRootSHA256)
+	cmp.LucasMerkleRootMatch = merkleRootsMatch(cpu.LucasMerkleRootSHA256, gpu.LucasMerkleRootSHA256, merkleEnabled)
 	if !cmp.LucasMerkleRootMatch {
 		cmp.Diffs = append(cmp.Diffs, FieldDiff{Field: "lucas_merkle_root_sha256", Left: cpu.LucasMerkleRootSHA256, Right: gpu.LucasMerkleRootSHA256})
 	}
@@ -505,14 +563,34 @@ func compareLucasFields(cmp *CrossVerifyComparison, cpu, gpu *EngineRunSummary) 
 	}
 }
 
+func nonEmptyEqualConstantTime(a, b string) bool {
+	return a != "" && equalConstantTime(a, b)
+}
+
+func merkleRootsMatch(a, b string, enabled bool) bool {
+	if enabled {
+		return nonEmptyEqualConstantTime(a, b)
+	}
+	return equalConstantTime(a, b)
+}
+
 func equalConstantTime(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(strings.ToLower(a)), []byte(strings.ToLower(b))) == 1
 }
 
-// MarshalCanonicalJSON encodes v as deterministic indented UTF-8 JSON with trailing LF.
+// MarshalCanonicalJSON encodes v as deterministic indented UTF-8 JSON with
+// trailing LF, rejecting non-finite floating-point values (NaN, +Inf, -Inf)
+// with ErrNonFiniteFloat.
 func MarshalCanonicalJSON(v any) ([]byte, error) {
 	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
+		var uve *json.UnsupportedValueError
+		if errors.As(err, &uve) && uve.Value.IsValid() && (uve.Value.Kind() == reflect.Float64 || uve.Value.Kind() == reflect.Float32) {
+			f := uve.Value.Float()
+			if math.IsNaN(f) || math.IsInf(f, 0) {
+				return nil, fmt.Errorf("%w: %v", ErrNonFiniteFloat, f)
+			}
+		}
 		return nil, err
 	}
 	return append(data, '\n'), nil
@@ -527,7 +605,34 @@ func WriteJSONAtomic(path string, v any) error {
 	return WriteBytesAtomic(path, data, 0o600)
 }
 
-// WriteBytesAtomic writes data to a temporary sibling file, fsyncs it, and atomically renames it to path.
+type atomicTempFile interface {
+	Chmod(os.FileMode) error
+	Write([]byte) (int, error)
+	Sync() error
+	Close() error
+}
+
+func writeAndCloseTemp(f atomicTempFile, data []byte, perm os.FileMode) error {
+	if perm != 0 {
+		if chErr := f.Chmod(perm); chErr != nil {
+			_ = f.Close()
+			return fmt.Errorf("report: chmod temporary output file: %w", chErr)
+		}
+	}
+	if _, wErr := f.Write(data); wErr != nil {
+		_ = f.Close()
+		return wErr
+	}
+	if sErr := f.Sync(); sErr != nil {
+		_ = f.Close()
+		return sErr
+	}
+	return f.Close()
+}
+
+// WriteBytesAtomic writes data to a temporary sibling file, enforces perm,
+// fsyncs the file, atomically renames it to path, and syncs the parent
+// directory on POSIX platforms.
 func WriteBytesAtomic(path string, data []byte, perm os.FileMode) error {
 	if strings.TrimSpace(path) == "" {
 		return errors.New("report: empty output path")
@@ -551,23 +656,12 @@ func WriteBytesAtomic(path string, data []byte, perm os.FileMode) error {
 			_ = os.Remove(tmpPath)
 		}
 	}()
-	if perm != 0 {
-		_ = tmp.Chmod(perm)
-	}
-	if _, wErr := tmp.Write(data); wErr != nil {
-		_ = tmp.Close()
-		return wErr
-	}
-	if sErr := tmp.Sync(); sErr != nil {
-		_ = tmp.Close()
-		return sErr
-	}
-	if cErr := tmp.Close(); cErr != nil {
-		return cErr
+	if err := writeAndCloseTemp(tmp, data, perm); err != nil {
+		return err
 	}
 	if rErr := os.Rename(tmpPath, absPath); rErr != nil {
 		return rErr
 	}
 	published = true
-	return nil
+	return syncDir(dir)
 }

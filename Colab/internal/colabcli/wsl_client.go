@@ -15,6 +15,40 @@ import (
 	"time"
 )
 
+const (
+	maxProcessOutputBytes   = 16 << 20 // 16 MiB cap on captured child stdout/stderr
+	postAssignStatusTimeout = 10 * time.Second
+	controlExecTimeoutSec   = 25
+)
+
+type limitedBuffer struct {
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	if l.limit <= 0 {
+		return l.buf.Write(p)
+	}
+	avail := l.limit - l.buf.Len()
+	if avail > 0 {
+		toWrite := p
+		if len(toWrite) > avail {
+			toWrite = p[:avail]
+			l.truncated = true
+		}
+		_, _ = l.buf.Write(toWrite)
+	} else if len(p) > 0 {
+		l.truncated = true
+	}
+	return len(p), nil
+}
+
+func (l *limitedBuffer) String() string {
+	return l.buf.String()
+}
+
 type cmdRunFunc func(ctx context.Context, bin string, args []string) (stdout, stderr string, rc int, err error)
 
 type assignEnvContextKey struct{}
@@ -78,9 +112,13 @@ func NewWSLClient(ctx context.Context, cfg WSLClientConfig) (*WSLClient, error) 
 	if sleepFn == nil {
 		sleepFn = sleepWithContext
 	}
-	authMode := strings.TrimSpace(cfg.AuthMode)
-	if authMode == "" {
-		authMode = "adc"
+	authMode, err := validateColabAuthMode(cfg.AuthMode)
+	if err != nil {
+		return nil, err
+	}
+	configPath, err := validateColabConfigPath(cfg.ConfigPath, goos)
+	if err != nil {
+		return nil, err
 	}
 
 	colabBin := strings.TrimSpace(cfg.ColabBin)
@@ -88,7 +126,6 @@ func NewWSLClient(ctx context.Context, cfg WSLClientConfig) (*WSLClient, error) 
 		colabBin = strings.TrimSpace(os.Getenv("FIBCOLAB_COLAB_BIN"))
 	}
 	if colabBin == "" {
-		var err error
 		colabBin, err = ResolveColabBin(ctx, goos, runFn)
 		if err != nil {
 			return nil, err
@@ -101,11 +138,56 @@ func NewWSLClient(ctx context.Context, cfg WSLClientConfig) (*WSLClient, error) 
 	return &WSLClient{
 		colabBin:   colabBin,
 		authMode:   authMode,
-		configPath: strings.TrimSpace(cfg.ConfigPath),
+		configPath: configPath,
 		goos:       goos,
 		runFn:      runFn,
 		sleepFn:    sleepFn,
 	}, nil
+}
+
+func validateColabAuthMode(raw string) (string, error) {
+	mode := strings.ToLower(strings.TrimSpace(raw))
+	if mode == "" {
+		return "adc", nil
+	}
+	switch mode {
+	case "adc", "oauth2":
+		return mode, nil
+	default:
+		return "", fmt.Errorf("%w: unsupported auth mode %q (allowed: adc, oauth2)", ErrAuthRequired, raw)
+	}
+}
+
+func validateColabConfigPath(raw, goos string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return "", nil
+	}
+	if strings.HasPrefix(p, "-") || hasControlChar(p) {
+		return "", fmt.Errorf("%w: invalid colab config path %q", ErrTransport, raw)
+	}
+	if goos == "windows" && !strings.HasPrefix(p, "/") {
+		converted, err := ToWSLPath(p)
+		if err != nil {
+			return "", fmt.Errorf("%w: convert colab config path %q: %w", ErrTransport, raw, err)
+		}
+		return converted, nil
+	}
+	return p, nil
+}
+
+func validateSessionArg(session string) error {
+	if session == "" || strings.HasPrefix(session, "-") || hasControlOrSpace(session) {
+		return fmt.Errorf("%w: invalid session identifier %q", ErrTransport, session)
+	}
+	return nil
+}
+
+func validateRemotePathArg(p string) error {
+	if p == "" || strings.HasPrefix(p, "-") || hasControlChar(p) {
+		return fmt.Errorf("%w: invalid remote path %q", ErrTransport, p)
+	}
+	return nil
 }
 
 // ResolveColabBin locates the absolute path of `colab` without invoking any shell:
@@ -116,28 +198,33 @@ func ResolveColabBin(ctx context.Context, goos string, runFn cmdRunFunc) (string
 		runFn = defaultExecRunner
 	}
 	if goos == "windows" {
-		homeOut, _, rc, err := runFn(ctx, "wsl.exe", []string{"-e", "/usr/bin/printenv", "HOME"})
-		if err != nil || rc != 0 {
-			return "", fmt.Errorf("%w: could not resolve WSL HOME via /usr/bin/printenv: %v", ErrColabNotFound, err)
-		}
-		home := strings.TrimSpace(homeOut)
-		candidates := []string{
-			home + "/.local/bin/colab",
-			"/usr/local/bin/colab",
-			"/usr/bin/colab",
-		}
-		for _, cand := range candidates {
-			if cand == "/.local/bin/colab" {
-				continue
-			}
-			_, _, trc, terr := runFn(ctx, "wsl.exe", []string{"-e", "/usr/bin/test", "-x", cand})
-			if terr == nil && trc == 0 {
-				return cand, nil
-			}
-		}
-		return "", fmt.Errorf("%w: checked %v in WSL2 (set FIBCOLAB_COLAB_BIN to override)", ErrColabNotFound, candidates)
+		return resolveColabBinWindows(ctx, runFn)
 	}
+	return resolveColabBinLinux()
+}
 
+func resolveColabBinWindows(ctx context.Context, runFn cmdRunFunc) (string, error) {
+	homeOut, homeErr, rc, err := runFn(ctx, "wsl.exe", []string{"-e", "/usr/bin/printenv", "HOME"})
+	if err != nil || rc != 0 {
+		return "", fmt.Errorf("%w: could not resolve WSL HOME via /usr/bin/printenv (rc=%d, err=%v): %s",
+			ErrColabNotFound, rc, err, strings.TrimSpace(homeErr))
+	}
+	home := strings.TrimRight(strings.TrimSpace(homeOut), "/")
+	var candidates []string
+	if home != "" && strings.HasPrefix(home, "/") && !strings.ContainsAny(home, " \t\r\n;|&$`") {
+		candidates = append(candidates, home+"/.local/bin/colab")
+	}
+	candidates = append(candidates, "/usr/local/bin/colab", "/usr/bin/colab")
+	for _, cand := range candidates {
+		_, _, trc, terr := runFn(ctx, "wsl.exe", []string{"-e", "/usr/bin/test", "-x", cand})
+		if terr == nil && trc == 0 {
+			return cand, nil
+		}
+	}
+	return "", fmt.Errorf("%w: checked %v in WSL2 (set FIBCOLAB_COLAB_BIN to override)", ErrColabNotFound, candidates)
+}
+
+func resolveColabBinLinux() (string, error) {
 	home, _ := os.UserHomeDir()
 	candidates := []string{
 		filepath.Join(home, ".local", "bin", "colab"),
@@ -156,7 +243,7 @@ func ResolveColabBin(ctx context.Context, goos string, runFn cmdRunFunc) (string
 }
 
 func validateColabBinPath(p string) error {
-	if !strings.HasPrefix(p, "/") || strings.ContainsAny(p, " \t\r\n;|&$`") {
+	if !strings.HasPrefix(p, "/") || strings.ContainsAny(p, " \t\r\n;|&$`") || hasControlChar(p) {
 		return fmt.Errorf("%w: invalid colab binary path %q", ErrColabNotFound, p)
 	}
 	return nil
@@ -236,6 +323,9 @@ func (c *WSLClient) Sessions(ctx context.Context) ([]SessionInfo, error) {
 func (c *WSLClient) Status(ctx context.Context, session string) (*SessionInfo, error) {
 	args := []string{"status"}
 	if session != "" {
+		if err := validateSessionArg(session); err != nil {
+			return nil, err
+		}
 		args = append(args, "-s", session)
 	}
 	stdout, stderr, rc, err := c.invokeColab(ctx, args...)
@@ -256,6 +346,9 @@ func (c *WSLClient) Status(ctx context.Context, session string) (*SessionInfo, e
 // Single-shape accelerators (L4, G4, H100) omit --high-mem to avoid HTTP 400
 // on google-colab-cli 0.8.1.
 func (c *WSLClient) NewSession(ctx context.Context, opts NewSessionOptions) (*SessionInfo, error) {
+	if err := validateSessionArg(opts.SessionName); err != nil {
+		return nil, err
+	}
 	args := []string{"new", "-s", opts.SessionName}
 	if opts.GPUTier != "" && !strings.EqualFold(opts.GPUTier, "none") {
 		args = append(args, "--gpu", opts.GPUTier)
@@ -271,18 +364,25 @@ func (c *WSLClient) NewSession(ctx context.Context, opts NewSessionOptions) (*Se
 	if rc != 0 {
 		return nil, ClassifyCLIError(rc, stdout, stderr)
 	}
-	if info, stErr := c.Status(ctx, opts.SessionName); stErr == nil && info != nil {
+	// Use a dedicated 10s sub-context detached from an almost-expired assign
+	// deadline so the allocated server endpoint is reliably captured for leases.json.
+	statusCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postAssignStatusTimeout)
+	defer cancel()
+	if info, stErr := c.Status(statusCtx, opts.SessionName); stErr == nil && info != nil {
 		return info, nil
 	}
 	return &SessionInfo{
 		Name:     opts.SessionName,
-		Endpoint: ParseEndpointFromOutput(stdout),
+		Endpoint: ParseEndpointFromOutput(stdout + "\n" + stderr),
 		Hardware: opts.GPUTier,
 	}, nil
 }
 
 // StopSession terminates a session or server endpoint with 3-attempt backoff (1s/3s/7s).
 func (c *WSLClient) StopSession(ctx context.Context, sessionOrEndpoint string) error {
+	if err := validateSessionArg(sessionOrEndpoint); err != nil {
+		return err
+	}
 	backoffs := []time.Duration{1 * time.Second, 3 * time.Second, 7 * time.Second}
 	var lastErr error
 	for attempt := range len(backoffs) {
@@ -309,6 +409,9 @@ func (c *WSLClient) StopSession(ctx context.Context, sessionOrEndpoint string) e
 
 // SessionURL retrieves the attachable browser URL via `colab url -s <session>`.
 func (c *WSLClient) SessionURL(ctx context.Context, session string) (string, error) {
+	if err := validateSessionArg(session); err != nil {
+		return "", err
+	}
 	stdout, stderr, rc, err := c.invokeColab(ctx, "url", "-s", session)
 	if err != nil {
 		return "", err
@@ -321,7 +424,17 @@ func (c *WSLClient) SessionURL(ctx context.Context, session string) (string, err
 
 // ExportLog exports the session execution log via `colab log -s <session> -o <localPath>`.
 func (c *WSLClient) ExportLog(ctx context.Context, session, localPath string) error {
-	targetPath, err := c.hostPathForColab(localPath)
+	if err := validateSessionArg(session); err != nil {
+		return err
+	}
+	absLocal, err := filepath.Abs(localPath)
+	if err != nil {
+		return err
+	}
+	if mkErr := os.MkdirAll(filepath.Dir(absLocal), 0o700); mkErr != nil {
+		return mkErr
+	}
+	targetPath, err := c.hostPathForColab(absLocal)
 	if err != nil {
 		return err
 	}
@@ -337,6 +450,12 @@ func (c *WSLClient) ExportLog(ctx context.Context, session, localPath string) er
 
 // Upload transfers a local file to remotePath via `colab upload -s <session>`.
 func (c *WSLClient) Upload(ctx context.Context, session, localPath, remotePath string) error {
+	if err := validateSessionArg(session); err != nil {
+		return err
+	}
+	if err := validateRemotePathArg(remotePath); err != nil {
+		return err
+	}
 	srcPath, err := c.hostPathForColab(localPath)
 	if err != nil {
 		return err
@@ -354,6 +473,12 @@ func (c *WSLClient) Upload(ctx context.Context, session, localPath, remotePath s
 // Download fetches remotePath into a staging file, verifies it fits within
 // maxBytes using io.LimitReader, and atomically publishes it to localPath.
 func (c *WSLClient) Download(ctx context.Context, session, remotePath, localPath string, maxBytes int64) error {
+	if err := validateSessionArg(session); err != nil {
+		return err
+	}
+	if err := validateRemotePathArg(remotePath); err != nil {
+		return err
+	}
 	absLocal, err := filepath.Abs(localPath)
 	if err != nil {
 		return err
@@ -397,7 +522,7 @@ func copyBoundedAtomic(srcPath, dstPath string, maxBytes int64) error {
 	}
 	defer func() { _ = in.Close() }()
 
-	out, err := os.CreateTemp(filepath.Dir(dstPath), ".fibcolab-pub-*.tmp")
+	out, err := createTemp0600(filepath.Dir(dstPath), ".fibcolab-pub-*.tmp")
 	if err != nil {
 		return err
 	}
@@ -422,14 +547,10 @@ func copyBoundedAtomic(srcPath, dstPath string, maxBytes int64) error {
 		_ = out.Close()
 		return fmt.Errorf("%w: remote file exceeded %d bytes", ErrDownloadLimitExceeded, maxBytes)
 	}
-	if err := out.Sync(); err != nil {
-		_ = out.Close()
+	if err := syncAndCloseFile(out); err != nil {
 		return err
 	}
-	if err := out.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(outPath, dstPath); err != nil {
+	if err := renameLeaseFile(outPath, dstPath); err != nil {
 		return err
 	}
 	published = true
@@ -439,6 +560,12 @@ func copyBoundedAtomic(srcPath, dstPath string, maxBytes int64) error {
 // RunSSH executes argv on an existing Colab session via `colab ssh -s <session> -- <argv...>`.
 // On HTTP 429, it automatically retries once with `--force`.
 func (c *WSLClient) RunSSH(ctx context.Context, session string, argv []string) (*ExecResult, error) {
+	if err := validateSessionArg(session); err != nil {
+		return nil, err
+	}
+	if len(argv) == 0 {
+		return nil, fmt.Errorf("%w: empty ssh argv", ErrTransport)
+	}
 	args := make([]string, 0, len(argv)+4)
 	args = append(args, "ssh", "-s", session, "--")
 	args = append(args, argv...)
@@ -448,26 +575,46 @@ func (c *WSLClient) RunSSH(ctx context.Context, session string, argv []string) (
 		return nil, err
 	}
 	if rc != 0 {
-		classified := ClassifyCLIError(rc, stdout, stderr)
-		if errors.Is(classified, ErrRateLimited) {
-			forceArgs := make([]string, 0, len(argv)+5)
-			forceArgs = append(forceArgs, "ssh", "--force", "-s", session, "--")
-			forceArgs = append(forceArgs, argv...)
-			stdout, stderr, rc, err = c.invokeColab(ctx, forceArgs...)
-			if err != nil {
-				return nil, err
-			}
-			if rc != 0 {
-				retryErr := ClassifyCLIError(rc, stdout, stderr)
-				if errors.Is(retryErr, ErrRateLimited) || errors.Is(retryErr, ErrSSHUnavailable) || errors.Is(retryErr, ErrSessionNotFound) {
-					return &ExecResult{ExitCode: rc, Stdout: stdout, Stderr: stderr}, retryErr
-				}
-			}
-		} else if errors.Is(classified, ErrSSHUnavailable) || errors.Is(classified, ErrSessionNotFound) || errors.Is(classified, ErrAuthRequired) {
-			return &ExecResult{ExitCode: rc, Stdout: stdout, Stderr: stderr}, classified
-		}
+		return c.handleRunSSHNonZero(ctx, session, argv, stdout, stderr, rc)
 	}
 	return &ExecResult{ExitCode: rc, Stdout: stdout, Stderr: stderr}, nil
+}
+
+func (c *WSLClient) handleRunSSHNonZero(
+	ctx context.Context,
+	session string,
+	argv []string,
+	stdout, stderr string,
+	rc int,
+) (*ExecResult, error) {
+	classified := ClassifyCLIError(rc, stdout, stderr)
+	if errors.Is(classified, ErrRateLimited) {
+		forceArgs := make([]string, 0, len(argv)+5)
+		forceArgs = append(forceArgs, "ssh", "--force", "-s", session, "--")
+		forceArgs = append(forceArgs, argv...)
+		rOut, rErrStr, rRC, err := c.invokeColab(ctx, forceArgs...)
+		if err != nil {
+			return nil, err
+		}
+		if rRC != 0 {
+			retryErr := ClassifyCLIError(rRC, rOut, rErrStr)
+			if isRunSSHTransportSentinel(retryErr) {
+				return &ExecResult{ExitCode: rRC, Stdout: rOut, Stderr: rErrStr}, retryErr
+			}
+		}
+		return &ExecResult{ExitCode: rRC, Stdout: rOut, Stderr: rErrStr}, nil
+	}
+	if isRunSSHTransportSentinel(classified) {
+		return &ExecResult{ExitCode: rc, Stdout: stdout, Stderr: stderr}, classified
+	}
+	return &ExecResult{ExitCode: rc, Stdout: stdout, Stderr: stderr}, nil
+}
+
+func isRunSSHTransportSentinel(err error) bool {
+	return errors.Is(err, ErrRateLimited) ||
+		errors.Is(err, ErrSSHUnavailable) ||
+		errors.Is(err, ErrSessionNotFound) ||
+		errors.Is(err, ErrAuthRequired)
 }
 
 const controlExecAttemptTimeout = 45 * time.Second
@@ -486,30 +633,26 @@ func isFastControlExecOp(op string) bool {
 // Idempotent fast control operations (probe, write_secret, purge) use a bounded
 // 45s per-attempt deadline and retry once on dropped/stalled Jupyter WebSockets.
 func (c *WSLClient) RunExec(ctx context.Context, session string, spec AgentSpec) (*AgentResponse, error) {
+	if err := validateSessionArg(session); err != nil {
+		return nil, err
+	}
+	fastControl := isFastControlExecOp(spec.Op)
+	if spec.Nonce == "" {
+		spec.Nonce = GenerateAgentNonce()
+	}
+	if fastControl && spec.TimeoutSec == 0 {
+		spec.TimeoutSec = controlExecTimeoutSec
+	}
 	specB64, err := EncodeAgentSpec(spec)
 	if err != nil {
 		return nil, err
 	}
-	tmpAgent, err := os.CreateTemp("", "fibcolab-agent-*.py")
+	colabAgentPath, cleanup, err := c.stageRemoteAgentFile()
 	if err != nil {
 		return nil, err
 	}
-	agentPath := tmpAgent.Name()
-	defer func() { _ = os.Remove(agentPath) }()
+	defer cleanup()
 
-	if _, wErr := tmpAgent.Write(remoteAgentScript); wErr != nil {
-		_ = tmpAgent.Close()
-		return nil, wErr
-	}
-	if cErr := tmpAgent.Close(); cErr != nil {
-		return nil, cErr
-	}
-	colabAgentPath, err := c.hostPathForColab(agentPath)
-	if err != nil {
-		return nil, err
-	}
-
-	fastControl := isFastControlExecOp(spec.Op)
 	timeoutArg := "0"
 	maxAttempts := 1
 	if fastControl {
@@ -519,25 +662,7 @@ func (c *WSLClient) RunExec(ctx context.Context, session string, spec AgentSpec)
 
 	var lastErr error
 	for attempt := range maxAttempts {
-		callCtx := ctx
-		var cancel context.CancelFunc
-		if fastControl {
-			callCtx, cancel = context.WithTimeout(ctx, controlExecAttemptTimeout)
-		}
-		stdout, stderr, rc, runErr := c.invokeColab(
-			callCtx,
-			"exec",
-			"-s", session,
-			"--timeout", timeoutArg,
-			"--env", "FIBCOLAB_SPEC_B64="+specB64,
-			"--file", colabAgentPath,
-		)
-		attemptTimedOut := cancel != nil && errors.Is(callCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
-		if cancel != nil {
-			cancel()
-		}
-
-		resp, stepErr := decodeRunExecOutcome(stdout, stderr, rc, runErr, attemptTimedOut)
+		resp, stepErr := c.runExecAttempt(ctx, session, timeoutArg, specB64, colabAgentPath, fastControl, spec.Nonce)
 		if stepErr == nil {
 			return resp, nil
 		}
@@ -552,7 +677,57 @@ func (c *WSLClient) RunExec(ctx context.Context, session string, spec AgentSpec)
 	return nil, lastErr
 }
 
-func decodeRunExecOutcome(stdout, stderr string, rc int, runErr error, attemptTimedOut bool) (*AgentResponse, error) {
+func (c *WSLClient) runExecAttempt(
+	ctx context.Context,
+	session, timeoutArg, specB64, colabAgentPath string,
+	fastControl bool,
+	nonce string,
+) (*AgentResponse, error) {
+	callCtx := ctx
+	var cancel context.CancelFunc
+	if fastControl {
+		callCtx, cancel = context.WithTimeout(ctx, controlExecAttemptTimeout)
+	}
+	stdout, stderr, rc, runErr := c.invokeColab(
+		callCtx,
+		"exec",
+		"-s", session,
+		"--timeout", timeoutArg,
+		"--env", "FIBCOLAB_SPEC_B64="+specB64,
+		"--file", colabAgentPath,
+	)
+	attemptTimedOut := cancel != nil && errors.Is(callCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+	if cancel != nil {
+		cancel()
+	}
+	return decodeRunExecOutcome(stdout, stderr, rc, runErr, attemptTimedOut, nonce)
+}
+
+func (c *WSLClient) stageRemoteAgentFile() (colabAgentPath string, cleanup func(), err error) {
+	tmpAgent, err := createTemp0600("", "fibcolab-agent-*.py")
+	if err != nil {
+		return "", nil, err
+	}
+	agentPath := tmpAgent.Name()
+	cleanup = func() { _ = os.Remove(agentPath) }
+	if _, wErr := tmpAgent.Write(remoteAgentScript); wErr != nil {
+		_ = tmpAgent.Close()
+		cleanup()
+		return "", nil, wErr
+	}
+	if cErr := tmpAgent.Close(); cErr != nil {
+		cleanup()
+		return "", nil, cErr
+	}
+	colabAgentPath, err = c.hostPathForColab(agentPath)
+	if err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	return colabAgentPath, cleanup, nil
+}
+
+func decodeRunExecOutcome(stdout, stderr string, rc int, runErr error, attemptTimedOut bool, nonce string) (*AgentResponse, error) {
 	if runErr != nil {
 		if attemptTimedOut {
 			return nil, fmt.Errorf("%w: colab exec timed out waiting for kernel reply", ErrTransport)
@@ -560,12 +735,12 @@ func decodeRunExecOutcome(stdout, stderr string, rc int, runErr error, attemptTi
 		return nil, runErr
 	}
 	if rc != 0 {
-		if resp, pErr := ParseAgentResponse(stdout); pErr == nil {
+		if resp, pErr := ParseAgentResponseWithNonce(stdout, nonce); pErr == nil {
 			return resp, nil
 		}
 		return nil, ClassifyCLIError(rc, stdout, stderr)
 	}
-	return ParseAgentResponse(stdout)
+	return ParseAgentResponseWithNonce(stdout, nonce)
 }
 
 func shouldRetryControlExec(parentCtx context.Context, fastControl bool, attempt, maxAttempts int, err error) bool {
@@ -591,9 +766,10 @@ func defaultExecRunner(ctx context.Context, bin string, args []string) (stdout, 
 	isWSL := strings.EqualFold(filepath.Base(bin), "wsl.exe")
 	cmd.Env = buildColabExecEnv(os.Environ(), isWSL, retriesOverride)
 	cmd.Stdin = bytes.NewReader(nil)
-	var outBuf, errBuf bytes.Buffer
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &errBuf
+	outBuf := &limitedBuffer{limit: maxProcessOutputBytes}
+	errBuf := &limitedBuffer{limit: maxProcessOutputBytes}
+	cmd.Stdout = outBuf
+	cmd.Stderr = errBuf
 	runErr := cmd.Run()
 	if runErr == nil {
 		return outBuf.String(), errBuf.String(), 0, nil
@@ -606,24 +782,26 @@ func defaultExecRunner(ctx context.Context, bin string, args []string) (stdout, 
 }
 
 // buildColabExecEnv configures google-colab-cli's HTTP assign retry loop and
-// request timeout, and registers those variables in WSLENV on Windows so
-// wsl.exe forwards them into the Linux guest instead of dropping them.
+// request timeout, ensures WSL_UTF8=1 on Windows, and registers those variables
+// in WSLENV so wsl.exe forwards them into the Linux guest instead of dropping them.
 func buildColabExecEnv(env []string, isWSL bool, retriesOverride *int) []string {
-	out := make([]string, 0, len(env)+4)
-	var hasRetries, hasBackoff, hasTimeout bool
+	out := make([]string, 0, len(env)+5)
+	var hasRetries, hasBackoff, hasTimeout, hasWSLUTF8 bool
 	wslEnvIdx := -1
 
 	for _, kv := range env {
 		switch {
-		case strings.HasPrefix(kv, "COLAB_CLI_ASSIGN_RETRIES="):
+		case hasEnvKeyFold(kv, "COLAB_CLI_ASSIGN_RETRIES"):
 			if retriesOverride != nil {
 				continue
 			}
 			hasRetries = true
-		case strings.HasPrefix(kv, "COLAB_CLI_RETRY_BACKOFF="):
+		case hasEnvKeyFold(kv, "COLAB_CLI_RETRY_BACKOFF"):
 			hasBackoff = true
-		case strings.HasPrefix(kv, "COLAB_CLI_REQUEST_TIMEOUT="):
+		case hasEnvKeyFold(kv, "COLAB_CLI_REQUEST_TIMEOUT"):
 			hasTimeout = true
+		case isWSL && hasEnvKeyFold(kv, "WSL_UTF8"):
+			hasWSLUTF8 = true
 		case isWSL && hasEnvKeyFold(kv, "WSLENV"):
 			wslEnvIdx = len(out)
 		}
@@ -642,19 +820,26 @@ func buildColabExecEnv(env []string, isWSL bool, retriesOverride *int) []string 
 		out = append(out, "COLAB_CLI_REQUEST_TIMEOUT=120")
 	}
 	if isWSL {
-		required := []string{
-			"COLAB_CLI_ASSIGN_RETRIES",
-			"COLAB_CLI_RETRY_BACKOFF",
-			"COLAB_CLI_REQUEST_TIMEOUT",
-		}
-		if wslEnvIdx >= 0 {
-			_, val, _ := strings.Cut(out[wslEnvIdx], "=")
-			out[wslEnvIdx] = "WSLENV=" + mergeWSLEnvValue(val, required)
-		} else {
-			out = append(out, "WSLENV="+strings.Join(required, ":"))
-		}
+		out = applyWSLForwardingEnv(out, wslEnvIdx, hasWSLUTF8)
 	}
 	return out
+}
+
+func applyWSLForwardingEnv(out []string, wslEnvIdx int, hasWSLUTF8 bool) []string {
+	if !hasWSLUTF8 {
+		out = append(out, "WSL_UTF8=1")
+	}
+	required := []string{
+		"COLAB_CLI_ASSIGN_RETRIES",
+		"COLAB_CLI_RETRY_BACKOFF",
+		"COLAB_CLI_REQUEST_TIMEOUT",
+	}
+	if wslEnvIdx >= 0 {
+		_, val, _ := strings.Cut(out[wslEnvIdx], "=")
+		out[wslEnvIdx] = "WSLENV=" + mergeWSLEnvValue(val, required)
+		return out
+	}
+	return append(out, "WSLENV="+strings.Join(required, ":"))
 }
 
 func hasEnvKeyFold(kv, key string) bool {
@@ -663,6 +848,10 @@ func hasEnvKeyFold(kv, key string) bool {
 }
 
 func mergeWSLEnvValue(existing string, required []string) string {
+	reqSet := make(map[string]bool, len(required))
+	for _, r := range required {
+		reqSet[strings.ToUpper(r)] = true
+	}
 	var parts []string
 	seen := make(map[string]bool)
 	for tok := range strings.SplitSeq(existing, ":") {
@@ -670,8 +859,18 @@ func mergeWSLEnvValue(existing string, required []string) string {
 		if t == "" {
 			continue
 		}
-		name, _, _ := strings.Cut(t, "/")
-		seen[strings.ToUpper(name)] = true
+		name, flags, hasSlash := strings.Cut(t, "/")
+		upper := strings.ToUpper(name)
+		// Strip conflicting /w (WSL->Win32 only) on required Win32->WSL keys.
+		if reqSet[upper] && hasSlash && strings.ContainsRune(strings.ToLower(flags), 'w') {
+			cleanFlags := strings.ReplaceAll(strings.ReplaceAll(flags, "w", ""), "W", "")
+			if cleanFlags == "" {
+				t = name
+			} else {
+				t = name + "/" + cleanFlags
+			}
+		}
+		seen[upper] = true
 		parts = append(parts, t)
 	}
 	for _, req := range required {
