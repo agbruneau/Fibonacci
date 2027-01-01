@@ -1,8 +1,8 @@
 # Dossier d'Architecture de Solution (DAS 2027) — Plateforme `Fib`
 
 > **Point d'entrée et assemblage normatif (`INDEX.md`)** · **Schéma** : `2027.1-final` · **Solution** : Plateforme `Fib` ([`agbruneau/Fibonacci`](../../README.md), modules Go `github.com/agbruneau/Fib/*`) · **Baseline alignée** : [`Docs/SAD.md`](../SAD.md) v`3.0.0`.
-> **Sources normatives Markdown** : Les `18` fichiers Markdown de `Docs/das/` constituent la source unique de vérité versionnée dans Git ; les exports reliés optionnels (`DAS-2027-Plateforme-Fib.html`, `DAS-2027-Plateforme-Fib.pdf`) sont générés localement hors dépôt (`.gitignore`).
-> **En un coup d'œil** : Ce dossier assemble **`18` fichiers** (`INDEX.md`, `13` chapitres `00` à `12` et `4` annexes `A1` à `A4`) rédigés selon le protocole par vagues `V0 -> V1 -> V2 -> V3` pour une fédération boîte noire `100 %` déterministe de `4` modules Go `1.26.1` (`0 CU / 0 USD` par défaut, profil **`T2_IMPORTANT`**, **`GREENFIELD`**, `has_cognitive_components: false`). Il consolide **`31` ADRs versionnées**, **`6` `ADR-REQ`**, **`12` `INV`**, **`12` `QAS`**, **`9` `REG`**, **`12` `THR`**, **`7` `DER`** et **`80` sentinelles ouvertes** (`47` `À_ENTRER`, `27` `À_VALIDER`, `6` `ADR_REQUIS`) extraites mécaniquement des `17` chapitres et annexes pour revue humaine.
+> **Sources normatives Markdown** : Les `19` fichiers Markdown de `Docs/das/` constituent la source unique de vérité versionnée dans Git ; les exports reliés optionnels (`DAS-2027-Plateforme-Fib.html`, `DAS-2027-Plateforme-Fib.pdf`) sont générés localement hors dépôt (`.gitignore`).
+> **En un coup d'œil** : Ce dossier assemble **`19` fichiers** (`INDEX.md`, `14` chapitres `00` à `13` et `4` annexes `A1` à `A4`) rédigés selon le protocole par vagues `V0 -> V1 -> V2 -> V3` pour une fédération boîte noire `100 %` déterministe de `4` modules Go `1.26.1` (`0 CU / 0 USD` par défaut, profil **`T2_IMPORTANT`**, **`GREENFIELD`**, `has_cognitive_components: false`). Il consolide **`31` ADRs versionnées**, **`6` `ADR-REQ`**, **`12` `INV`**, **`12` `QAS`**, **`9` `REG`**, **`12` `THR`**, **`7` `DER`** et **`80` sentinelles ouvertes** (`47` `À_ENTRER`, `27` `À_VALIDER`, `6` `ADR_REQUIS`) extraites mécaniquement des `18` chapitres et annexes pour revue humaine.
 
 ---
 
@@ -10,7 +10,7 @@
 
 | Dimension | Valeur consolidée et vérifiée | Référence normative |
 |---|---|---|
-| **Arborescence assemblée** | **`18` fichiers** sous `Docs/das/` (`INDEX.md`, chapitres `00` à `12`, annexes `A1` à `A4`) · UTF-8 sans BOM, LF strict, `0` art ASCII (`C4-PlantUML` + `Mermaid`) | Schéma DAS `2027.1-final` · [`scripts/verify_docs.go`](../../scripts/verify_docs.go) |
+| **Arborescence assemblée** | **`19` fichiers** sous `Docs/das/` (`INDEX.md`, chapitres `00` à `13`, annexes `A1` à `A4`) · UTF-8 sans BOM, LF strict, `0` art ASCII (`C4-PlantUML` + `Mermaid`) | Schéma DAS `2027.1-final` · [`scripts/verify_docs.go`](../../scripts/verify_docs.go) |
 | **Profil de criticité & classification (`0.5`)** | `criticality_tier = T2_IMPORTANT` (section [`8.5`](08-infra-reversibilite.md) renforcée) · `data_classification = PUBLIC` (code et résultats Apache-2.0) + `CONFIDENTIEL` (secrets locaux ADC, SSH/Ed25519, `X-Cockpit-Token`) | [`00-gouvernance.md`](00-gouvernance.md#05-profil-de-criticité-et-activation-modulaire) |
 | **Activation modulaire (`feature_flags`)** | `has_cognitive_components = false` (fichier témoin [`06-cognitif-agentique.md`](06-cognitif-agentique.md), `10.3` N/A), `has_vector_or_agent_memory = false` (`5.4` N/A), `has_legacy_migration = false` (`3.4` N/A), `has_external_saas_or_third_party = true` (burst Colab/SSH opt-in) | [`00-gouvernance.md`](00-gouvernance.md#05-profil-de-criticité-et-activation-modulaire) |
 | **Pivots de traçabilité (`100 %` couverts)** | **`12` `INV-01..12`**, **`12` `QAS-01..12`**, **`9` `REG-01..09`**, **`12` `THR-01..12`** reliés à **`12` preuves `PRF-01..12`** et **`14` *Fitness Functions* `FF-01..14`** | [`annexes/A2-tracabilite.md`](annexes/A2-tracabilite.md) |
@@ -20,7 +20,7 @@
 
 ---
 
-## 2. Sommaire navigable du DAS (18 fichiers)
+## 2. Sommaire navigable du DAS (19 fichiers)
 
 | Fichier | Titre du chapitre / annexe | Vague | Statut d'activation (`0.5`) | Sentinelles (Total : E / V / ADR) |
 |---|---|---|---|---|
@@ -38,17 +38,18 @@
 | [`10-verification-derive.md`](10-verification-derive.md) | 10. Stratégie de Vérification, Données de Test et Détection de Dérive | V3a | Obligatoire (`10.3` omise — N/A) | **3** (`1` / `2` / `0`) |
 | [`11-adr-compromis.md`](11-adr-compromis.md) | 11. Registre des Décisions d'Architecture (ADR) et Compromis | V3a | Obligatoire | **2** (`1` / `1` / `0`) |
 | [`12-transition-adoption.md`](12-transition-adoption.md) | 12. Feuille de Route de Transition et Adoption | V3a | Obligatoire | **2** (`1` / `1` / `0`) |
+| [`13-moteurs-calcul-fibonacci.md`](13-moteurs-calcul-fibonacci.md) | 13. Moteurs de Calcul Fibonacci (`CPU/` & `GPU/`) — Architecture Détaillée et Vulgarisation | V3b+ | Complément technique & pédagogique | **0** (`0` / `0` / `0`) |
 | [`annexes/A1-glossaire.md`](annexes/A1-glossaire.md) | A.1. Glossaire et langage ubiquitaire | V0 | Obligatoire | **0** (`0` / `0` / `0`) |
 | [`annexes/A2-tracabilite.md`](annexes/A2-tracabilite.md) | A.2. Matrice de traçabilité bout en bout | V3b | Obligatoire | **0** (`0` / `0` / `0`) |
 | [`annexes/A3-derogations.md`](annexes/A3-derogations.md) | A.3. Registre des dérogations temporaires | V3a | Obligatoire | **3** (`1` / `2` / `0`) |
 | [`annexes/A4-references.md`](annexes/A4-references.md) | A.4. Références normatives et artefacts liés | V3a | Obligatoire | **2** (`2` / `0` / `0`) |
-| **Total — `18` fichiers** | **`1` index + `13` chapitres + `4` annexes** | **V0–V3b** | **`100 %` assemblé** | **`80`** (`47` / `27` / `6`) |
+| **Total — `19` fichiers** | **`1` index + `14` chapitres + `4` annexes** | **V0–V3b+** | **`100 %` assemblé** | **`80`** (`47` / `27` / `6`) |
 
 ---
 
 ## 3. Registre consolidé des sentinelles ouvertes pour revue humaine (80 / 80)
 
-Toutes les sentinelles ci-dessous sont extraites mécaniquement des `17` chapitres et annexes du DAS (`0` nouvelle sentinelle introduite dans `INDEX.md`). Leur comptage totalise **`80` occurrences** (`79` libellés distincts, la donnée `code_solution_portefeuille` étant attendue aux lignes `15` et `179` de [`00-gouvernance.md`](00-gouvernance.md)).
+Toutes les sentinelles ci-dessous sont extraites mécaniquement des `18` chapitres et annexes du DAS (`0` nouvelle sentinelle introduite dans `INDEX.md`). Leur comptage totalise **`80` occurrences** (`79` libellés distincts, la donnée `code_solution_portefeuille` étant attendue aux lignes `15` et `179` de [`00-gouvernance.md`](00-gouvernance.md)).
 
 ### Répartition par type et action de revue attendue
 
