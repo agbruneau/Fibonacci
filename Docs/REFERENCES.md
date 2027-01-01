@@ -39,7 +39,7 @@ Exigences de contraste AA/AAA (`> 17:1` en thème `dark`, `21:1` en `high-contra
 Cadre de spécification temporelle et de model checking `TLC` (`1.8.0`, sans `-deadlock`) appliqué aux trois modèles concurrents de [`formal/tla/`](../formal/tla/) (`GCController.tla`, `CockpitScheduler.tla`, `ProcessSupervision.tla`).
 
 <a id="ref-11"></a>**[11]** L. de Moura et N. Bjørner, « Z3: An Efficient SMT Solver », *TACAS 2008*, LNCS 4963, Springer, 2008, p. 337–340. DOI [10.1007/978-3-540-78800-3_24](https://doi.org/10.1007/978-3-540-78800-3_24).
-Solveur SMT (`Z3 5.4.1`) utilisé en logique de vecteurs de bits `QF_BV` pure dans [`formal/smt/`](../formal/smt/) (`4` spécifications `.smt2`, `42` preuves `unsat`) pour certifier l'arithmétique modulaire 64/192 bits, `ExactBitlen`/`ExactBitlenLucas` et les bornes saturantes mémoire de `Fib`.
+Solveur SMT (`Z3 5.4.1`) utilisé en logique de vecteurs de bits `QF_BV` pure dans [`formal/smt/`](../formal/smt/) (`4` spécifications `.smt2`, `55` preuves `unsat`) pour certifier l'arithmétique modulaire 64/192 bits, `ExactBitlen`/`ExactBitlenLucas` et les bornes saturantes mémoire de `Fib`.
 
 <a id="ref-12"></a>**[12]** Bibliographies algorithmiques spécialisées des moteurs :
 - **Moteur `CPU/` (*FibCalc v6.0.0*, `23` références)** : [`../CPU/docs/REFERENCES.md`](../CPU/docs/REFERENCES.md) (Schönhage–Strassen, Karatsuba, Cooley–Tukey, Strassen–Winograd, Takahashi, Knuth, Brent–Zimmermann, Bailey 4-step, Montgomery, Garner, Lucas, Shahsavan Go Enterprise 2026).

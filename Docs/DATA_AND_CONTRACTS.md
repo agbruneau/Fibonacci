@@ -118,3 +118,7 @@ La cohérence octet par octet entre modules sans import Go partagé est verrouil
 | **`GPU/` (`fibtitan`)** | `ARC-07` | `0` succès · `2` usage/bornes · `3` échec cryptographique/protocole · `4` runtime/ressource/worker/I/O · `5` timeout/signal | Mappés vers les `13` codes `GPU/` |
 | **`Colab/` (`fibcolab`)** | `ARC-07` | `0` succès · `2` usage/consentement/budget · `3` échec vérification · `4` auth/quota/transport/I/O · `5` timeout/signal | Mappés vers les `13` codes `Colab/` (`ExitCodeOf`, `ClassifyErrorCode`) |
 | **`Cockpit/` (`cockpit`)** | Serveur CLI | `0` arrêt propre/`--version`/`--help` · `1` échec résolution `data-dir`/démarrage serveur · `2` drapeaux/adresse non loopback | Enveloppe HTTP/JSON exposant les `16` `error_code` (`APIErrorDTO`) |
+
+---
+
+> **Référence DAS 2027** : [`das/INDEX.md`](das/INDEX.md) · chapitre 13 (architecture détaillée et vulgarisation `CPU/` & `GPU/`) : [`das/13-moteurs-calcul-fibonacci.md`](das/13-moteurs-calcul-fibonacci.md).

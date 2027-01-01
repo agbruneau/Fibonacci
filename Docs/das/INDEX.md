@@ -1,7 +1,7 @@
 # Dossier d'Architecture de Solution (DAS 2027) — Plateforme `Fib`
 
 > **Point d'entrée et assemblage normatif (`INDEX.md`)** · **Schéma** : `2027.1-final` · **Solution** : Plateforme `Fib` ([`agbruneau/Fibonacci`](../../README.md), modules Go `github.com/agbruneau/Fib/*`) · **Baseline alignée** : [`Docs/SAD.md`](../SAD.md) v`3.0.0`.
-> **Sources normatives Markdown** : Les `19` fichiers Markdown de `Docs/das/` constituent la source unique de vérité versionnée dans Git ; les exports reliés optionnels (`DAS-2027-Plateforme-Fib.html`, `DAS-2027-Plateforme-Fib.pdf`) sont générés localement hors dépôt (`.gitignore`).
+> **Sources normatives Markdown** : Les `19` fichiers Markdown de `Docs/das/` constituent la source unique de vérité versionnée dans Git ; les exports consolidés (`DAS-2027-Plateforme-Fib.html`, `DAS-2027-Plateforme-Fib.pdf`) sont régénérés depuis ces `19` fichiers Markdown et versionnés dans Git.
 > **En un coup d'œil** : Ce dossier assemble **`19` fichiers** (`INDEX.md`, `14` chapitres `00` à `13` et `4` annexes `A1` à `A4`) rédigés selon le protocole par vagues `V0 -> V1 -> V2 -> V3` pour une fédération boîte noire `100 %` déterministe de `4` modules Go `1.26.1` (`0 CU / 0 USD` par défaut, profil **`T2_IMPORTANT`**, **`GREENFIELD`**, `has_cognitive_components: false`). Il consolide **`31` ADRs versionnées**, **`6` `ADR-REQ`**, **`12` `INV`**, **`12` `QAS`**, **`9` `REG`**, **`12` `THR`**, **`7` `DER`** et **`80` sentinelles ouvertes** (`47` `À_ENTRER`, `27` `À_VALIDER`, `6` `ADR_REQUIS`) extraites mécaniquement des `18` chapitres et annexes pour revue humaine.
 
 ---

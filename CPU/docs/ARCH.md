@@ -177,3 +177,5 @@ Precedence is strictly **CLI flags (`37` registered flags) > `FIBCALC_*` environ
 ## 9) Testing & Quality Gates
 
 Every change is verified by [`internal/arch_test.go`](../internal/arch_test.go) (`1` nominal + `4` negative DAG violation checks), [`internal/invariants_test.go`](../internal/invariants_test.go) (`11` `TestRepoInvariants` subtests + top-level `TestMarkdownLinksValid` + `12` negative witnesses in `TestInvariantCheckersRejectViolations`), [`scripts/check.ps1`](../scripts/check.ps1), [`scripts/check.sh`](../scripts/check.sh), [`test/e2e/`](../test/e2e/e2e_test.go), and the monorepo formal verification suite (`formal/`). See [`TESTING.md`](TESTING.md).
+
+> **DAS 2027 (référence monorepo)** : voir `Docs/das/13-moteurs-calcul-fibonacci.md` pour la synthèse comparée et la vulgarisation `CPU/` vs `GPU/`.

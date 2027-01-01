@@ -67,3 +67,7 @@ Le *Solutions Architect's Handbook (4e éd.)* [[1]](REFERENCES.md#ref-1) insiste
 | **Paradigme retenu** | **100 % algorithmique et cryptographique déterministe** (`0` LLM, `0` RAG, `0` dépendance modèle) | **Assistants d'ingénierie gouvernés par des skills et des portes mécaniques (HITL)** |
 | **Patrons du ch. 8 appliqués à l'ingénierie** | Sans objet au runtime | *Agent skills model* (`3` skills [`verify-formal-{arith,states,concurrency}`](../.agents/skills/verify-formal-arith/SKILL.md)), *Policy guardrails* (`verify_invariants.go`, `verify_docs.go`), *Evaluation loop* (`make verify-formal`, `14` mutations), *Human-in-the-loop (HITL)* |
 | **Anti-patrons évités (ch. 6, 7 & 8)** | Évite le monolithe couplé (*Big Ball of Mud*), l'état global partagé, la conversion base 10 quadratique et les dépendances transitives opaques | Évite le *Prompt-only governance* (remplacé par des gardes AST/SMT/TLA+ exécutables), le *No evaluation loop* et l'accès direct non gardé aux actions destructrices |
+
+---
+
+> **Référence DAS 2027** : [`das/INDEX.md`](das/INDEX.md) · chapitre 13 (architecture détaillée et vulgarisation `CPU/` & `GPU/`) : [`das/13-moteurs-calcul-fibonacci.md`](das/13-moteurs-calcul-fibonacci.md).

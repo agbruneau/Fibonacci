@@ -16,7 +16,7 @@
 | **Nom de la solution** | `Plateforme Fib (agbruneau/Fibonacci)` | [`Docs/SAD.md`](../SAD.md) §0.1 · `[VÉRIFIÉ]` |
 | **Version du schéma DAS** | `2027.1-final` (`output_root`: `Docs/das/`) | [`Docs/das/INDEX.md`](INDEX.md) · `[VÉRIFIÉ]` |
 | **Baseline architecturale de référence** | [`Docs/SAD.md`](../SAD.md) v`3.0.0` (`2026-12-31`, profil `GREENFIELD` déterministe) | [`Docs/SAD.md`](../SAD.md) · `[VÉRIFIÉ]` |
-| **Statut d'approbation du DAS** | Consolidé — **Vague 3b** (chapitres `00` à `13` et annexes `A1` à `A4` rédigés ; synthèse `0.2` complétée ; prêt pour revue comité) · [À_ENTRER: statut_approbation_comite_et_date_cible] | Absent du dépôt individuel |
+| **Statut d'approbation du DAS** | Consolidé — **Vague 3b+** (chapitres `00` à `13` et annexes `A1` à `A4` finalisés ; synthèse `0.2` complétée ; prêt pour revue comité) · [À_ENTRER: statut_approbation_comite_et_date_cible] | Absent du dépôt individuel |
 | **Mainteneur principal & Architecte** | André-Guy Bruneau (`agbruneau`), Mainteneur principal et *Solutions Architect* | [`Docs/SAD.md`](../SAD.md) §0.1, [`LICENSE`](../../LICENSE) · `[VÉRIFIÉ]` |
 | **Commanditaire / Instance d'approbation** | [À_ENTRER: nom_commanditaire_et_comite_architecture_approbateur] | Absent du dépôt individuel |
 | **Chaîne d'outils Go unifiée** | `go 1.26.1` sur les `4` modules (`CPU/`, `GPU/`, `Colab/`, `Cockpit/`) | [`CPU/go.mod`](../../CPU/go.mod), [`GPU/go.mod`](../../GPU/go.mod), [`Colab/go.mod`](../../Colab/go.mod), [`Cockpit/go.mod`](../../Cockpit/go.mod) · `[VÉRIFIÉ]` |
@@ -35,20 +35,20 @@
 
 ### 0.1.3. Historique des révisions Git vérifié (`git log -n 10`)
 
-Extrait vérifié du dépôt principal (`[VÉRIFIÉ]` via `git log -n 10 --date=short` le `2026-12-31`) :
+Extrait vérifié du dépôt principal (`[VÉRIFIÉ]` via `git log -n 10 --date=short` le `2027-01-01`) :
 
 | Révision (hash) | Date | Auteur | Objet vérifié dans l'historique Git |
 |---|---|---|---|
+| `de654ff` | `2027-01-01` | `agbruneau` | `docs(das): revise, correct and enrich chapter 13 on CPU and GPU engines` |
+| `da716e3` | `2027-01-01` | `agbruneau` | `docs(das): add chapter 13 documenting and vulgarizing CPU and GPU Fibonacci engines` |
+| `76c9711` | `2027-01-01` | `agbruneau` | `docs(das): restore latest Docs/das dossier with HTML and PDF editions` |
+| `a264a96` | `2026-12-31` | `agbruneau` | `chore(docs): remove redundant Docs/das/ dossier (18 files)` |
+| `ea562e9` | `2026-12-31` | `agbruneau` | `chore(ci): remove all GitHub Actions CI workflows` |
+| `2ec0eee` | `2026-12-31` | `agbruneau` | `chore(formal): sync verify-formal skill sync_commit to f17fec4` |
+| `f17fec4` | `2026-12-31` | `agbruneau` | `fix(repo): remediate formal proofs, CI/hygiene, HPC metrology, WASM, security, and docs (P1-P6)` |
 | `acab093` | `2026-12-31` | `agbruneau` | `docs(das): regenerate consolidated HTML and PDF editions for FibColab v1.0.0` |
 | `6864878` | `2026-12-31` | `agbruneau` | `feat(colab): release FibColab v1.0.0 and sync monorepo docs and DAS` |
 | `8c29788` | `2026-12-31` | `agbruneau` | `docs(das): add consolidated HTML and PDF editions of DAS 2027` |
-| `ce79976` | `2026-12-31` | `agbruneau` | `docs(das): author complete DAS 2027 solution architecture dossier` |
-| `94e5364` | `2026-12-31` | `agbruneau` | `Create DAS - Document Architecture Solution.md` |
-| `4ae857a` | `2026-12-31` | `agbruneau` | `docs(repo): fix residual semaphore, GoDoc, Fermat threshold, and API count drift` |
-| `358a1df` | `2026-12-31` | `agbruneau` | `docs(architecture): deep audit and final revision of Docs/ corpus` |
-| `08e566b` | `2026-12-31` | `agbruneau` | `docs(cpu): align .env.example, CONTRIBUTING.md, and README.md with v6.0.0` |
-| `4745e15` | `2026-12-31` | `agbruneau` | `docs(gpu): deep audit and final revision of GPU/docs corpus` |
-| `6377b25` | `2026-12-31` | `agbruneau` | `docs(cpu): audit and finalize CPU/docs corpus against FibCalc v6.0.0` |
 
 ---
 
@@ -58,7 +58,7 @@ Extrait vérifié du dépôt principal (`[VÉRIFIÉ]` via `git log -n 10 --date=
 
 ### 0.2.1. Décision sollicitée au comité d'approbation
 
-Il est demandé au comité d'approbation de statuer sur cinq actes de gouvernance consolidés à l'issue des chapitres [`01`](01-contexte-moteurs.md) à [`12`](12-transition-adoption.md) :
+Il est demandé au comité d'approbation de statuer sur cinq actes de gouvernance consolidés à l'issue des chapitres [`01`](01-contexte-moteurs.md) à [`13`](13-moteurs-calcul-fibonacci.md) :
 
 1. **Approuver la ligne de base DAS 2027** de la plateforme `Fib`, alignée sur [`Docs/SAD.md`](../SAD.md) v`3.0.0` et les `31` ADRs versionnées ([`11-adr-compromis.md`](11-adr-compromis.md)).
 2. **Valider le profil modulaire [`§0.5`](#05-profil-de-criticité-et-activation-modulaire)** : criticité **`T2_IMPORTANT`** (avec section [`8.5`](08-infra-reversibilite.md) de réversibilité renforcée), classification duale **`PUBLIC`** (code/résultats Apache-2.0) + **`CONFIDENTIEL`** (secrets locaux ADC, SSH/Ed25519, `X-Cockpit-Token`), et activation `GREENFIELD` déterministe (`has_cognitive_components: false`, `has_vector_or_agent_memory: false`, `has_legacy_migration: false`, `has_external_saas_or_third_party: true`).
@@ -133,12 +133,12 @@ Légende : **R** = *Responsible* (exécute), **A** = *Accountable* (imputable fi
 
 | Domaine | État livré et vérifié (`[VÉRIFIÉ]` / `[MESURÉ]`) | État cible / extension projetée (`[PROJETÉ]`) | Ancrage dépôt |
 |---|---|---|---|
-| **Calcul exact CPU (`CPU/`)** | `FibCalc v6.0.0` : `fib`, `lucas`, `pair` ; algorithmes `fast`, `matrix`, `all` ; 3 paliers (Karatsuba → Fermat `704` limbes → NTT `3×64` `5-smooth` Direct/Compact) ; `F(100B)` certifié en `104,38 s` Direct / `130,52 s` Compact `<= 32 GiB` `[MESURÉ]`. | Maintien de la parité et évolution PGO/ASM sans ajout d'état global ni dépendance CGo. | [`CPU/docs/ARCH.md`](../../CPU/docs/ARCH.md), [`Docs/SAD.md`](../SAD.md) §1.1 |
-| **Calcul très grande échelle (`GPU/`)** | `FibTitan` : $\mathcal{R}_0$ (`uint64`), $\mathcal{R}_1$ (`inproc` + Milestone DAG), $\mathcal{R}_2$ (NTT `15-smooth` CPU/CUDA), $\mathcal{R}_3$ (`ooc-toom-ram` `F(100B)` `22,43–23,91 s` et OOC disque `F(500B)` `25 min 33,7 s`, `0 o` résiduel `D-08` `[MESURÉ]`). | Exécution matérielle opt-in des campagnes **Profil A** (`F(1T)..F(2,42T)`, `ISS-01`) et **Profil B** (`F(3,21T)..F(4,39T)` sur NVMe `>= 1 To`, `ISS-02`) `[PROJETÉ]`. | [`GPU/docs/ARCH.md`](../../GPU/docs/ARCH.md), [`Docs/SAD.md`](../SAD.md) §7.1 |
+| **Calcul exact CPU (`CPU/`, [`13`](13-moteurs-calcul-fibonacci.md#132-moteur-cpu--fibcalc-v600--du-code-go-pur-au-silicium-asm))** | `FibCalc v6.0.0` : `fib`, `lucas`, `pair` ; algorithmes `fast`, `matrix`, `all` ; 3 paliers (Karatsuba → Fermat `704` limbes → NTT `3×64` `5-smooth` Direct/Compact) ; `F(100B)` certifié en `104,38 s` Direct / `130,52 s` Compact `<= 32 GiB` `[MESURÉ]`. | Maintien de la parité et évolution PGO/ASM sans ajout d'état global ni dépendance CGo. | [`CPU/docs/ARCH.md`](../../CPU/docs/ARCH.md), [`Docs/SAD.md`](../SAD.md) §1.1 |
+| **Calcul très grande échelle (`GPU/`, [`13`](13-moteurs-calcul-fibonacci.md#133-moteur-gpu--fibtitan--du-registre-64-bits-à-lout-of-core-nvme))** | `FibTitan` : $\mathcal{R}_0$ (`uint64`), $\mathcal{R}_1$ (`inproc` + Milestone DAG), $\mathcal{R}_2$ (NTT `15-smooth` CPU/CUDA), $\mathcal{R}_3$ (`ooc-toom-ram` `F(100B)` `22,43–23,91 s` et OOC disque `F(500B)` `25 min 33,7 s`, `0 o` résiduel `D-08` `[MESURÉ]`). | Exécution matérielle opt-in des campagnes **Profil A** (`F(1T)..F(2,42T)`, `ISS-01`) et **Profil B** (`F(3,21T)..F(4,39T)` sur NVMe `>= 1 To`, `ISS-02`) `[PROJETÉ]`. | [`GPU/docs/ARCH.md`](../../GPU/docs/ARCH.md), [`Docs/SAD.md`](../SAD.md) §7.1 |
 | **Attestation & vérificateur public** | Trames `"FIBC"` v1 & `"LUCC"` v1, `sci61` $O(1)$, `TitanCert v1/v1.1/v1.2`, Merkle RFC 6962 `16 MiB`, Ed25519 opt-in, `CompareCerts` (`8–10 ms` `[MESURÉ]`), portail navigateur hors-ligne `titancert-wasm` (`Playwright 5/5`). | Agilité cryptographique vers signatures post-quantiques NIST ML-DSA / SLH-DSA (FIPS 204/205) par nouveau domaine versionné sans casser `FIBC`/`LUCC` v1. | [`Docs/DATA_AND_CONTRACTS.md`](../DATA_AND_CONTRACTS.md), [`Docs/QUALITY_PILLARS.md`](../QUALITY_PILLARS.md) §2.1 |
 | **Orchestration cloud opt-in (`Colab/`)** | `FibColab v1.0.0` : `--provider colab` (`google-colab-cli >= 0.8.1`, `F(10B)` 3 voies/4 moteurs mesuré pour `0,04 CU`, `--keep-session`+`--ttl`) et `--provider ssh` (OpenSSH durci `x86_64`/`aarch64`, refus *fail-closed* CUDA `aarch64`, garde `USD/h`, `--resume-run-id`, `campaign --profile B`), schéma `fibcolab-v1`, `leases.json` verrouillé (`Flock`/lockfile) et purge `/dev/shm` (`64 KiB`) + `D-08`. | Exécution distante opt-in de campagnes `Profil B` sur VM GPU NVMe dédiée via `--provider ssh` `[PROJETÉ]`. | [`Colab/README.md`](../../Colab/README.md), [`Colab/docs/ARCH.md`](../../Colab/docs/ARCH.md), [`Colab/docs/OPERATIONS.md`](../../Colab/docs/OPERATIONS.md) |
 | **Cockpit Web local (`Cockpit/`)** | `FibCockpit v1.3` : binaire unique `cockpit.exe` (`//go:embed`), `127.0.0.1` HTTP loopback, `22` routes `/api/v1/*` (`21` REST + `1` `fetch()` SSE), `7` vues WCAG AAA, `MerkleProofTree`, gestion checkpoints `fibtitan-ckpt-v1`, `6+1` `*os.Root` (`Playwright 10/10`). | Maintien mono-poste souverain hors-ligne ; aucune mutation vers un SaaS multi-locataire sans ADR dédiée. | [`Cockpit/README.md`](../../Cockpit/README.md) |
-| **Gouvernance exécutable & preuves** | Portes locales `0 CU / 0 USD` (`scripts/check.{ps1,sh}`, `verify_docs.go` `7/7`, `verify_invariants.go`, `test-interop`), suite formelle `formal/` (`Z3` `42/42` `unsat`, `TLA+` `3` modèles, `rapid`/`testing.F`, `14/14` mutations `-overlay`). | Maintien continu de la synchronisation AST doc ↔ code ↔ preuves formelles dans chaque commit sur `main`. | [`Docs/DEVOPS_AND_VERIFICATION.md`](../DEVOPS_AND_VERIFICATION.md) |
+| **Gouvernance exécutable & preuves** | Portes locales `0 CU / 0 USD` (`scripts/check.{ps1,sh}`, `verify_docs.go` `7/7`, `verify_invariants.go`, `test-interop`), suite formelle `formal/` (`Z3` `55/55` `unsat`, `TLA+` `3` modèles, `rapid`/`testing.F`, `14/14` mutations `-overlay`). | Maintien continu de la synchronisation AST doc ↔ code ↔ preuves formelles dans chaque commit sur `main`. | [`Docs/DEVOPS_AND_VERIFICATION.md`](../DEVOPS_AND_VERIFICATION.md) |
 
 ### 0.4.2. Hors-portée explicite (*Out-of-Scope*)
 
@@ -150,7 +150,7 @@ Les éléments suivants sont explicitement exclus du périmètre de la solution 
 - **Composants cognitifs, LLM, RAG, magasins vectoriels ou serveurs MCP au runtime** : strictement absents de `CPU/`, `GPU/`, `Colab/` et `Cockpit/` (`Docs/SAD.md` §0.1 et [`Docs/PRINCIPLES_AND_PATTERNS.md`](../PRINCIPLES_AND_PATTERNS.md) §3).
 - **Stockage Google Drive (`fuse.drivefs`) et accélérateurs TPU Colab** : explicitement rejetés par les gardes pré-vol et d'invariants (`NoColabTPU`).
 - **Gestion de cycle de vie cloud des VMs SSH tierces** : `FibColab` n'invoque aucune API de fournisseur (AWS, GCP, Lambda, RunPod, Vast) pour créer ou détruire une VM SSH ; l'arrêt reste manuel (`teardown_notice`).
-- **Capacités retirées de `CPU/` `v6.0.0` (`ADR-0019`) et CI cloud GitHub Actions** : backend CGo `libgmp`, `-algo fft`, TUI terminal, calibration disque et workflows `.github/workflows/{ci,release}.yml` (retirés dans `e4603dc`).
+- **Capacités retirées de `CPU/` `v6.0.0` (`ADR-0019`) et CI cloud GitHub Actions** : backend CGo `libgmp`, `-algo fft`, TUI terminal, calibration disque et workflows `.github/workflows/{ci,release}.yml` (retirés dans `e4603dc` / `ea562e9`).
 
 ### 0.4.3. Alignement sur l'architecture cible (`Docs/SAD.md` v3.0.0 et cadre d'entreprise)
 

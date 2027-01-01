@@ -19,7 +19,7 @@ C4Container
 
         Container(colab_orch, "FibColab v1.0.0 (Colab/)", "Go 1.26.1 (0-dep, DAG 9/10/5)", "Orchestrateur distant opt-in (--provider colab & --provider ssh), cross-build linux/{amd64,arm64}, SessionLease, remote_agent.py")
 
-        Container(gov_gates, "Gouvernance & Preuves (scripts/ & formal/)", "Go 0-dep, Z3 5.4.1, TLA+ TLC 1.8.0", "verify_docs.go (7/7), verify_invariants.go, test-interop, test-wasm-verifier, 42 preuves SMT QF_BV, 3 modèles TLA+, 14 mutations")
+        Container(gov_gates, "Gouvernance & Preuves (scripts/ & formal/)", "Go 0-dep, Z3 5.4.1, TLA+ TLC 1.8.0", "verify_docs.go (7/7), verify_invariants.go, test-interop, test-wasm-verifier, 55 preuves SMT QF_BV, 3 modèles TLA+, 14 mutations")
     }
 
     Rel(op, cockpit_spa, "Navigue sur http://127.0.0.1:8787")

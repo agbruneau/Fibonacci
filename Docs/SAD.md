@@ -200,7 +200,7 @@ Modèle STRIDE complet (`THR-01`..`THR-10`) : [`QUALITY_PILLARS.md` §2](QUALITY
 
 Conformément au chapitre 14 (*Platform Engineering & DevSecOps*), toute intégration sur `main` est conditionnée par des portes locales reproductibles sans dépendance CI cloud :
 - **Porte monorepo unifiée** : [`scripts/check.ps1`](../scripts/check.ps1) / [`scripts/check.sh`](../scripts/check.sh) / `make check` (synchronisation 4 voies `tools.env`, liens Markdown, `verify_docs.go` `7/7`, `verify_invariants.go`, portes `CPU/`, `GPU/`, `Colab/`, `Cockpit/` sous `-race` et `test-interop`).
-- **Vérification formelle unifiée (`make verify-formal` / [`formal/scripts/verify-formal.ps1`](../formal/scripts/verify-formal.ps1), `< 60 s`)** : verrou AST `gen_smt.go --check` (`ast_lock.json`), `42/42` preuves SMT `Z3 5.4.1` en logique `QF_BV` pure (`unsat`) [[11]](REFERENCES.md#ref-11), tests à états `rapid` / `testing.F` + parité ASM et model checking exhaustif `TLA+ TLC 1.8.0` (`3` modèles concurrents sans `-deadlock`) [[10]](REFERENCES.md#ref-10) ; complétée par la suite de qualification par mutations [`formal/scripts/test-mutations.ps1`](../formal/scripts/test-mutations.ps1) (`14/14` fautes injectées sous `-overlay` en répertoire temporaire, `0` fichier dépôt modifié). Détails : [`DEVOPS_AND_VERIFICATION.md`](DEVOPS_AND_VERIFICATION.md).
+- **Vérification formelle unifiée (`make verify-formal` / [`formal/scripts/verify-formal.ps1`](../formal/scripts/verify-formal.ps1), `< 60 s`)** : verrou AST `gen_smt.go --check` (`ast_lock.json`), `55/55` preuves SMT `Z3 5.4.1` en logique `QF_BV` pure (`unsat`) [[11]](REFERENCES.md#ref-11), tests à états `rapid` / `testing.F` + parité ASM et model checking exhaustif `TLA+ TLC 1.8.0` (`3` modèles concurrents sans `-deadlock`) [[10]](REFERENCES.md#ref-10) ; complétée par la suite de qualification par mutations [`formal/scripts/test-mutations.ps1`](../formal/scripts/test-mutations.ps1) (`14/14` fautes injectées sous `-overlay` en répertoire temporaire, `0` fichier dépôt modifié). Détails : [`DEVOPS_AND_VERIFICATION.md`](DEVOPS_AND_VERIFICATION.md).
 
 ### 5.2 Extension du SDLC par l'AI-DLC et gouvernance HITL
 
@@ -237,3 +237,7 @@ En appliquant la distinction du chapitre 17 (*Extending the SDLC with AI-driven 
 ### 7.2 Cycle de vie du SAD
 
 Conformément au cycle en 7 phases du chapitre 17 (*Initiation → Exigences → Rédaction → Revue → Finalisation → Implantation → Maintenance*), ce SAD et l'ensemble du répertoire [`Docs/`](README.md) évoluent dans les mêmes commits Git que le code : tout changement touchant un DAG `arch_test.go`, un contrat `FIBC`/`LUCC`/`TitanCert`/`error_code`, un barème FinOps ou une preuve formelle `formal/` doit mettre à jour conjointement la documentation et passer [`scripts/verify_docs.go`](../scripts/verify_docs.go) ainsi que [`scripts/verify_invariants.go`](../scripts/verify_invariants.go).
+
+---
+
+> **Référence DAS 2027** : [`das/INDEX.md`](das/INDEX.md) · chapitre 13 (architecture détaillée et vulgarisation `CPU/` & `GPU/`) : [`das/13-moteurs-calcul-fibonacci.md`](das/13-moteurs-calcul-fibonacci.md).

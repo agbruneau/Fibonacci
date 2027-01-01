@@ -438,6 +438,8 @@ Autres cibles de [`Cockpit/Makefile`](Cockpit/Makefile) : `build-web`, `build`, 
 
 ## Index de la documentation
 
+- **Dossier d'Architecture de Solution (DAS 2027, 19 fichiers)** : [`Docs/das/INDEX.md`](Docs/das/INDEX.md) — synthèse complète, dont le chapitre 13 (vulgarisation et architecture comparée `CPU/` & `GPU/`) : [`Docs/das/13-moteurs-calcul-fibonacci.md`](Docs/das/13-moteurs-calcul-fibonacci.md).
+
 ### `Docs/` (Architecture de solution globale)
 
 - **Portail et SAD exécutif** : [`Docs/README.md`](Docs/README.md) · [`Docs/SAD.md`](Docs/SAD.md) *(vérifiés mécaniquement par [`scripts/verify_docs.go`](scripts/verify_docs.go) et [`scripts/verify_invariants.go`](scripts/verify_invariants.go))*

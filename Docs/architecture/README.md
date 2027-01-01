@@ -12,3 +12,7 @@ Ce répertoire rassemble les diagrammes d'architecture de niveau solution (modè
 - **[Vue Processus, Intégration et Flux de données](integration-and-dataflow.md)** : ordonnancement concurrent par cloisons (*Bulkheads*), streaming `fetch()` SSE (`job.updated`, `target.progress`), protocole IPC JSONL v4 `Commit-Then-Challenge`, débordement Colab/SSH, vérificateur WASM et certification croisée à 3 voies. — *narration : [`DATA_AND_CONTRACTS.md`](../DATA_AND_CONTRACTS.md)*
 - **[Vue Déploiement et Cloud Hybride](deployment-and-hybrid-cloud.md)** : topologie physique Windows 11 + WSL2 `ext4` + GPU WDDM (et hôte Linux natif), confinement `6+1` `*os.Root`, débordement éphémère Google Colab (`CU`) / OpenSSH (`USD/h`), image Docker distroless et bundle WASM hors-ligne. — *narration : [`SAD.md` §4.4](../SAD.md#44-architecture-dinfrastructure-et-déploiement-hybride)*
 - **[Vue Sécurité, Frontières STRIDE et Gouvernance Policy-as-Code / HITL](security-and-governance.md)** : les 3 frontières de confiance au runtime (`THR-01`..`THR-10`), les contrôles *Zero-Trust Loopback* et le pipeline de validation déterministe / AI-DLC. — *narration : [`QUALITY_PILLARS.md` §2](../QUALITY_PILLARS.md#2-sécurité-et-modèle-stride-chapitre-10) et [`DEVOPS_AND_VERIFICATION.md`](../DEVOPS_AND_VERIFICATION.md)*
+
+---
+
+> **Référence DAS 2027** : [`../das/INDEX.md`](../das/INDEX.md) · chapitre 13 (architecture détaillée et vulgarisation `CPU/` & `GPU/`) : [`../das/13-moteurs-calcul-fibonacci.md`](../das/13-moteurs-calcul-fibonacci.md).

@@ -170,3 +170,5 @@ Priorité : **drapeaux CLI > variables `FIBCALC_*` > estimation matérielle adap
 - Historique : [`CHANGELOG.md`](CHANGELOG.md)
 - Guide contributeur : [`CONTRIBUTING.md`](CONTRIBUTING.md)
 - Licence : **Apache 2.0** ([`LICENSE`](LICENSE)) ; portions `internal/arith/` dérivées de `remyoudompheng/bigfft` sous **BSD-3-Clause** ([`NOTICE`](NOTICE) et [`internal/arith/LICENSE`](internal/arith/LICENSE)).
+
+> **DAS 2027 (référence monorepo)** : voir `Docs/das/13-moteurs-calcul-fibonacci.md` pour la synthèse comparée et la vulgarisation `CPU/` vs `GPU/`.

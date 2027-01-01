@@ -20,6 +20,7 @@ Le corpus architectural de `GPU/` comprend **10 diagrammes Mermaid** : 9 sous [`
 | [`flows/wasm-verifier-flow.md`](architecture/flows/wasm-verifier-flow.md) | Vérificateur hors-ligne `titancert-wasm` et streaming `File.slice()` `16 MiB` en RAM navigateur $O(1)$ | [§7D](#7d-protocole-ipc-jsonl-v4-titancert-et-vérificateur-wasm) |
 
 Documents de référence complémentaires :
+- [`../../Docs/das/13-moteurs-calcul-fibonacci.md`](../../Docs/das/13-moteurs-calcul-fibonacci.md) — chapitre 13 du DAS 2027 (synthèse comparée `CPU/`/`GPU/` et vulgarisation).
 
 | Document | Rôle |
 |---|---|

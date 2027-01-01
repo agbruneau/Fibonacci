@@ -76,3 +76,7 @@ flowchart TB
 - **`Colab/` — FibColab v1.0.0** : [`../Colab/README.md`](../Colab/README.md) · [`../Colab/docs/ARCH.md`](../Colab/docs/ARCH.md) · [`../Colab/docs/CONTRACTS.md`](../Colab/docs/CONTRACTS.md) · [`../Colab/docs/OPERATIONS.md`](../Colab/docs/OPERATIONS.md) · [`../Colab/docs/SECURITY.md`](../Colab/docs/SECURITY.md) · [`../Colab/docs/TESTING.md`](../Colab/docs/TESTING.md) · [`../Colab/CHANGELOG.md`](../Colab/CHANGELOG.md) · [`../Colab/notebooks/fibcolab_ondemand.ipynb`](../Colab/notebooks/fibcolab_ondemand.ipynb)
 - **`Cockpit/` — FibCockpit v1.3** : [`../Cockpit/README.md`](../Cockpit/README.md) · [`../Cockpit/docs/ARCHITECTURE.md`](../Cockpit/docs/ARCHITECTURE.md)
 - **Vérification formelle** : [`../formal/tools.env`](../formal/tools.env) · [`../.agents/skills/verify-formal-arith/SKILL.md`](../.agents/skills/verify-formal-arith/SKILL.md) · [`../.agents/skills/verify-formal-states/SKILL.md`](../.agents/skills/verify-formal-states/SKILL.md) · [`../.agents/skills/verify-formal-concurrency/SKILL.md`](../.agents/skills/verify-formal-concurrency/SKILL.md)
+
+---
+
+> **Référence DAS 2027** : [`das/INDEX.md`](das/INDEX.md) · chapitre 13 (architecture détaillée et vulgarisation `CPU/` & `GPU/`) : [`das/13-moteurs-calcul-fibonacci.md`](das/13-moteurs-calcul-fibonacci.md).
