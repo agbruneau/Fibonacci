@@ -33,7 +33,8 @@ Conformément à la séparation épistémique stricte entre mesures réelles et 
 | **`10B`** (`fib` / `pair`) | **`[MESURÉ]`** | $\mathcal{R}_2$ · `direct-15smooth` (`100%_RAM`) | `2,03 s` (`fib`) · `2,72 s` (`pair`) | `1,87 GiB` · `2,27 GiB` | `0 o` |
 | **`100B`** (`fib`) | **`[MESURÉ]`** | $\mathcal{R}_3$ · `ooc-toom-ram` (`Toom-3`, `100%_RAM`, zéro disque) | `22,43–23,91 s` | `21,80 GiB` | `0 o` |
 | **`500B`** (`fib`) | **`[MESURÉ]`** | $\mathcal{R}_3$ · `ooc-toom-incremental` (`SlabFile`) | `25 min 33,7 s` | `46,04 GiB` (`0` swap) | `80,82 GiB` (`0 o` résiduel) |
-| **`1T` · `1,5T` · `2T`** (`fib`) | **`[PROJETÉ]`** | $\mathcal{R}_3$ · `ooc-toom-incremental` (Profil A `C:`, `--compact off`) | `18–28 min` (`1T`) · `41–56 min` (`1,5T..2T` @ `5 Go/s`) | `<= 45 GiB` | `161,6` · `262,7` · `350,2 GiB` |
+| **`1T`** (`fib`) | **`[MESURÉ]`** | $\mathcal{R}_3$ · `ooc-toom-incremental` (`Toom-[6,5]`, `SlabFile` `io_uring_direct`) | `57 min 18,3 s` mur (`cert.elapsed_ms = 60 min 12,4 s`) | `41,96 GiB` (`0` swap) | `161,64 GiB` (`0 o` résiduel, VHDX `100,19 %`) |
+| **`1,5T` · `2T`** (`fib`) | **`[PROJETÉ]`** | $\mathcal{R}_3$ · `ooc-toom-incremental` (Profil A `C:`, `--compact off`) | `41–56 min` (@ `5 Go/s`) · `64–88 min` (@ `3 Go/s`) | `<= 45 GiB` | `262,7` · `350,2 GiB` |
 | **`2,42T`** (`fib`) | **`[PROJETÉ]`** | $\mathcal{R}_3$ · `ooc-sb2-compact` (Profil A `C:`, `--compact sb2`) | `> 60 min` (local `0 CU`) | `<= 45 GiB` | `342,3 GiB` (`<= 395 GiB` avec checkpoint) |
 | **`3,21T`..`4,39T`** (`fib`) | **`[PROJETÉ]`** | $\mathcal{R}_3$ · `off` / `sb2` (Profil B NVMe dédié `>= 1 To`) | `~2,3–5,5 h` local (`<= 60 min` VM NVMe `>= 5 Go/s`) | `<= 45 GiB` | `605,3`..`827,9 GiB` |
 

@@ -9,7 +9,7 @@
 
 `FibTitan` (`GPU/`) est le moteur autonome hybride CPU/CUDA/Out-of-Core du monorepo `agbruneau/Fib`, isolé en boîte noire (`0` import interne inter-modules) et conçu pour calculer exactement $F(N)$ de $F(0)$ jusqu'à `MaxSupportedIndex` $= 2{,}5 \times 10^{18}$ (`MaxBitlen` $= 2^{61}$), avec des cibles de conception trans-téra `[PROJETÉ]` ($F(2\text{T})$ `<= 60 min` en local à `0 CU`, soit zéro *Compute Unit* cloud consommée, et extension $F(4{,}39\text{T}+)$ sur profil disque étendu), tout en conservant une latence microscopique (`< 1 ms` en processus Go, `< 10 ms` CLI WSL2) sur $F(0)..F(93)$.
 
-*(Note de suivi : le jalon Out-of-Core `F(500B)` a depuis été vérifié en direct `[MESURÉ]`, tandis que les paliers `F(1T)..F(4,39T)` demeurent `[PROJETÉ]` selon la discipline de séparation mesures/projections `PROTO-02` ; le moteur a aussi été étendu à la suite de Lucas $L(N)$ et au mode simultané `pair` dans [ADR-0002](0002-lucas-lucc-titancert-v12.md).)*
+*(Note de suivi : les jalons Out-of-Core `F(500B)` et `F(1T)` (`57 min 18,3 s` mur `<= 60 min`, `161,64 GiB` pic disque, `0 o` résiduel `D-08`, restitution VHDX `100,19 %` closant `E-04`) ont depuis été vérifiés en direct `[MESURÉ]`, tandis que les paliers `F(1,5T)..F(4,39T)` demeurent `[PROJETÉ]` selon la discipline de séparation mesures/projections `PROTO-02` ; le moteur a aussi été étendu à la suite de Lucas $L(N)$ et au mode simultané `pair` dans [ADR-0002](0002-lucas-lucc-titancert-v12.md).)*
 
 ## 2. Décisions architecturales actées (`D-01` à `D-10`)
 

@@ -14,11 +14,11 @@ Afin de garantir une traçabilité rigoureuse entre faits vérifiés dans le dé
 |---|---|---|
 | `[VÉRIFIÉ]` | Statut épistémique (dépôt) | Fait inspecté directement dans le code source, l'AST, la configuration ou l'historique Git du dépôt ([`Docs/SAD.md`](../../SAD.md) §0.1). |
 | `[MESURÉ]` | Statut épistémique (dépôt) | Métrique obtenue par exécution réelle d'un artefact sur matériel physique (station locale Windows 11/WSL2 ou VM cloud), avec preuve vérifiable. |
-| `[PROJETÉ]` | Statut épistémique (dépôt) | Estimation analytique ou cible d'ingénierie (p. ex. paliers Out-of-Core `F(1T)..F(4,39T)`) non encore validée par un tir matériel complet. |
+| `[PROJETÉ]` | Statut épistémique (dépôt) | Estimation analytique ou cible d'ingénierie (p. ex. reliquat des paliers Out-of-Core `F(1,5T)..F(4,39T)`, `F(500B)` et `F(1T)` étant `[MESURÉ]`) non encore validée par un tir matériel complet. |
 | `À_ENTRER` | Sentinelle DAS 2027 | Donnée absente du dépôt devant être fournie par une partie prenante humaine (code portefeuille, budget, comité, SLA/SLO cible). |
 | `À_VALIDER` | Sentinelle DAS 2027 | Hypothèse architecturale ou de gouvernance formulée à partir du dépôt et soumise à validation explicite du rôle cible nommé. |
 | `ADR_REQUIS` | Sentinelle DAS 2027 | Sujet architectural structurant non tranché dans le dépôt nécessitant la rédaction et l'approbation d'une nouvelle ADR. |
-| **État cible** vs **État transitoire** | Temporalité architecturale | Séparation obligatoire entre la cible opérationnelle/architecturale visée et la situation courante vérifiée (p. ex. gouvernance mono-mainteneur actuelle vs organisation multi-rôles, ou tir matériel `F(500B)` mesuré vs campagnes `F(1T)..F(4,39T)` projetées). |
+| **État cible** vs **État transitoire** | Temporalité architecturale | Séparation obligatoire entre la cible opérationnelle/architecturale visée et la situation courante vérifiée (p. ex. gouvernance mono-mainteneur actuelle vs organisation multi-rôles, ou tirs matériels `F(500B)` et `F(1T)` mesurés vs campagnes `F(1,5T)..F(4,39T)` projetées). |
 
 Syntaxe normative des trois sentinelles employées dans les chapitres du DAS (schéma DAS `2027.1-final`, directive 1) :
 

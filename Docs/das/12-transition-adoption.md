@@ -1,31 +1,31 @@
 # 12. Feuille de Route de Transition et Adoption
 
 > **Chapitre 12 du Dossier d'Architecture de Solution (DAS 2027)** · **Solution** : Plateforme `Fib` ([`agbruneau/Fibonacci`](../../README.md), modules Go `github.com/agbruneau/Fib/*`) · **Socle normatif** : [`00-gouvernance.md`](00-gouvernance.md), [`01-contexte-moteurs.md`](01-contexte-moteurs.md) (`INV-01..12`, `QAS-01..12`), [`03-applicatif-c4.md`](03-applicatif-c4.md) §3.4, [`08-infra-reversibilite.md`](08-infra-reversibilite.md), [`09-observabilite-day2-finops.md`](09-observabilite-day2-finops.md), [`13-moteurs-calcul-fibonacci.md`](13-moteurs-calcul-fibonacci.md), [`annexes/A1-glossaire.md`](annexes/A1-glossaire.md), [`annexes/A4-references.md`](annexes/A4-references.md) et [`Docs/SAD.md`](../SAD.md) §7.
-> **En un coup d'œil** : En profil `GREENFIELD` (`has_legacy_migration: false`, [`00-gouvernance.md`](00-gouvernance.md) §0.5), le socle complet des `4` modules, des portes `0 CU / 0 USD`, des preuves formelles et du jalon `F(500B)` Out-of-Core est **déjà livré (`P0`–`P1`, `[VÉRIFIÉ]` / `[MESURÉ]`)**. La feuille de route cible porte sur la qualification matérielle opt-in des campagnes trans-téra **Profil A (`P2`)** et **Profil B (`P3`, `[PROJETÉ]`)**, puis sur les évolutions optionnelles d'adoption organisationnelle (`P4`), encadrées par des critères binaires *Go/No-Go* (`GNG-P2` à `GNG-P4`) et des procédures explicites de repli ou d'abandon.
+> **En un coup d'œil** : En profil `GREENFIELD` (`has_legacy_migration: false`, [`00-gouvernance.md`](00-gouvernance.md) §0.5), le socle complet des `4` modules, des portes `0 CU / 0 USD`, des preuves formelles et des jalons Out-of-Core jusqu'à **`F(1T)`** (`57 min 18,3 s` mur, `161,64 GiB` pic, `0 o` résiduel `D-08`, restitution VHDX `100,19 %`, `E-04` clos) est **déjà livré (`P0`–`P1` + tranche 1 `P2`, `[VÉRIFIÉ]` / `[MESURÉ]`)**. La feuille de route cible porte sur la qualification matérielle opt-in du reliquat **Profil A (`P2`, `F(1,5T)..F(2,42T)`)** et de **Profil B (`P3`, `[PROJETÉ]`)**, puis sur les évolutions optionnelles d'adoption organisationnelle (`P4`), encadrées par des critères binaires *Go/No-Go* (`GNG-P2` à `GNG-P4`) et des procédures explicites de repli ou d'abandon.
 
 ---
 
 ## 12.1. Séquencement de livraison par paliers et stratégies de déploiement progressif
 
-**Synthèse exécutive.** La trajectoire sépare rigoureusement l'**état courant livré (`P0`–`P1`)**, vérifié dans le dépôt et mesuré jusqu'à `F(500B)` OOC (`0 o` résiduel `D-08`), de l'**état cible à exécuter (`P2`–`P4`)**, dont chaque franchissement est conditionné par une porte binaire *Go/No-Go* vérifiable mécaniquement.
+**Synthèse exécutive.** La trajectoire sépare rigoureusement l'**état courant livré (`P0`–`P1` + tranche 1 `<= 1T`)**, vérifié dans le dépôt et mesuré jusqu'à **`F(1T)`** OOC (`57 min 18,3 s` mur, `0 o` résiduel `D-08`, restitution VHDX `100,19 %`), de l'**état cible à exécuter (`P2` tranche 2 – `P4`)**, dont chaque franchissement est conditionné par une porte binaire *Go/No-Go* vérifiable mécaniquement.
 
 ```mermaid
 flowchart TB
     subgraph LIVRE["État courant livré (VÉRIFIÉ / MESURÉ)"]
-        P0["P0 : Socle 4 modules, portes 0 CU, Z3/TLA+ et jalons F(10B)..F(500B) OOC"]
+        P0["P0 : Socle 4 modules, portes 0 CU, Z3/TLA+ et jalons F(10B)..F(1T) OOC"]
         P1["P1 : Transitions achevées (CPU v6 ADR-0019, Docs/, TitanCert v1.2, DAS 2027)"]
         P0 --> P1
     end
 
     subgraph CIBLE["État cible — Paliers opt-in et adoption (PROJETÉ)"]
-        P2["P2 : Campagne OOC locale Profil A (F(1T)..F(2,42T), C: ~412 GiB, 0 CU)"]
+        P2["P2 : Reliquat Profil A (F(1,5T)..F(2,42T), C: ~412 GiB, 0 CU — F(1T) validé)"]
         P3["P3 : Campagne OOC Profil B (F(3,21T)..F(4,39T), NVMe ≥ 1 To local ou SSH USD/h)"]
         P4["P4 : Évolutions entreprise optionnelles (6 ADR_REQUIS : PQ, SBOM, CI, OpenAPI, OTLP)"]
         P2 -->|"GNG-P2 validé"| P3
         P3 -.->|"Consolidation retours OOC"| P4
     end
 
-    P1 -->|"GNG-P2 (pré-vol DryRun + SparseFile)"| P2
+    P1 -->|"GNG-P2 (tranche 1 ≤ 1T validée · E-04 clos)"| P2
     P1 -.->|"GNG-P4 (si adoption organisationnelle)"| P4
 ```
 
@@ -33,9 +33,9 @@ flowchart TB
 
 | Palier | Statut épistémique | Périmètre livré ou ciblé | Prérequis / Déclencheur | Artefacts & preuves attendues | Coût & risques suivis |
 |---|---|---|---|---|---|
-| **`P0` — Socle déterministe & jalons `<= 500B`** | **Livré** (`[VÉRIFIÉ]` / `[MESURÉ]`) | Fédération boîte noire des `4` modules (`CPU/` v6.0.0, `GPU/`, `Colab/`, `Cockpit/` v1.3), `titancert-wasm`, portes `0 CU / 0 USD`, preuves formelles (`Z3` `55/55`, `TLA+` `3` modèles, `14/14` mutations), jalons `F(10B)` 3 voies / 4 moteurs, `pair(10B)`, `F(100B)` CPU/GPU et `F(500B)` OOC (`25 min 33,7 s`, `0 o` résiduel). | Achevé sur `main` (`v2.0.0`). | `scripts/check.{ps1,sh}` PASS, `make verify-formal` PASS, `test-interop` PASS, `test-wasm-verifier` PASS, certificats `64/64` SHA-256. | `0 CU / 0 USD` local (`0,04 CU` mesuré sur `F(10B)` 3 voies). |
+| **`P0` — Socle déterministe & jalons `<= 1T`** | **Livré** (`[VÉRIFIÉ]` / `[MESURÉ]`) | Fédération boîte noire des `4` modules (`CPU/` v6.0.0, `GPU/`, `Colab/`, `Cockpit/` v1.3), `titancert-wasm`, portes `0 CU / 0 USD`, preuves formelles (`Z3` `55/55`, `TLA+` `3` modèles, `14/14` mutations), jalons `F(10B)` 3 voies / 4 moteurs, `pair(10B)`, `F(100B)` CPU/GPU, `F(500B)` OOC (`25 min 33,7 s`, `0 o` résiduel) et **`F(1T)` OOC** (`57 min 18,3 s` mur `<= 60 min`, `161,64 GiB` pic, `41,96 GiB` RAM, `0 o` résiduel, VHDX `100,19 %`, `E-04` clos). | Achevé sur `main` (`49ca254`). | `scripts/check.{ps1,sh}` PASS, `make verify-formal` PASS, `test-interop` PASS, `test-wasm-verifier` PASS, certificats `64/64` SHA-256 (`F(1T)` `verify` `8 ms`). | `0 CU / 0 USD` local (`0,04 CU` mesuré sur `F(10B)` 3 voies). |
 | **`P1` — Transitions structurelles & DAS 2027** | **Achevé** (`[VÉRIFIÉ]`) | Réécriture `CPU v5 -> v6.0.0` (`ADR-0019`), migration `Architecture/ -> Docs/`, extension `LUCC` v1 + `TitanCert v1.2` (`ADR-0002`), retrait CI cloud (`e4603dc`), publication du présent DAS 2027 (`Docs/das/`, incluant le chapitre [`13`](13-moteurs-calcul-fibonacci.md)). | Achevé et verrouillé par `verify_docs.go` (`7/7`) et `verify_invariants.go`. | `Docs/SAD.md` v3.0.0, `Docs/das/` complet et validé mécaniquement. | `0 CU / 0 USD` ; zéro coexistence patrimoniale (`03-applicatif-c4.md` §3.4). |
-| **`P2` — Campagne OOC locale Profil A (`1T..2,42T`)** | **Cible** (`[PROJETÉ]`) | Exécution matérielle opt-in sur station locale `C:` (`~412 GiB` utiles, marge `35 GiB`) de `F(1T)`, `F(1,5T)`, `F(2T)` (`off`) et `F(2,42T)` (`sb2`) via [`scripts/campaign-win.ps1`](../../scripts/campaign-win.ps1) `-Profile A` (découpée automatiquement en tranche 1 `<= 1T` puis tranche 2 `> 1T`). | Franchissement de **`GNG-P2`** (`-DryRun`, `--leaf-limbs 64`, `SparseFile`). | `campaign_report.json`, certificats `TitanCert v1.1/v1.2` vérifiés (`exit 0`), `vhdx_reclaim_ratio >= 0,90` à `t + 5 s`, `0 o` résiduel (`D-08`). | **`0 CU / 0 USD`** ; risques `ISS-01` / `RSK-01`, `RSK-08`, `RSK-03` (TBW SSD). |
+| **`P2` — Campagne OOC locale Profil A (`1T..2,42T`)** | **Partiel** (`F(1T)` `[MESURÉ]` · `1,5T..2,42T` `[PROJETÉ]`) | **Tranche 1 (`<= 1T`) validée** (`F(1T)` `57 min 18,3 s` mur, `vhdx_reclaim_ratio = 100,19 % >= 0,90`, `E-04` clos, `0 o` résiduel) ; reliquat opt-in sur station locale `C:` (`~412 GiB` utiles, marge `35 GiB`) : tranche 2 `F(1,5T)`, `F(2T)` (`off`) et `F(2,42T)` (`sb2`) via [`scripts/campaign-win.ps1`](../../scripts/campaign-win.ps1) `-Profile A`. | Franchissement de **`GNG-P2`** (`-DryRun`, `--leaf-limbs 64`, `SparseFile`, `GNG-P2.6` acquis sur `F(1T)`). | `campaign_report.json`, certificats `TitanCert v1.1/v1.2` vérifiés (`exit 0`), `vhdx_reclaim_ratio >= 0,90` à `t + 5 s`, `0 o` résiduel (`D-08`). | **`0 CU / 0 USD`** ; risques `ISS-01` (partiel) / `RSK-01`, `RSK-08`, `RSK-03` (TBW SSD). |
 | **`P3` — Campagne OOC Profil B (`3,21T..4,39T`)** | **Cible** (`[PROJETÉ]`) | Exécution matérielle opt-in de `F(3,21T)`, `F(4T)` (`sb2`) et `F(4,39T)` sur volume NVMe dédié `>= 1 To` (`>= 515 GiB` libres, `fibtitan campaign --profile B`) ou VM GPU NVMe distante via `fibcolab campaign --provider ssh --profile B` (`<= 12 h`/palier, `<= 24 h`/campagne). | Franchissement de **`GNG-P3`** (NVMe `>= 515 GiB` ou fumée SSH `ssh_smoke_optin.sh` PASS). | `campaign_report.json`, `TitanCert` signés Ed25519 (`<= 6 KiB` WAN), `remote_purged=true`, arrêt console VM (`teardown_notice`). | `0 USD` en local NVMe ou opt-in `--max-usd <= 100,0` en SSH ; risques `ISS-02`, `RSK-06`, `RSK-03`. |
 | **`P4` — Évolutions optionnelles (adoption entreprise)** | **Cible conditionnelle** (`[PROJETÉ]`) | Instruction des `6` sujets `ADR_REQUIS` recensés dans [`11-adr-compromis.md`](11-adr-compromis.md) (signatures post-quantiques `ML-DSA`/`SLH-DSA`, SBOM + Cosign/SLSA, CI/CD distante, OpenAPI 3.1 / AsyncAPI, export OTLP) et clôture des sentinelles organisationnelles (`INDEX.md`). | Franchissement de **`GNG-P4`** si décision d'homologation ou d'exploitation multi-équipes. | Nouvelles ADRs approuvées, DEX formel, conformité réglementaire statuée (`01-contexte-moteurs.md` §1.5). | Budget & jalons entreprise : voir sentinelles en [`01-contexte-moteurs.md`](01-contexte-moteurs.md) §1.2. |
 
@@ -75,7 +75,7 @@ Tout critère marqué **FAIL** bloque mécaniquement le passage au palier suivan
 | **`GNG-P2`** | `GNG-P2.3` | Pré-vol Profil A réussi à `0 o` écrit et marge disque `C:` satisfaite (`~412 GiB` utiles + `35 GiB` réserve) | `scripts/campaign-win.ps1 -Profile A -DryRun` (`exit 0`, `0` fichier résiduel) |
 | **`GNG-P2`** | `GNG-P2.4` | Répétition fonctionnelle OOC en échelle réduite (`--leaf-limbs 64`) réussie | `fibtitan campaign --profile A --leaf-limbs 64` (`exit 0`, `residual_bytes == 0`, certificat valide) |
 | **`GNG-P2`** | `GNG-P2.5` | Débit soutenu NVMe suffisant sur `F(500B)` (`>= 3,0 Go/s`) | `sustained_io_gbs >= 3.0` (`--min-nvme-gbs 3.0`) dans le rapport de campagne |
-| **`GNG-P2`** | `GNG-P2.6` | Restitution physique VHDX après tranche 1 (`<= 1T`) conforme avant engagement de la tranche 2 (`> 1T`) | `vhdx_reclaim_ratio >= 0,90` mesuré à `t + 5 s` par `GetCompressedFileSizeW` (`campaign-win.ps1`) |
+| **`GNG-P2`** | `GNG-P2.6` | Restitution physique VHDX après tranche 1 (`<= 1T`) conforme avant engagement de la tranche 2 (`> 1T`) | `vhdx_reclaim_ratio >= 0,90` mesuré à `t + 5 s` par `GetCompressedFileSizeW` (`campaign-win.ps1`) — **validé à `100,19 %` sur `F(1T)` (`E-04` clos `[MESURÉ]`)** |
 | **`GNG-P2`** | `GNG-P2.7` | Enveloppe d'usure SSD (TBW) respectée sur toute la campagne | Cumul `SlabDiskTracker` (et `smartctl -j -A` si dispo) `<= --max-tbw-gib 2500` |
 | **`GNG-P2`** | `GNG-P2.8` | Clôture cryptographique et propreté disque `D-08` sur tous les paliers | `fibtitan verify` (`exit 0`) sur chaque `TitanCert`, `residual_bytes == 0`, `campaign_report.json` archivé |
 | **`GNG-P3`** *(Profil B `3,21T..4,39T`)* | `GNG-P3.1` | Pré-qualification `GNG-P2` (ou palier `<= 1T` validé) acquise | Rapport `campaign_report.json` archivé sans violation |

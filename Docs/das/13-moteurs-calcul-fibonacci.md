@@ -27,6 +27,7 @@ $$\text{bitlen}(F(N)) \approx N \cdot \log_2(\varphi) \approx 0{,}69424191363061
 | $10\,000\,000\,000$ (`10B`) | ~6,94 Gbits | ~828 MiB | Un film compressé en définition standard |
 | $100\,000\,000\,000$ (`100B`) | ~69,4 Gbits | ~8,08 GiB | Un jeu vidéo complet de taille moyenne |
 | $500\,000\,000\,000$ (`500B`) | 347,1 Gbits | 40,41 GiB | Près d'un disque Blu-ray double couche |
+| $1\,000\,000\,000\,000$ (`1T`) | 694,2 Gbits | 80,82 GiB | Près de deux disques Blu-ray double couche |
 | $2{,}5 \times 10^{18}$ (borne `Fib`) | $\approx 1{,}74 \times 10^{18}$ bits ($\le 2^{61}$) | ≈ 192,7 Pio (217,0 Po) | Limite `Fib` (`MaxBitlen = 2^61` = 256 Pio / 288,2 Po) |
 
 ### 13.1.2. *Fast Doubling* de Takahashi : l'exemple exact pas-à-pas pour $F(13)$
@@ -293,7 +294,7 @@ Contrairement à `CPU/` (`5-smooth`), `GPU/` exploite des longueurs de transform
 
 ### 13.3.3. Vulgarisation Out-of-Core $\mathcal{R}_3$ : Toom-Cook sur disque, `SlabFile`, `PUNCH_HOLE` et `D-08`
 
-Quand un calcul dépasse même la RAM totale de la machine (comme `F(500B)` ou les paliers `F(1T)..F(4,39T)`), `FibTitan` transforme le SSD NVMe en extension calculée de la mémoire grâce à quatre mécanismes :
+Quand un calcul dépasse même la RAM totale de la machine (comme `F(500B)`, `F(1T)` ou les paliers `F(1,5T)..F(4,39T)`), `FibTitan` transforme le SSD NVMe en extension calculée de la mémoire grâce à quatre mécanismes :
 
 1. **Toom-Cook sur disque (`{6, 5, 4, 3, 2}` et modes compacts `SB2x2`/`SB3x3`)** — *Analogie du puzzle sur petite table* : au lieu d'étaler toutes les pièces sur une table de cuisine de 12,25 GiB, on range les sous-blocs dans des tiroirs numérotés sur le NVMe, on ne monte sur la table qu'une feuille de 1,50 GiB à la fois, et on recolle les morceaux dans un accumulateur signé (`SignedSlab::assert_positive_or_zero`, 6 inverses impairs exacts mod $2^{64}$ : **`INV_MOD64_{3,5,15,45,1575,7875}`**, vérifiés par `static_assert` dans `toom_ooc.hpp:24-36`). Le solveur `SolveOptimalToomChain` (`GPU/internal/sysinfo/toom.go`) choisit la chaîne minimisant `T_GPU + T_NVMe` sous 6 GiB de réserve RAM OS.
 2. **`SlabFile` Linux à 3 étages & `HugeU64Vec`** — La **sonde Go** (`GPU/internal/sysinfo/probe_io_linux.go:14`) appelle `syscall.RawSyscall(425, 0, 0, 0)` (sans `unsafe`) pour exposer `io_backend_mode`, tandis que le **worker C++** (`GPU/engines/common/slab_file.hpp:854-882`) tente directement `open(O_DIRECT)` puis `syscall(__NR_io_uring_setup, ...)` avant repli sur `EINVAL`/`EOPNOTSUPP` :
@@ -302,7 +303,7 @@ Quand un calcul dépasse même la RAM totale de la machine (comme `F(500B)` ou l
    - Étage 3 : **`buffered_fadvise`** (repli avec `POSIX_FADV_DONTNEED`).
    - Tampons mémoire alignés **`HugeU64Vec` 2 MiB THP** (`MADV_HUGEPAGE` dès `262_144` limbes) pour réduire les défauts TLB.
 3. **Perforation [`FALLOC_FL_PUNCH_HOLE`](annexes/A1-glossaire.md)** — *Analogie du bloc-notes à anneaux* : dès qu'une dalle brouillon est consommée, `punch_consumed_prefix` signale au système de fichiers (`ext4` sur VHDX `SparseFile`) que ces blocs de **4 MiB** (`punch_granularity_bytes` borné `[4 KiB, 16 MiB]`, préallocation `prealloc_window_bytes` bornée `[4 MiB, 256 MiB]`, défaut 64 MiB `KEEP_SIZE`) peuvent être physiquement recyclés *en cours de calcul*.
-4. **Règle `D-08`, checkpoints et profils A/B** : `purgeRunArtifacts` garantit **0 o résiduel** en sortie normale, erreur, timeout ou signal. En campagne longue, les checkpoints **`fibtitan-ckpt-v1`** (`--resume`, domaine `FIBTITAN-CKPT-V1`, `MaxCheckpointJSONBytes = 8192`, signature Ed25519 distincte `FIBTITAN-CKPT-SIG-V1`, verrou `flock`, `O_NOFOLLOW`, double état `state_a.fibc`/`state_b.fibc` exigeant la représentation `pair_F_Fp1` — `pair_F_Fm1`/`pair_F_L` rejetés au `--resume` selon `checkpoint.go:292`) permettent de reprendre après interruption. **Profil A** cible `C:` local (`~412 GiB` utiles, garde WSL2 physique `min(statfs(spillDir), statfs("/mnt/c")) - 35 GiB` dans `resolveWSL2DiskFree`, contrôle `MinReclaimRatio = 0,90` sur VHDX `SparseFile` après `F(1T)` via `scripts/campaign-win.ps1`, rejet *fail-closed* de `FAT32`/`fuse.drivefs`/`G:`) ; **Profil B** cible un volume NVMe dédié (`>= 515 GiB` libres / `>= 1 To`). Les coupe-circuits globaux **`--max-tbw-gib 2500`** ([TBW](annexes/A1-glossaire.md)) et **`--min-nvme-gbs 3.0`** (déclenché si le jalon `F(500B)` figure dans la campagne) protègent **les deux profils A et B** (`GPU/internal/cli/campaign.go:24-29, 444-450`).
+4. **Règle `D-08`, checkpoints et profils A/B** : `purgeRunArtifacts` garantit **0 o résiduel** en sortie normale, erreur, timeout ou signal. En campagne longue, les checkpoints **`fibtitan-ckpt-v1`** (`--resume`, domaine `FIBTITAN-CKPT-V1`, `MaxCheckpointJSONBytes = 8192`, signature Ed25519 distincte `FIBTITAN-CKPT-SIG-V1`, verrou `flock`, `O_NOFOLLOW`, double état `state_a.fibc`/`state_b.fibc` exigeant la représentation `pair_F_Fp1` — `pair_F_Fm1`/`pair_F_L` rejetés au `--resume` selon `checkpoint.go:292`) permettent de reprendre après interruption. **Profil A** cible `C:` local (`~412 GiB` utiles, garde WSL2 physique `min(statfs(spillDir), statfs("/mnt/c")) - 35 GiB` dans `resolveWSL2DiskFree`, contrôle `MinReclaimRatio = 0,90` sur VHDX `SparseFile` après `F(1T)` via `scripts/campaign-win.ps1` — **validé à `100,19 %`**, `E-04` clos, rejet *fail-closed* de `FAT32`/`fuse.drivefs`/`G:`) ; **Profil B** cible un volume NVMe dédié (`>= 515 GiB` libres / `>= 1 To`). Les coupe-circuits globaux **`--max-tbw-gib 2500`** ([TBW](annexes/A1-glossaire.md)) et **`--min-nvme-gbs 3.0`** (déclenché si le jalon `F(500B)` figure dans la campagne) protègent **les deux profils A et B** (`GPU/internal/cli/campaign.go:24-29, 444-450`).
 
 ```mermaid
 flowchart TB
@@ -312,7 +313,7 @@ flowchart TB
     S4["4. Interpolation exacte &amp; Perforation en vol<br/>SignedSlab + 6 inverses impairs mod 2^64 (INV_MOD64_*)<br/>FALLOC_FL_PUNCH_HOLE 4 MiB (ext4 VHDX SparseFile)"]
     S5{{"Bit final Takahashi atteint ?"}}
     S6["Checkpoint atomique opt-in<br/>fibtitan-ckpt-v1 (--resume)<br/>Ed25519 · flock · O_NOFOLLOW"]
-    S7["5. Pas final + Commit-Then-Challenge + Purge D-08<br/>F(500B) [MESURÉ] : pic 80,82 GiB → 0 o résiduel<br/>purgeRunArtifacts Go + nettoyage worker (tout statut)"]
+    S7["5. Pas final + Commit-Then-Challenge + Purge D-08<br/>F(500B) 80,82 GiB · F(1T) 161,64 GiB [MESURÉ] → 0 o résiduel<br/>purgeRunArtifacts Go + VHDX 100,19 % (tout statut)"]
 
     S1 --> S2 --> S3 --> S4 --> S5
     S5 -->|"Non (prochain bit)"| S6
@@ -346,12 +347,13 @@ Station de mesure `[MESURÉ]` : Intel Core Ultra 9 275HX (50,98 GiB WSL2), **RTX
 | **`pair(10B)`** | `R2` RTX 5080 (`TitanCert v1.2`) | **2,72 s** (2 717 ms, `+34 %`) | 2,27 GiB | 0 o / 0 o | `[MESURÉ]` · `725499faec5b` / `2938c1eb7e42` |
 | **`F(100B)` `fib`** | `R3` `ooc-toom-ram` (`Toom-3`) | **22,43–23,91 s** (24 214 ms mur sur `947df18`) | 21,80 GiB | 0 o / 0 o | `[MESURÉ]` · `a958718e6c54` |
 | **`F(500B)` `fib`** | `R3` OOC NVMe (`Toom-[4,4]`) | **25 min 33,7 s** (1 533 720 ms mur) | 46,04 GiB (0 mémoire d'échange *swap*) | **80,82 GiB** / **0 o** | `[MESURÉ]` · `52c64c3a69be` |
-| **`fibtitan verify`** | `TitanCert` (streaming `.fibc`/`.lucc` dispo.) | **8–10 ms** (`CERT_CONSISTENT_NOT_E2E_PROOF`) | $O(1)$ | 0 o | `[MESURÉ]` (10 ms sur `F(500B)`) |
-| **`F(1T)` / `F(1,5T)`** | **Profil A** (`C:` `~412 GiB`, 0 CU) | 18–28 min (`1T`) | `<= 46 GiB` | 161,6 / 262,7 GiB | `[PROJETÉ]` (non exécuté) |
+| **`F(1T)` `fib`** | `R3` OOC NVMe (`Toom-[6,5]`, `io_uring_direct`) | **57 min 18,3 s** mur (3 438 289 ms ; `cert.elapsed_ms` 60 min 12,4 s WSL2) | 41,96 GiB (0 *swap*) | **161,64 GiB** / **0 o** (VHDX **100,19 %**) | `[MESURÉ]` · `a616fd17b779` |
+| **`fibtitan verify`** | `TitanCert` (streaming `.fibc`/`.lucc` dispo.) | **8–10 ms** (`CERT_CONSISTENT_NOT_E2E_PROOF`) | $O(1)$ | 0 o | `[MESURÉ]` (`8 ms` sur `F(1T)`, `10 ms` sur `F(500B)`) |
+| **`F(1,5T)`** | **Profil A** (`C:` `~412 GiB`, 0 CU) | 41–56 min (`1,5T..2T` @ 5 Go/s) | `<= 46 GiB` | 262,7 GiB | `[PROJETÉ]` (non exécuté) |
 | **`F(2T)` `off` / `F(2,42T)` `sb2`** | **Profil A** (`C:` `~412 GiB`, 0 CU) | 41–56 min (`2T` @ 5 Go/s) / `> 60 min` (`2,42T`) | `<= 46 GiB` | 350,2 / 342,3 GiB (`<= 395` ckpt `⌊N/2⌋`) | `[PROJETÉ]` (non exécuté) |
 | **`F(3,21T)` / `F(4T)` `sb2` / `F(4,39T)`** | **Profil B** (`>= 515 GiB` libres / NVMe `>= 1 To`) | ~2,3–5,5 h local / `<= 60 min` VM (NVMe `>= 5 Go/s`) | `<= 46 GiB` | 605,3 / 592,7–754,3 / 827,9 GiB | `[PROJETÉ]` (non exécuté) |
 
-> **Détail vérifié `F(500B)`** (`GPU/docs/PERFORMANCE.md:24`) — `bitlen = 347 120 956 815`, `5 423 764 951` limbes, trame logique `43 390 119 632` o (40,41 GiB), pic disque `86 780 239 224` o (80,82 GiB, **à 40 o près de `fibtitan plan`**), racine Merkle `015df424da8b...`, certificat de 2 058 o vérifié en 10 ms.
+> **Détail vérifié `F(500B)` & `F(1T)`** (`GPU/docs/PERFORMANCE.md`) — **`F(500B)`** (`947df18`) : `bitlen = 347 120 956 815`, `5 423 764 951` limbes, trame logique `43 390 119 632` o (40,41 GiB), pic disque `86 780 239 224` o (80,82 GiB, **à 40 o près de `fibtitan plan`**), racine Merkle `015df424da8b...`, certificat de 2 058 o vérifié en 10 ms. **`F(1T)`** (`49ca254`, `1 000 000 000 000`, `0 CU`) : `bitlen = 694 241 913 630`, `10 847 529 901` limbes, trame logique `86 780 239 232` o (80,82 GiB), `sci = 4.258423e+208987640249` (`P=7`), `fibc_sha256 = a616fd17b779...`, `boundary_sha256 = 4dc69375f024...`, racine Merkle `e9411b25eae9...` (`16 MiB`), pic disque `173 560 478 520` o (**161,64 GiB, à `+56 o` de `fibtitan plan`**), `ram_peak = 41,96 GiB` (`0 o` *swap*), `16/16` premiers + Cassini + StepMod, certificat de **2 065 o** vérifié en **8 ms**, `0 o` résiduel (`D-08`) et restitution VHDX **`100,19 %`** (`28,96 → 273,31 → 28,50 GiB` à `t + 5 s`, **`E-04` clos**). *(Transparence : écart `+5,06 %` entre `cert.elapsed_ms = 3 612 394` WSL2 et `wall_ms = 3 438 289` hôte Windows ; `total_write_bytes` non relu suite à la purge `/tmp` à l'extinction automatique de la VM WSL2.)*
 
 ---
 
@@ -372,7 +374,7 @@ sequenceDiagram
 
     GO->>WK: Lancement sans shell (SEC-EXEC-01) + INIT (JSONL v4)
     WK-->>GO: PROGRESS* (télémétrie ≤ 4 096 o / ligne)
-    Note over WK: Fin du calcul<br/>(ex. F(500B) = 40,41 GiB)
+    Note over WK: Fin du calcul<br/>(ex. F(500B) = 40,41 GiB · F(1T) = 80,82 GiB)
     WK->>GO: COMMIT_ITEM (SHA-256, bornes, sci61,<br/>Cassini, step_mod_ok, lucas_identity_ok?, Merkle)
     Note over GO: 1. Valide l'engagement :<br/>Q128, Binet 832 b, M1/M2, sci61<br/>2. Tire 16..32 premiers 63 b CSPRNG<br/>(hors 42 ForbiddenPrimes · Sinclair-7)
     GO->>WK: CHALLENGE_ITEM (liste p_1 .. p_k)
@@ -419,9 +421,9 @@ Pour conserver une honnêteté épistémique complète, il faut distinguer **ce 
 | **DAG bijectif (`arch_test.go`)** | **`9/7`** (2 feuilles pures) | **`11/13/4`** (4 feuilles pures) |
 | **Algorithmes majeurs** | `fast` (Takahashi), `matrix` (`FibSym` + Strassen-Winograd), `all` (croisé) ; Karatsuba → Fermat `704` → NTT `5-smooth` (Direct/Compact) | `R0` `uint64`, `R1` `inproc` + `Milestone DAG`, `R2` NTT `15-smooth` (12 kernels CUDA 0 débordement PTX `300/300` / CPU), `R3` (`ooc-toom-ram`, `ooc-toom-incremental`, `ooc-sb2-compact`, `ooc-sb3-compact`) |
 | **Modes mémoire & disque** | 100 % RAM (`Arena ~2,66×`, `Bump`, `LRU 64 MiB`, `GCController`), Compact dès `-memory-limit < 48 GiB` | RAM (`ooc-toom-ram` sous `RAM - 6 GiB`) + **Out-of-Core NVMe** (`SlabFile` 3 étages, `THP 2 MiB`, `PUNCH_HOLE 4 MiB`, `D-08` 0 o, `--resume`) |
-| **Chiffres `[MESURÉ]` clés** | `F(10B)` **7,374 s** (9,98 GiB) · `F(100B)` Direct **104,375 s** (40,51 GiB) / Compact **130,519 s** (28,34 GiB) | `F(10B)` **2,03 s** moteur / 2,25 s mur (1,87 GiB) · `pair(10B)` **2,72 s** · `F(100B)` **22,43–23,91 s** (21,80 GiB) · `F(500B)` **25 min 33,7 s** (80,82 GiB pic, **0 o** résiduel) |
+| **Chiffres `[MESURÉ]` clés** | `F(10B)` **7,374 s** (9,98 GiB) · `F(100B)` Direct **104,375 s** (40,51 GiB) / Compact **130,519 s** (28,34 GiB) | `F(10B)` **2,03 s** moteur / 2,25 s mur (1,87 GiB) · `pair(10B)` **2,72 s** · `F(100B)` **22,43–23,91 s** (21,80 GiB) · `F(500B)` **25 min 33,7 s** (80,82 GiB pic) · **`F(1T)`** **57 min 18,3 s** mur (161,64 GiB pic, **0 o** résiduel, VHDX **100,19 %**) |
 | **Portée des preuves formelles** | Directe : 8 fichiers verrouillés dans `ast_lock.json` (55 obligations Z3 `QF_BV`) + `GCController.tla` | Indirecte (constantes alignées par `verify_docs.go` Règle 7 & `GoldenVectorsAligned`) + `gpuLocalSem` dans `CockpitScheduler.tla` |
-| **Meilleur usage recommandé** | Audits indépendants Go pur/ASM, machines sans GPU NVIDIA, démonstration formelle directe, `F(100B)` sous 32 GiB RAM (Compact) | Vitesse maximale `>= 10B`, `pair` natif `v1.2`, campagnes OOC `>= 250B` (`F(500B)` `[MESURÉ]`, Profils A/B `[PROJETÉ]`), vérification client `titancert-wasm` |
+| **Meilleur usage recommandé** | Audits indépendants Go pur/ASM, machines sans GPU NVIDIA, démonstration formelle directe, `F(100B)` sous 32 GiB RAM (Compact) | Vitesse maximale `>= 10B`, `pair` natif `v1.2`, campagnes OOC `>= 250B` (`F(500B)` & `F(1T)` `[MESURÉ]`, reliquat Profil A `1,5T..2,42T` / B `[PROJETÉ]`), vérification client `titancert-wasm` |
 
 ```mermaid
 flowchart TD
@@ -435,7 +437,7 @@ flowchart TD
 
     Q2 -->|"Oui (CUDA)"| Q4{{"Tient dans RAM − 6 GiB ?<br/>(ex. ≤ ~241B sur 50,98 GiB)"}}
     Q4 -->|"Oui"| A4["fibtitan --engine cuda<br/>R2 (≤ 37B) ou R3 ooc-toom-ram<br/>F(100B) : 22,43–23,91 s · 0 o disque"]
-    Q4 -->|"Non (&gt; RAM − 6 GiB)"| A5["fibtitan OOC NVMe (--resume)<br/>F(500B) [MESURÉ] : 25 min 33,7 s · 0 o<br/>Profil A (≤ 2,42T) / B (≤ 4,39T) [PROJETÉ]"]
+    Q4 -->|"Non (&gt; RAM − 6 GiB)"| A5["fibtitan OOC NVMe (--resume)<br/>F(500B) 25m 33,7s · F(1T) 57m 18,3s [MESURÉ] · 0 o<br/>Profil A (1,5T..2,42T) / B (≤ 4,39T) [PROJETÉ]"]
 
     classDef dec fill:#fef3c7,stroke:#d97706,color:#0f172a,stroke-width:1.5px
     classDef fast fill:#d1fae5,stroke:#059669,color:#0f172a
@@ -454,7 +456,7 @@ flowchart TD
 - **Pourquoi ne pas utiliser `libgmp` ou `math/big` ?** `libgmp` introduit une dépendance CGo/dynamique tierce (contraire à `ADR-002`, fragile sur WSL2/Colab/SSH) et empêche l'optimisation fine NTT `3×64` + contrôle `Arena`/`D-08`. `math/big` n'a ni Fermat FFT ni NTT ni Out-of-Core NVMe : il est banni des paquets chauds de `CPU/` (utilisé seulement hors chemin chaud dans `internal/fibc/sci_fallback.go:4`, `internal/cert/binet.go:7` et `cmd/generate-golden/main.go:12`), tandis que dans `GPU/` il sert en `R1` et dans `internal/oracle/{oracle,lucas}.go` pour les bornes `big.Float` Binet 832 bits.
 - **Pourquoi `CPU/` met-il 104 s et `GPU/` 23 s pour `F(100B)` ?** À `100B`, `GPU/` exécute un calcul `R3` **100 % en RAM** (`ooc-toom-ram`, `Toom-3`, 21,80 GiB) — le débordement OOC NVMe ne démarre qu'au-delà de `~F(241B)` sur 50,98 GiB WSL2. La bande passante GDDR7 de la RTX 5080 et les 12 kernels CUDA `15-smooth` avec `GPU-Garner` (19,35 ms/feuille) accélèrent massivement les feuilles face à la DDR5 CPU.
 - **Un fichier `.cert.json` seul protège-t-il contre un tricheur ?** Non : il protège contre la corruption accidentelle (SDC, inversion de bit, bogue) avec une probabilité d'erreur $< 2^{-992}$ (`k = 16`) à $< 2^{-1984}$ (`k = 32`). Face à un prouveur malveillant, seul le contrôle intégral `--format bin` (`VERIFIED_END_TO_END`) ou la comparaison croisée de deux moteurs indépendants (`CompareCerts`) fait foi.
-- **Pourquoi le disque retombe-t-il à 0 o après `F(500B)` (pic de 80,82 GiB) ?** La perforation `FALLOC_FL_PUNCH_HOLE` (blocs de 4 MiB) recycle les dalles consommées *en vol*, puis la règle `D-08` (`purgeRunArtifacts` côté Go et nettoyage worker) supprime systématiquement tout fichier temporaire à la sortie — succès, erreur, timeout ou signal.
+- **Pourquoi le disque retombe-t-il à 0 o après `F(500B)` (pic de 80,82 GiB) et `F(1T)` (pic de 161,64 GiB) ?** La perforation `FALLOC_FL_PUNCH_HOLE` (blocs de 4 MiB) recycle les dalles consommées *en vol*, puis la règle `D-08` (`purgeRunArtifacts` côté Go et nettoyage worker) supprime systématiquement tout fichier temporaire à la sortie — succès, erreur, timeout ou signal (restitution VHDX mesurée à **100,19 %** à `t + 5 s` après `F(1T)`, `E-04` clos).
 
 > **Encadré d'honnêteté épistémique — Nuances et écarts mineurs relevés entre docs historiques et code (`[VÉRIFIÉ]`)** :
 > 1. **Corps historiques `CPU/ADR-0017` et `ADR-0018`** : certains passages historiques citent 868 MiB, `23/48` DAG ou 9 noyaux `arith` ; le code `v6.0.0` réel fait foi (1 536 MiB, DAG `9/7`, 11 noyaux `arith_amd64.s` / 10 `arith_arm64.s` = **61** total, `EngineConfig.ForcePureGo`, et **68,92 GiB** exacts à `200B` contre 68,91 arrondi dans l'addendum).

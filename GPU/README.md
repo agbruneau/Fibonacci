@@ -1,4 +1,4 @@
-# `FibTitan` (`GPU/`) — Moteur Universel Autonome CPU/CUDA/OOC (`F(N)` / `L(N)`, `F(0)..F(500B)` mesuré / `F(1T)..F(2T)` projeté `<= 60 min` Local `0 CU`, `LUCC` v1 & `TitanCert v1.2`)
+# `FibTitan` (`GPU/`) — Moteur Universel Autonome CPU/CUDA/OOC (`F(N)` / `L(N)`, `F(0)..F(1T)` mesuré `<= 60 min` / `F(1,5T)..F(2T)` projeté Local `0 CU`, `LUCC` v1 & `TitanCert v1.2`)
 
 > **Monorepo [`agbruneau/Fibonacci`](../README.md)** · [`CPU/` (`fibcalc`)](../CPU/README.md) · **`GPU/` (`FibTitan`, ici)** · [`Colab/` (`FibColab v1.0.0`)](../Colab/README.md) · [`Cockpit/` (`cockpit`)](../Cockpit/README.md)
 
@@ -25,10 +25,10 @@ Conformément à la décision actée `D-08` (`EF-01`, `ENF-09`) :
 
 ## 3. Double Profil Disque (`D-01` / `D-05`) & Prérequis WSL2
 
-| Profil normatif | Enveloppe physique (`libre - 35 Gio` marge) | Contrat de paliers & Temps mur (`0 CU` local) `[PROJETÉ]` |
+| Profil normatif | Enveloppe physique (`libre - 35 Gio` marge) | Contrat de paliers & Temps mur (`0 CU` local) (`[MESURÉ]` / `[PROJETÉ]`) |
 |---|---|---|
-| **Profil A — Station locale `C:` *(garanti)*** | `~412 Gio` utiles conservateurs (`447 Gio` libres mesurés sur `C:` - `35 Gio`), gardé *fail-closed* par `min(statfs(spillDir), statfs("/mnt/c"))` | `F(0)..F(1T)` (`161,6 Gio` transitoire) : **`<= 60 min` garanti** (`18–28 min` @ `3–5 Go/s`) ; `F(1,5T)..F(2T)` (`262,7–350,2 Gio`) : **`<= 60 min`** sous `io_uring` + GPU-Garner (`41–56 min` @ `5 Go/s`, `64–88 min` @ `3 Go/s`) ; `F(2,42T)` Mode Compact `SB2x2` (`342,3 Gio`) : atteignable sur `C:` (`> 60 min`). |
-| **Profil B — Volume NVMe étendu** | `>= 515 Gio` libres / SSD NVMe local dédié `>= 1 To` (`0 CU`) ou VM GPU dédiée à NVMe `>= 1 To` | `F(3,21T)` (`605,3 Gio`), `F(4T)` (`592,7 Gio` `SB2x2` / `754,3 Gio` `[6,5,4]`), `F(4,39T)` (`827,9 Gio`) : `~2,3–5,5 h` en local `0 CU` (`<= 60 min` sur VM GPU dédiée NVMe `>= 5 Go/s`). |
+| **Profil A — Station locale `C:` *(garanti)*** | `~412 Gio` utiles conservateurs (`447 Gio` libres mesurés sur `C:` - `35 Gio`), gardé *fail-closed* par `min(statfs(spillDir), statfs("/mnt/c"))` | `F(0)..F(1T)` **`[MESURÉ]`** (`F(500B)` `25 min 33,7 s` / `80,82 Gio` ; **`F(1T)` `57 min 18,3 s` mur `<= 60 min`** / `161,64 Gio` pic, restitution VHDX `100,19 %`, `0 o` résiduel `D-08`) ; `F(1,5T)..F(2T)` **`[PROJETÉ]`** (`262,7–350,2 Gio`) : **`<= 60 min`** sous `io_uring` + GPU-Garner (`41–56 min` @ `5 Go/s`, `64–88 min` @ `3 Go/s`) ; `F(2,42T)` Mode Compact `SB2x2` **`[PROJETÉ]`** (`342,3 Gio`) : atteignable sur `C:` (`> 60 min`). |
+| **Profil B — Volume NVMe étendu** | `>= 515 Gio` libres / SSD NVMe local dédié `>= 1 To` (`0 CU`) ou VM GPU dédiée à NVMe `>= 1 To` | **`[PROJETÉ]`** `F(3,21T)` (`605,3 Gio`), `F(4T)` (`592,7 Gio` `SB2x2` / `754,3 Gio` `[6,5,4]`), `F(4,39T)` (`827,9 Gio`) : `~2,3–5,5 h` en local `0 CU` (`<= 60 min` sur VM GPU dédiée NVMe `>= 5 Go/s`). |
 
 ### Prérequis poste local (Windows 11 + WSL2 Ubuntu 24.04 LTS)
 
@@ -130,7 +130,7 @@ Set-Location C:\Github\Fibonacci
 # 4. Wrapper hôte Windows PowerShell 5.1 : contrôle VHDX SparseFile, métrologie VHDX_Phys_avant/pic/apres (t+5s, reclaim_ratio >= 0,90) et SMART smartctl facultatif
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\campaign-win.ps1 -Profile A -DryRun
 
-# 5. Tir opt-in station locale RTX 5080 Profil A (0 CU, hors portes automatisées — clôture ISS-01 & ASM-05)
+# 5. Tir opt-in station locale RTX 5080 Profil A (0 CU, hors portes automatisées — ISS-01 partiellement validé jusqu'à F(1T) ; paliers F(1,5T)..F(2,42T) & ASM-05 restants)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\campaign-win.ps1 `
   -Profile A -MaxTbwGib 2500 -MinNvmeGbs 3.0 -Include1TBinE2E -OutDir .\campaign_profile_a
 ```
@@ -179,7 +179,7 @@ test -z "$(ls -A /var/tmp/fibtitan_spill)" && test -z "$(ls -A ~/fibtitan_ckpt)"
 test "$(stat -c%s ~/fibtitan_certs/fib_1T.cert.json)" -le 4096
 ```
 
-Relever `VHDX_Phys_pic` pendant l'exécution puis `VHDX_Phys_apres` (`t + 5 s` post-sortie) pour prouver la restitution `>= 90 %` via `ext4 discard` / SCSI UNMAP (`R-01`, `E-04`).
+**Vérifié en direct `[MESURÉ]` (`SHA 49ca254`, avec `--merkle-chunk 16M`)** : `57 min 18,3 s` mur (`wall_ms = 3 438 289 <= 60 min`, `cert.elapsed_ms = 3 612 394` / `60 min 12,4 s` horloge WSL2), `peak_disk_bytes = 173 560 478 520 o` (`161,64 Gio`, à `+56 o` du plan), `ram_peak = 41,96 Gio` (`0 o` swap), `io_backend_mode = io_uring_direct`, `cert = 2 065 o` (`verify` PASS `8 ms`), `0 o` résiduel (`D-08`). Restitution VHDX (`R-01`, **`E-04` clos**) : `VHDX_Phys_avant = 28,96 Gio` → `pic = 273,31 Gio` → `apres (t + 5 s) = 28,50 Gio` (`vhdx_reclaim_ratio = 100,19 % >= 90 %`). *(Note : `QAS-07` `--resume >= 1T` demeure non exécuté.)*
 
 ### Étape 4 — `F(1,5T)` & `F(2T)` (délai par défaut CLI `120m` sous `io_uring` + GPU-Garner)
 
@@ -242,8 +242,9 @@ Station de référence : `Intel Core Ultra 9 275HX` (24C/24T, `63,38 Gio` DDR5 h
 | **Vérificateur public WASM (`cmd/titancert-wasm` & `web/verifier/`)** | `a71590d` · `fc580e9` | `[MESURÉ]` `GOOS=js GOARCH=wasm go vet` PASS, `titancert.wasm` (`5 432 862 o` brut / `1 503 803 o` gzip), `0` `package.json` dans `GPU/`, `tsc --noEmit --checkJs` **`0`** erreur, Playwright E2E hors-ligne **`5/5`** PASS (`6,2 s`, `0` requête externe, `0` erreur console, `0` cookie, `0` style inline). |
 | **Jalon `F(100B)` CUDA en direct (`100_000_000_000`, `8,68 Gio`, `0 CU`)** | `947df18` | `[MESURÉ]` **`22,43 s`** (`1fd0a6c`) / **`23,91 s <= 25 s`** (`elapsed_ms = 23 914`, `wall_ms = 24 214` sur `947df18`), `ram_peak = 21,80 Gio <= 45 Gio`, `peak_disk_bytes = 0` (`100%_RAM`, `disk_released = true`, `local_cu_cost = 0`), `sci = 4.450291e+20898764024`, `fibc_sha256 = a958718e6c54be3e160dd7deefd93bbda9337995213bda187f0e7400ff3f0f05`, `16/16` premiers + Cassini + StepMod + `fibtitan verify` PASS (`cert = 1 914 o`, `0 o` résiduel). |
 | **Jalon `F(500B)` CUDA OOC en direct (`500_000_000_000`, `40,41 Gio`, `0 CU`)** | `947df18` | `[MESURÉ]` **`25m 33,7 s`** (`wall_ms = 1 533 720`, `exit = 0`, régime `R3`), `bitlen = 347 120 956 815`, `limbs = 5 423 764 951`, `sci = 4.363971e+104493820124`, `fibc_sha256 = 52c64c3a69beef4f7d3454137e54f04f4736186a0e82c461c572a2928e90a4ad`, `merkle_root = 015df424da8b18745524ca84b786e160c30b8416154ff803c4735a0c77028cac`, `peak_disk_bytes = 86 780 239 224` (**`80,82 Gio`**, à `40 o` du plan), `ram_peak = 46,04 Gio` (`0 o` swap), `16/16` premiers + Cassini + StepMod, `cert = 2 058 o` (`verify` PASS `10 ms`), **`0 o` résiduel `D-08`**. |
+| **Jalon `F(1T)` CUDA OOC en direct (`1_000_000_000_000`, `80,82 Gio`, `0 CU`)** | `49ca254` | `[MESURÉ]` **`57 min 18,3 s`** mur (`wall_ms = 3 438 289 <= 60 min`, `cert.elapsed_ms = 3 612 394` / `60 min 12,4 s` WSL2, `exit = 0`, régime `R3`, `Toom-[6,5]`, `io_uring_direct`), `bitlen = 694 241 913 630`, `limbs = 10 847 529 901`, `result_bytes = 86 780 239 232 o` (`80,82 Gio`), `sci = 4.258423e+208987640249` (`P=7` ; `P=15` `4.25842268899588e+208987640249` ; `P=34` `4.258422688995883588634833694372226e+208987640249`), `fibc_sha256 = a616fd17b779d7eef53f0235649ab4e5bcc8b278f06cbbbbdca25cefe3a3ba80`, `boundary_sha256 = 4dc69375f024e59516f487fe959a7ce4609310649114efa30b4f30523c6a6dab`, `merkle_root = e9411b25eae9fec557f77fed8bcc1a84dc45db3ecc87ca4ce99ac426c35b0690` (`16 MiB`), `peak_disk_bytes = 173 560 478 520 o` (**`161,64 Gio`**, à `+56 o` du plan), `ram_peak = 41,96 Gio` (`0 o` swap), `16/16` premiers + Cassini + StepMod, `cert = 2 065 o` (`verify` PASS `8 ms`), **`0 o` résiduel `D-08`**, VHDX `28,96 → 273,31 → 28,50 Gio` (`reclaim = 100,19 % >= 90 %`, **`E-04` clos**). |
 | **Intégration Monorepo (`v2.1.0`, `4` modules isolés, interop, invariants & vérification formelle)** | `0f03fba` · `3e4ad10` | `[MESURÉ]` `4` modules Go `1.26.1` isolés (`CPU 9/7`, `GPU 11/13/4`, `Colab 9/10/5`, `Cockpit 10/22/2`), `tools.env` synchronisés `4` voies (`golangci-lint@v2.15.0`, `govulncheck@v1.7.0`), portes locales ([`../scripts/check.ps1`](../scripts/check.ps1), [`../scripts/check.sh`](../scripts/check.sh), [`../Makefile`](../Makefile)), [`../scripts/verify_docs.go`](../scripts/verify_docs.go) (`7/7`), [`../scripts/verify_invariants.go`](../scripts/verify_invariants.go), `make verify-formal` (`Z3`/`TLA+`/`rapid` + `14/14` mutations), [`../scripts/test-interop.ps1`](../scripts/test-interop.ps1) / [`../scripts/test-interop.sh`](../scripts/test-interop.sh) PASS (`FIBC` v1, `LUCC` v1, `pair`, `sci`, `TitanCert v1.1/v1.2`, Merkle `16M`, Ed25519, `CompareCerts`, PROTO-04) et [`../scripts/test-wasm-verifier.ps1`](../scripts/test-wasm-verifier.ps1) / [`../scripts/test-wasm-verifier.sh`](../scripts/test-wasm-verifier.sh) (`0 CU / 0 USD`) *(anciens workflows `.github/workflows/ci.yml` et `release.yml` retirés dans `e4603dc`)*. |
-| **Campagne OOC longue (`F(1T)..F(2,42T)` Profil A & `F(3,21T)..F(4,39T)` Profil B)** | — | **`NON EXÉCUTÉ — `F(500B)` OOC vérifié ci-dessus (`80,82 Gio`, `0 o` résiduel) ; paliers `F(1T)..F(4,39T)` non encore consignés`** (`PROTO-02`). Les chiffres `1T..4,39T` du §3 demeurent `[PROJETÉ]` d'après [`docs/adr/0001-architecture-fibtitan.md`](docs/adr/0001-architecture-fibtitan.md) jusqu'à consignation des mesures réelles du protocole §5. |
+| **Campagne OOC longue (`F(1,5T)..F(2,42T)` Profil A & `F(3,21T)..F(4,39T)` Profil B)** | — | **`PARTIELLEMENT VALIDÉ (ISS-01)` — `F(500B)` (`80,82 Gio`) et `F(1T)` (`161,64 Gio`, `57 min 18,3 s` mur, `E-04` clos) OOC vérifiés ci-dessus (`0 o` résiduel) ; paliers `F(1,5T)..F(4,39T)` et `QAS-07` (`--resume >= 1T`) non encore consignés** (`PROTO-02`). Les chiffres `1,5T..4,39T` du §3 demeurent `[PROJETÉ]` d'après [`docs/adr/0001-architecture-fibtitan.md`](docs/adr/0001-architecture-fibtitan.md) jusqu'à consignation des mesures réelles du protocole §5. |
 
 ## 7. Index Documentaire
 
